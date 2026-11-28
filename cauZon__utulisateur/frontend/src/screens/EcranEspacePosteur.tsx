@@ -20,16 +20,22 @@ import { supabase } from '../lib/supabase';
 import TransitionPage from '../components/TransitionPage';
 import ModaleExtensionPosteur from '../components/ModaleExtensionPosteur';
 import ModalePublicationPosteur from '../components/ModalePublicationPosteur';
+import ModaleRetraitPosteur from '../components/ModaleRetraitPosteur';
+import ModaleConfirmationCauzon from '../components/ModaleConfirmationCauzon';
+import ModaleConnexionRequise from '../components/ModaleConnexionRequise';
+import { televerserAvatarSecurise } from '../services/serviceAvatar';
+import { obtenirModePaiementServeur, executerOutilTestVirtuel } from '../services/payment/feexpay';
 import {
   EspacePosteur,
+  PublicationPosteur,
   chargerEspacePosteur,
   activerEspacePosteur,
   mettreAJourProfilPosteur,
+  supprimerPublicationPosteur,
   SEUIL_RETRAIT_FCFA,
   GAIN_PAR_ACQUISITION_FCFA,
   QUOTA_POSTEUR_BASE_MO,
-  EXTENSION_POSTEUR_MO,
-  PRIX_EXTENSION_POSTEUR_FCFA,
+  SEUIL_ALERTE_POSTEUR_BASE_MO,
   TAILLE_MAX_PDF_MO,
 } from '../services/serviceEspacePosteur';
 
@@ -42,12 +48,23 @@ const extraireHashtags = (tags?: string | null): string[] =>
     .filter(Boolean)
     .slice(0, 3);
 
-/**
- * Espace Posteur — profil créateur inspiré d'une page profil TikTok.
- * Cumulatif avec le statut lambda : cet écran s'ajoute, il ne remplace rien.
- */
+const formaterDateCourte = (iso?: string | null) => {
+  if (!iso) return '—';
+  try {
+    return new Date(iso).toLocaleString('fr-FR', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return iso;
+  }
+};
+
 export default function EcranEspacePosteur() {
-  const { couleurs, utilisateur, estConnecteGoogle, nomUtilisateur, photoProfil, afficherToast } = useApp();
+  const { couleurs, utilisateur, estConnecteGoogle, nomUtilisateur, photoProfil, definirPhotoProfilLocale, afficherToast } = useApp();
   const styles = getStyles(couleurs);
   const navigation = useNavigation<any>();
   const retour = useCallback(() => {
@@ -60,15 +77,27 @@ export default function EcranEspacePosteur() {
   const [rafraichissement, setRafraichissement] = useState(false);
   const [modaleExtension, setModaleExtension] = useState(false);
   const [modalePublication, setModalePublication] = useState(false);
+  const [modaleRetrait, setModaleRetrait] = useState(false);
+  const [modaleConnexionVisible, setModaleConnexionVisible] = useState(false);
+  const [uploadAvatarEnCours, setUploadAvatarEnCours] = useState(false);
+  const [historiqueOuvert, setHistoriqueOuvert] = useState(false);
+  const [docASupprimer, setDocASupprimer] = useState<PublicationPosteur | null>(null);
 
-  // Activation / édition du profil créateur
   const [pseudo, setPseudo] = useState('');
   const [bio, setBio] = useState('');
   const [avatarPerso, setAvatarPerso] = useState<string | null>(null);
   const [activationEnCours, setActivationEnCours] = useState(false);
   const [edition, setEdition] = useState(false);
+  const [modeTestVirtuel, setModeTestVirtuel] = useState(false);
+  const [creditTestEnCours, setCreditTestEnCours] = useState(false);
 
   const userId: string | undefined = utilisateur?.id;
+
+  useEffect(() => {
+    obtenirModePaiementServeur()
+      .then((res) => setModeTestVirtuel(res.testToolsEnabled))
+      .catch(() => setModeTestVirtuel(false));
+  }, []);
 
   const charger = useCallback(
     async (silencieux = false) => {
@@ -90,14 +119,14 @@ export default function EcranEspacePosteur() {
         setRafraichissement(false);
       }
     },
-    [userId]
+    [userId, afficherToast]
   );
 
   useEffect(() => {
     charger();
   }, [charger]);
 
-  // 📡 Temps réel : gains, quota, publications et retraits se mettent à jour sans rafraîchir
+  // 📡 Temps réel : gains, quota, publications, ledger et retraits synchronisés
   useEffect(() => {
     if (!userId) return;
     const channel = supabase
@@ -105,6 +134,7 @@ export default function EcranEspacePosteur() {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'posteurs_wallets', filter: `user_id=eq.${userId}` }, () => charger(true))
       .on('postgres_changes', { event: '*', schema: 'public', table: 'documents', filter: `author_id=eq.${userId}` }, () => charger(true))
       .on('postgres_changes', { event: '*', schema: 'public', table: 'demandes_retrait_posteurs', filter: `posteur_id=eq.${userId}` }, () => charger(true))
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'ledger_transactions', filter: `posteur_id=eq.${userId}` }, () => charger(true))
       .subscribe();
     return () => {
       supabase.removeChannel(channel);
@@ -112,17 +142,16 @@ export default function EcranEspacePosteur() {
   }, [userId, charger]);
 
   const wallet = espace?.wallet ?? null;
-  const posteurActif = Boolean(wallet?.est_posteur_actif);
+  const fin = espace?.financier ?? null;
+  const posteurActif = Boolean(wallet?.est_posteur_actif || fin?.est_posteur_actif);
 
-  /**
-   * Sélecteur de photo de profil depuis la galerie de l'appareil
-   */
   const choisirPhotoProfil = async () => {
+    if (uploadAvatarEnCours) return;
     try {
       if (Platform.OS !== 'web') {
         const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
         if (status === 'denied') {
-          afficherToast('Activez l\'accès aux photos dans les réglages de votre appareil.', 'Galerie Photos', 'erreur');
+          afficherToast("Activez l'accès aux photos dans les réglages.", 'Galerie Photos', 'erreur');
           return;
         }
       }
@@ -131,28 +160,44 @@ export default function EcranEspacePosteur() {
         allowsEditing: true,
         aspect: [1, 1],
         quality: 0.8,
+        base64: Platform.OS !== 'web',
       });
+      if (!result.canceled && result.assets?.[0]?.uri) {
+        const asset = result.assets[0];
+        setUploadAvatarEnCours(true);
+        const upRes = await televerserAvatarSecurise({
+          uri: asset.uri,
+          base64: asset.base64,
+          fileSize: asset.fileSize,
+          webFile: (asset as any).file ?? null,
+        });
+        setUploadAvatarEnCours(false);
 
-      if (!result.canceled && result.assets && result.assets.length > 0) {
-        setAvatarPerso(result.assets[0].uri);
-        afficherToast('Photo de profil sélectionnée.', 'Photo 📸', 'succes');
+        if (!upRes.success || !upRes.avatarUrl) {
+          afficherToast(upRes.message, 'Image refusée ⚠️', 'erreur');
+          return;
+        }
+
+        setAvatarPerso(upRes.avatarUrl);
+        definirPhotoProfilLocale(upRes.avatarUrl);
+        afficherToast('Photo de profil enregistrée !', 'Photo 📸', 'succes');
+        charger(true);
       }
-    } catch (err: any) {
-      console.warn('Erreur choix image galerie :', err);
-      afficherToast('Impossible d\'ouvrir la galerie photos.', 'Erreur', 'erreur');
+    } catch (_) {
+      setUploadAvatarEnCours(false);
+      afficherToast("Impossible d'ouvrir la galerie photos.", 'Erreur', 'erreur');
     }
   };
 
   const activer = async () => {
     setActivationEnCours(true);
-    const photoAEnvoyer = avatarPerso || photoProfil || null;
-    const res = await activerEspacePosteur(pseudo || nomUtilisateur, bio, photoAEnvoyer);
+    const res = await activerEspacePosteur(pseudo || nomUtilisateur, bio, avatarPerso || photoProfil || null);
     setActivationEnCours(false);
     if (res.success) {
-      afficherToast('Votre espace posteur est activé ! Vos droits d\'étudiant lambda restent intacts.', 'Bienvenue créateur 🎬', 'succes');
+      afficherToast(res.message, 'Bienvenue créateur 🎬', 'succes');
       charger(true);
     } else {
-      afficherToast(res.message || "Activation impossible.", 'Erreur', 'erreur');
+      afficherToast(res.message || 'Activation impossible.', 'Erreur', 'erreur');
     }
   };
 
@@ -166,7 +211,15 @@ export default function EcranEspacePosteur() {
     }
   };
 
-  // ───────────── Non connecté ─────────────
+  const confirmerSuppressionDoc = async () => {
+    if (!docASupprimer) return;
+    const target = docASupprimer;
+    setDocASupprimer(null);
+    const res = await supprimerPublicationPosteur(target.id);
+    afficherToast(res.message, res.success ? 'Document retiré' : 'Erreur', res.success ? 'succes' : 'erreur');
+    if (res.success) charger(true);
+  };
+
   if (!userId || !estConnecteGoogle) {
     return (
       <TransitionPage>
@@ -174,9 +227,25 @@ export default function EcranEspacePosteur() {
           <EnteteSousPage styles={styles} couleurs={couleurs} onRetour={retour} />
           <View style={styles.centre}>
             <Ionicons name="person-circle-outline" size={64} color={couleurs.texteSecondaire} />
-            <Text style={styles.centreTitre}>Connectez-vous pour accéder à l'espace posteur</Text>
-            <Text style={styles.centreTexte}>Votre compte Google suffit : vous restez lecteur lambda et pouvez aussi publier.</Text>
+            <Text style={styles.centreTitre}>Connectez-vous pour accéder à l'Espace Posteur</Text>
+            <Text style={styles.centreTexte}>
+              Votre compte Google suffit : vous conservez tous vos droits de lecteur et pouvez aussi publier vos documents.
+            </Text>
+            <TouchableOpacity
+              style={[styles.boutonPrimaire, { marginTop: 16, paddingHorizontal: 24 }]}
+              onPress={() => setModaleConnexionVisible(true)}
+              activeOpacity={0.85}
+            >
+              <Ionicons name="logo-google" size={18} color="#FFFFFF" style={{ marginRight: 8 }} />
+              <Text style={styles.boutonPrimaireTxt}>Se connecter avec Google</Text>
+            </TouchableOpacity>
           </View>
+          <ModaleConnexionRequise
+            visible={modaleConnexionVisible}
+            motif="posteur"
+            onClose={() => setModaleConnexionVisible(false)}
+            onConnexionReussie={() => setModaleConnexionVisible(false)}
+          />
         </SafeAreaView>
       </TransitionPage>
     );
@@ -195,7 +264,6 @@ export default function EcranEspacePosteur() {
     );
   }
 
-  // ───────────── Activation de l'espace posteur ─────────────
   if (!posteurActif) {
     const avatarApercu = avatarPerso || photoProfil;
     return (
@@ -204,7 +272,6 @@ export default function EcranEspacePosteur() {
           <EnteteSousPage styles={styles} couleurs={couleurs} onRetour={retour} />
           <ScrollView contentContainerStyle={{ padding: 20, paddingBottom: 120 }}>
             <View style={styles.activationCarte}>
-              {/* Photo de profil personnalisée */}
               <TouchableOpacity onPress={choisirPhotoProfil} style={styles.avatarPickerWrap} activeOpacity={0.8}>
                 {avatarApercu ? (
                   <Image source={{ uri: avatarApercu }} style={styles.avatarGrand} />
@@ -217,12 +284,10 @@ export default function EcranEspacePosteur() {
                   <Ionicons name="camera" size={16} color="#FFFFFF" />
                 </View>
               </TouchableOpacity>
-              <Text style={styles.avatarPickerLabel}>Appuyez pour choisir votre photo de profil</Text>
 
               <Text style={styles.centreTitre}>Devenez posteur cauZon</Text>
               <Text style={styles.centreTexte}>
-                Publiez vos cours en PDF et gagnez {GAIN_PAR_ACQUISITION_FCFA} FCFA à chaque acquisition. Votre statut de lecteur lambda
-                reste actif : vous pouvez acheter les documents des autres (jamais les vôtres).
+                Publiez vos PDF en mode Commercial (+{GAIN_PAR_ACQUISITION_FCFA} FCFA / acquisition) ou Bénévole (solidaire). Votre statut lambda reste 100 % actif.
               </Text>
 
               <TextInput
@@ -251,7 +316,6 @@ export default function EcranEspacePosteur() {
                 </TouchableOpacity>
               )}
             </View>
-
             <ReglesPublication styles={styles} couleurs={couleurs} />
           </ScrollView>
         </SafeAreaView>
@@ -259,18 +323,26 @@ export default function EcranEspacePosteur() {
     );
   }
 
-  // ───────────── Espace posteur actif ─────────────
-  const quota = Number(wallet?.quota_stockage_mo) || QUOTA_POSTEUR_BASE_MO;
+  // ── Indicateurs Live consolidés (serveur) ──────────────────────────────────
+  const quota = Number(fin?.quota_stockage_mo ?? wallet?.quota_stockage_mo) || QUOTA_POSTEUR_BASE_MO;
+  const seuilAlerte = Number(fin?.seuil_alerte_stockage_mo ?? wallet?.seuil_alerte_stockage_mo) || Math.max(SEUIL_ALERTE_POSTEUR_BASE_MO, quota - 20);
   const utilise = espace?.espaceUtiliseMo || 0;
   const pctEspace = Math.min(100, (utilise / quota) * 100);
+  const alerteStockage = Boolean(fin?.alerte_stockage_proche || utilise >= seuilAlerte);
   const espacePlein = utilise >= quota;
-  const solde = Number(wallet?.solde_retirable) || 0;
-  const manque = Math.max(0, SEUIL_RETRAIT_FCFA - solde);
-  const retraitPossible = solde >= SEUIL_RETRAIT_FCFA;
-  const pctSeuil = Math.min(100, (solde / SEUIL_RETRAIT_FCFA) * 100);
+
+  const solde = Number(fin?.solde_retirable ?? wallet?.solde_retirable ?? 0);
+  const seuilRetrait = Number(fin?.seuil_retrait ?? SEUIL_RETRAIT_FCFA);
+  const retraitAutorise = Boolean(fin ? fin.retrait_autorise : solde >= seuilRetrait);
+  const manque = Number(fin?.manque_pour_retrait ?? Math.max(0, seuilRetrait - solde));
+  const couleurSolde = retraitAutorise ? '#10B981' : '#EF4444';
+  const pctSeuil = Math.min(100, (solde / seuilRetrait) * 100);
+
   const nomAffiche = wallet?.pseudo_createur || nomUtilisateur;
   const avatar = avatarPerso || wallet?.avatar_url || photoProfil;
   const publications = espace?.publications ?? [];
+  const totalTelechargements = publications.reduce((sum, p) => sum + (Number(p.downloads_count) || 0), 0);
+  const historique = fin?.historique ?? [];
 
   return (
     <TransitionPage>
@@ -289,9 +361,7 @@ export default function EcranEspacePosteur() {
             />
           }
         >
-          {/* ═════════════════════════════════════════════════════════ */}
-          {/* 1. EN HAUT AU CENTRE : Profil créateur façon TikTok       */}
-          {/* ═════════════════════════════════════════════════════════ */}
+          {/* 1. PROFIL CRÉATEUR */}
           <View style={styles.profilEntete}>
             <TouchableOpacity onPress={choisirPhotoProfil} style={styles.avatarPickerWrap} activeOpacity={0.85}>
               {avatar ? (
@@ -311,7 +381,6 @@ export default function EcranEspacePosteur() {
               {wallet?.bio_createur || 'Ajoutez une bio pour présenter votre école, filière et vos cours.'}
             </Text>
 
-            {/* Statistiques en ligne */}
             <View style={styles.statsLigne}>
               <View style={styles.stat}>
                 <Text style={styles.statValeur}>{publications.length}</Text>
@@ -319,17 +388,16 @@ export default function EcranEspacePosteur() {
               </View>
               <View style={styles.statSep} />
               <View style={styles.stat}>
-                <Text style={styles.statValeur}>{wallet?.total_acquisitions_recues ?? 0}</Text>
-                <Text style={styles.statLabel}>Acquisitions</Text>
+                <Text style={styles.statValeur}>{Math.max(totalTelechargements, wallet?.total_acquisitions_recues ?? 0)}</Text>
+                <Text style={styles.statLabel}>Téléchargements</Text>
               </View>
               <View style={styles.statSep} />
               <View style={styles.stat}>
-                <Text style={styles.statValeur}>{fcfa(Number(wallet?.cumul_gains_historique) || 0)}</Text>
+                <Text style={styles.statValeur}>{fcfa(Number(fin?.cumul_gains_historique ?? wallet?.cumul_gains_historique ?? 0))}</Text>
                 <Text style={styles.statLabel}>Gains cumulés</Text>
               </View>
             </View>
 
-            {/* Boutons d'action compacts style profil TikTok */}
             <View style={styles.actionsProfilLigne}>
               <TouchableOpacity
                 style={styles.boutonSecondaire}
@@ -338,20 +406,22 @@ export default function EcranEspacePosteur() {
                   setBio(wallet?.bio_createur || '');
                   setEdition((e) => !e);
                 }}
-                activeOpacity={0.8}
               >
                 <Ionicons name="pencil-outline" size={13} color={couleurs.texte} style={{ marginRight: 5 }} />
                 <Text style={styles.boutonSecondaireTxt}>{edition ? 'Annuler' : 'Modifier le profil'}</Text>
               </TouchableOpacity>
 
-              {/* Indicateur compact et discret de stockage en Mo (+400 Mo) */}
               <TouchableOpacity
-                style={[styles.badgeStockageCompact, espacePlein && styles.badgeStockageCompactPlein]}
+                style={[styles.badgeStockageCompact, alerteStockage && styles.badgeStockageCompactAlerte]}
                 onPress={() => setModaleExtension(true)}
-                activeOpacity={0.75}
               >
-                <Ionicons name="server-outline" size={13} color={espacePlein ? '#EF4444' : couleurs.primaire} style={{ marginRight: 5 }} />
-                <Text style={[styles.badgeStockageCompactTxt, espacePlein && { color: '#EF4444' }]}>
+                <Ionicons
+                  name="server-outline"
+                  size={13}
+                  color={alerteStockage ? '#EF4444' : couleurs.primaire}
+                  style={{ marginRight: 5 }}
+                />
+                <Text style={[styles.badgeStockageCompactTxt, alerteStockage && { color: '#EF4444' }]}>
                   {utilise.toFixed(1)} / {quota} Mo · +400 Mo
                 </Text>
               </TouchableOpacity>
@@ -359,10 +429,6 @@ export default function EcranEspacePosteur() {
 
             {edition && (
               <View style={{ width: '100%', gap: 8, marginTop: 12 }}>
-                <TouchableOpacity onPress={choisirPhotoProfil} style={styles.boutonChangerPhoto}>
-                  <Ionicons name="image-outline" size={16} color={couleurs.primaire} />
-                  <Text style={[styles.boutonSecondaireTxt, { color: couleurs.primaire }]}>Changer la photo de profil</Text>
-                </TouchableOpacity>
                 <TextInput
                   style={styles.input}
                   value={pseudo}
@@ -387,16 +453,169 @@ export default function EcranEspacePosteur() {
             )}
           </View>
 
-          {/* ═════════════════════════════════════════════════════════ */}
-          {/* 2. GRILLE DES DOCUMENTS PUBLIÉS (STYLE PROFIL TIKTOK)     */}
-          {/* ═════════════════════════════════════════════════════════ */}
-          <View style={styles.sectionTitreLigne}>
-            <Text style={styles.sectionTitre}>Mes documents publiés ({publications.length})</Text>
+          {/* 2. ALERTE STOCKAGE PROCHE (~380 Mo / seuil palier) */}
+          {alerteStockage && (
+            <View style={styles.alerteStockageCarte}>
+              <Ionicons name="warning" size={22} color="#DC2626" />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.alerteStockageTitre}>
+                  {espacePlein ? 'Espace de publication saturé' : `Espace presque plein (${utilise.toFixed(1)} / ${quota} Mo)`}
+                </Text>
+                <Text style={styles.alerteStockageTxt}>
+                  Vous avez atteint le seuil d'alerte ({seuilAlerte} Mo). Agrandissez votre espace (+400 Mo pour 1 500 FCFA) pour continuer à publier.
+                </Text>
+                <View style={[styles.barreFond, { marginTop: 8 }]}>
+                  <View style={[styles.barreRemplie, { width: `${pctEspace}%`, backgroundColor: '#DC2626' }]} />
+                </View>
+                <TouchableOpacity style={styles.btnExtensionAlerte} onPress={() => setModaleExtension(true)}>
+                  <Text style={styles.btnExtensionAlerteTxt}>Étendre mon espace (+400 Mo · 1 500 F)</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          )}
+
+          {/* 3. BLOC SOLDE LIVE (ROUGE < 5 000 F / VERT >= 5 000 F) + RETRAIT */}
+          <View
+            style={[
+              styles.soldeCarte,
+              {
+                borderColor: couleurSolde,
+                backgroundColor: retraitAutorise ? 'rgba(16,185,129,0.08)' : 'rgba(239,68,68,0.07)',
+              },
+            ]}
+          >
+            <View style={styles.carteLigne}>
+              <View>
+                <Text style={styles.carteLabel}>SOLDE RETIRABLE EN TEMPS RÉEL</Text>
+                <Text style={[styles.soldeValeur, { color: couleurSolde }]}>{fcfa(solde)}</Text>
+              </View>
+              <View
+                style={[
+                  styles.seuilBadge,
+                  { backgroundColor: retraitAutorise ? '#10B981' : '#EF4444' },
+                ]}
+              >
+                <Ionicons name={retraitAutorise ? 'checkmark-circle' : 'lock-closed'} size={13} color="#FFFFFF" />
+                <Text style={styles.seuilBadgeTxt}>
+                  {retraitAutorise ? 'Retrait disponible' : `Seuil ${fcfa(seuilRetrait)}`}
+                </Text>
+              </View>
+            </View>
+
+            <View style={styles.barreFond}>
+              <View style={[styles.barreRemplie, { width: `${pctSeuil}%`, backgroundColor: couleurSolde }]} />
+            </View>
+
+            <Text style={[styles.soldeInfoTxt, { color: retraitAutorise ? '#059669' : '#DC2626' }]}>
+              {retraitAutorise
+                ? `Vous pouvez retirer tout ou partie de votre solde (minimum ${fcfa(seuilRetrait)}) instantanément par Mobile Money.`
+                : `Il vous manque ${fcfa(manque)} pour atteindre le seuil minimum de retrait (${fcfa(seuilRetrait)}).`}
+            </Text>
+
             <TouchableOpacity
-              style={styles.boutonPublierEntete}
-              onPress={() => setModalePublication(true)}
+              style={[
+                styles.boutonRetrait,
+                { backgroundColor: retraitAutorise ? '#10B981' : couleurs.bordure },
+              ]}
+              disabled={!retraitAutorise}
+              onPress={() => setModaleRetrait(true)}
               activeOpacity={0.85}
             >
+              <Ionicons name="cash-outline" size={18} color={retraitAutorise ? '#FFFFFF' : couleurs.texteSecondaire} />
+              <Text style={[styles.boutonRetraitTxt, !retraitAutorise && { color: couleurs.texteSecondaire }]}>
+                {retraitAutorise ? 'Retirer mes gains via Mobile Money' : 'Seuil de 5 000 FCFA non atteint'}
+              </Text>
+            </TouchableOpacity>
+
+            {modeTestVirtuel && (
+              <TouchableOpacity
+                style={styles.boutonTestVirtuel}
+                disabled={creditTestEnCours}
+                onPress={async () => {
+                  if (creditTestEnCours) return;
+                  setCreditTestEnCours(true);
+                  const res = await executerOutilTestVirtuel('test_credit_poster_balance', 5000);
+                  setCreditTestEnCours(false);
+                  afficherToast(res.message, res.success ? 'Mode Test Virtuel 🧪' : 'Erreur', res.success ? 'succes' : 'erreur');
+                  if (res.success) charger(true);
+                }}
+                activeOpacity={0.85}
+              >
+                {creditTestEnCours ? (
+                  <ActivityIndicator size="small" color="#B45309" />
+                ) : (
+                  <>
+                    <Ionicons name="flask-outline" size={15} color="#B45309" />
+                    <Text style={styles.boutonTestVirtuelTxt}>+5 000 FCFA (Crédit test virtuel)</Text>
+                  </>
+                )}
+              </TouchableOpacity>
+            )}
+
+            {/* ACCORDÉON HISTORIQUE FINANCIER & PREUVES COMPTABLES */}
+            <TouchableOpacity
+              style={styles.historiqueToggle}
+              onPress={() => setHistoriqueOuvert((o) => !o)}
+              activeOpacity={0.75}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <Ionicons name="receipt-outline" size={16} color={couleurs.texte} />
+                <Text style={styles.historiqueToggleTxt}>
+                  Historique financier & preuves comptables ({historique.length})
+                </Text>
+              </View>
+              <Ionicons
+                name={historiqueOuvert ? 'chevron-up' : 'chevron-down'}
+                size={18}
+                color={couleurs.texteSecondaire}
+              />
+            </TouchableOpacity>
+
+            {historiqueOuvert && (
+              <View style={styles.historiqueListe}>
+                {historique.length === 0 ? (
+                  <Text style={styles.historiqueVide}>
+                    Aucun mouvement financier enregistré pour le moment. Vos ventes commerciales (+50 F) et retraits apparaîtront ici.
+                  </Text>
+                ) : (
+                  historique.map((m) => {
+                    const estRetrait = m.categorie === 'retrait';
+                    const couleurMvt = estRetrait
+                      ? m.statut === 'rejete'
+                        ? '#F59E0B'
+                        : '#EF4444'
+                      : '#10B981';
+                    return (
+                      <View key={`${m.categorie}-${m.id}`} style={styles.historiqueItem}>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.historiqueTitre} numberOfLines={1}>
+                            {estRetrait
+                              ? `Retrait ${m.details || 'Mobile Money'}`
+                              : m.categorie === 'vente_acte'
+                              ? `Vente : ${m.details || 'Document commercial'}`
+                              : `Acquisition VIP : ${m.details || 'Document commercial'}`}
+                          </Text>
+                          <Text style={styles.historiqueMeta}>
+                            {formaterDateCourte(m.date_operation)} · Statut : {m.statut}
+                            {m.reference_paiement ? ` · Réf: ${m.reference_paiement.slice(0, 16)}` : ''}
+                          </Text>
+                          {m.motif ? <Text style={styles.historiqueMotif}>Note : {m.motif}</Text> : null}
+                        </View>
+                        <Text style={[styles.historiqueMontant, { color: couleurMvt }]}>
+                          {m.montant >= 0 ? `+${fcfa(m.montant)}` : fcfa(m.montant)}
+                        </Text>
+                      </View>
+                    );
+                  })
+                )}
+              </View>
+            )}
+          </View>
+
+          {/* 4. MES DOCUMENTS PUBLIÉS */}
+          <View style={styles.sectionTitreLigne}>
+            <Text style={styles.sectionTitre}>Mes documents publiés ({publications.length})</Text>
+            <TouchableOpacity style={styles.boutonPublierEntete} onPress={() => setModalePublication(true)} activeOpacity={0.85}>
               <Ionicons name="cloud-upload" size={14} color="#FFFFFF" style={{ marginRight: 5 }} />
               <Text style={styles.boutonPublierEnteteTxt}>Publier un cours</Text>
             </TouchableOpacity>
@@ -407,50 +626,67 @@ export default function EcranEspacePosteur() {
               <Ionicons name="document-text-outline" size={48} color={couleurs.texteSecondaire} />
               <Text style={styles.centreTitre}>Aucun document publié</Text>
               <Text style={styles.centreTexte}>
-                Partagez vos cours et recevez {GAIN_PAR_ACQUISITION_FCFA} FCFA à chaque acquisition. Vos cours apparaîtront sur l'accueil avec votre badge de créateur.
+                Publiez votre premier PDF en mode Commercial (+{GAIN_PAR_ACQUISITION_FCFA} FCFA par téléchargement) ou Bénévole.
               </Text>
-              <TouchableOpacity
-                style={styles.boutonPublierPremier}
-                onPress={() => setModalePublication(true)}
-                activeOpacity={0.85}
-              >
+              <TouchableOpacity style={styles.boutonPublierPremier} onPress={() => setModalePublication(true)}>
                 <Ionicons name="add-circle" size={18} color="#FFFFFF" style={{ marginRight: 6 }} />
                 <Text style={styles.boutonPublierPremierTxt}>Publier mon premier cours</Text>
               </TouchableOpacity>
             </View>
           ) : (
             <View style={styles.grille}>
-              {publications.map((doc) => (
-                <View key={doc.id} style={styles.carteDoc}>
-                  <View style={styles.couverture}>
-                    {doc.cover_url ? (
-                      <Image source={{ uri: doc.cover_url }} style={StyleSheet.absoluteFill as any} resizeMode="cover" />
-                    ) : (
-                      <Ionicons name="document-text" size={36} color={couleurs.primaire} />
-                    )}
-                    {/* Badge photo de profil du posteur sur la miniature */}
-                    <View style={styles.avatarMiniWrap}>
-                      {avatar ? (
-                        <Image source={{ uri: avatar }} style={styles.avatarMini} resizeMode="cover" />
+              {publications.map((doc) => {
+                const isCommercial = doc.nature_publication === 'commercial';
+                return (
+                  <View key={doc.id} style={styles.carteDoc}>
+                    <View style={styles.couverture}>
+                      {doc.cover_url ? (
+                        <Image source={{ uri: doc.cover_url }} style={StyleSheet.absoluteFill as any} resizeMode="cover" />
                       ) : (
-                        <View style={[styles.avatarMini, styles.avatarVide]} />
+                        <Ionicons name="document-text" size={36} color={couleurs.primaire} />
                       )}
+                      <View
+                        style={[
+                          styles.badgeNature,
+                          { backgroundColor: isCommercial ? 'rgba(16,185,129,0.92)' : 'rgba(59,130,246,0.92)' },
+                        ]}
+                      >
+                        <Text style={styles.badgeNatureTxt}>{isCommercial ? 'Commercial · +50F' : 'Bénévole'}</Text>
+                      </View>
+                      <TouchableOpacity
+                        style={styles.btnSupprDoc}
+                        onPress={() => setDocASupprimer(doc)}
+                        accessibilityLabel="Retirer du catalogue"
+                      >
+                        <Ionicons name="trash-outline" size={14} color="#FFFFFF" />
+                      </TouchableOpacity>
                     </View>
+
+                    <Text style={styles.docTitre} numberOfLines={2}>
+                      {doc.titre}
+                    </Text>
+
+                    <View style={styles.docDlRow}>
+                      <Ionicons name="download-outline" size={12} color={couleurs.primaire} />
+                      <Text style={styles.docDlTxt}>
+                        {doc.downloads_count} téléchargement{doc.downloads_count > 1 ? 's' : ''}
+                      </Text>
+                    </View>
+
+                    <View style={styles.hashtags}>
+                      {extraireHashtags(doc.tags).map((t) => (
+                        <Text key={t} style={styles.hashtag}>
+                          #{t}
+                        </Text>
+                      ))}
+                    </View>
+
+                    <Text style={styles.docMeta}>
+                      {(Number(doc.taille_mo) || 0).toFixed(1)} Mo · {doc.pages_gratuites || 2} p. gratuites
+                    </Text>
                   </View>
-
-                  <Text style={styles.docTitre} numberOfLines={2}>{doc.titre}</Text>
-
-                  <View style={styles.hashtags}>
-                    {extraireHashtags(doc.tags).map((t) => (
-                      <Text key={t} style={styles.hashtag}>#{t}</Text>
-                    ))}
-                  </View>
-
-                  <Text style={styles.docMeta}>
-                    {(Number(doc.taille_mo) || 0).toFixed(1)} Mo · {doc.status === 'published' ? 'En ligne' : doc.status === 'scheduled' ? 'Planifié' : 'Inactif'}
-                  </Text>
-                </View>
-              ))}
+                );
+              })}
             </View>
           )}
 
@@ -471,7 +707,26 @@ export default function EcranEspacePosteur() {
           visible={modaleExtension}
           quotaActuelMo={quota}
           onClose={() => setModaleExtension(false)}
-          onPaiementTermine={() => setTimeout(() => charger(true), 2500)}
+          onPaiementTermine={() => charger(true)}
+        />
+        <ModaleRetraitPosteur
+          visible={modaleRetrait}
+          soldeRetirable={solde}
+          onClose={() => setModaleRetrait(false)}
+          onRetraitTermine={() => charger(true)}
+        />
+        <ModaleConfirmationCauzon
+          visible={Boolean(docASupprimer)}
+          titre="Retirer du catalogue ?"
+          message={
+            docASupprimer
+              ? `Le document "${docASupprimer.titre}" ne sera plus visible dans le fil public et libérera votre espace posteur. Les étudiants qui l'ont déjà dans leur bibliothèque conserveront leur accès (règle d'immunité).`
+              : ''
+          }
+          texteConfirmer="Retirer du catalogue"
+          onAnnuler={() => setDocASupprimer(null)}
+          onConfirmer={confirmerSuppressionDoc}
+          type="danger"
         />
       </SafeAreaView>
     </TransitionPage>
@@ -492,11 +747,10 @@ function EnteteSousPage({ styles, couleurs, onRetour }: { styles: any; couleurs:
 
 function ReglesPublication({ styles, couleurs }: { styles: any; couleurs: any }) {
   const regles = [
-    `Fichier PDF uniquement, ${TAILLE_MAX_PDF_MO} Mo maximum par document.`,
-    'Titre et hashtags obligatoires ; votre photo de profil apparaît sur chaque carte.',
-    'Rendu optimisé côté serveur (pages vectorielles) : le PDF brut n’est jamais distribué.',
-    'Anti-fraude absolue : vous ne pouvez jamais acquérir vos propres documents.',
-    `${GAIN_PAR_ACQUISITION_FCFA} FCFA par acquisition · retrait direct dès ${SEUIL_RETRAIT_FCFA.toLocaleString('fr-FR')} FCFA.`,
+    `PDF uniquement (${TAILLE_MAX_PDF_MO} Mo max/fichier), stocké sur Cloudflare R2 privé.`,
+    `Choix obligatoire : Commercial (+${GAIN_PAR_ACQUISITION_FCFA} FCFA / acquisition) ou Bénévole (0 FCFA, 100 % cauZon).`,
+    `Retrait partiel ou total disponible dès ${SEUIL_RETRAIT_FCFA.toLocaleString('fr-FR')} FCFA sans conservation de votre numéro.`,
+    "Anti-fraude : impossible d'acheter ou d'acquérir vos propres documents.",
   ];
   return (
     <View style={styles.carte}>
@@ -522,105 +776,71 @@ const getStyles = (c: any) =>
     centreTexte: { fontSize: 13, color: c.texteSecondaire, textAlign: 'center', lineHeight: 19 },
     activationCarte: { backgroundColor: c.fondCarte, borderRadius: 24, padding: 20, borderWidth: 1, borderColor: c.bordure, alignItems: 'center', gap: 12, marginBottom: 14 },
     avatarPickerWrap: { position: 'relative', marginVertical: 6 },
-    avatarPickerLabel: { fontSize: 12, fontWeight: '700', color: c.primaire, textAlign: 'center', marginBottom: 6 },
     cameraBadge: { position: 'absolute', right: 2, bottom: 2, width: 28, height: 28, borderRadius: 14, backgroundColor: c.primaire, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: '#FFFFFF' },
-    profilEntete: { alignItems: 'center', paddingTop: 20, paddingHorizontal: 20, paddingBottom: 18 },
-    avatarGrand: { width: 96, height: 96, borderRadius: 48, borderWidth: 3, borderColor: c.primaire },
+    profilEntete: { alignItems: 'center', paddingTop: 20, paddingHorizontal: 20, paddingBottom: 14 },
+    avatarGrand: { width: 92, height: 92, borderRadius: 46, borderWidth: 3, borderColor: c.primaire },
     avatarVide: { backgroundColor: c.fondCarte, alignItems: 'center', justifyContent: 'center' },
     profilNom: { fontSize: 20, fontWeight: '900', color: c.texte, marginTop: 10 },
     profilBio: { fontSize: 13, color: c.texteSecondaire, textAlign: 'center', marginTop: 4, lineHeight: 18 },
     statsLigne: { flexDirection: 'row', alignItems: 'center', marginTop: 16, gap: 14 },
-    stat: { alignItems: 'center', minWidth: 80 },
+    stat: { alignItems: 'center', minWidth: 82 },
     statValeur: { fontSize: 15, fontWeight: '900', color: c.texte },
     statLabel: { fontSize: 11, color: c.texteSecondaire, marginTop: 2 },
     statSep: { width: 1, height: 26, backgroundColor: c.bordure },
     input: { width: '100%', borderWidth: 1.5, borderColor: c.bordure, borderRadius: 14, paddingHorizontal: 14, paddingVertical: Platform.OS === 'ios' ? 12 : 8, fontSize: 14, color: c.texte, backgroundColor: c.fond },
-    actionsProfilLigne: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: 10,
-      marginTop: 14,
-      flexWrap: 'wrap',
-    },
+    actionsProfilLigne: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, marginTop: 14, flexWrap: 'wrap' },
     boutonPrimaire: { flexDirection: 'row', width: '100%', backgroundColor: c.primaire, borderRadius: 16, paddingVertical: 14, alignItems: 'center', justifyContent: 'center', marginTop: 8 },
     boutonPrimaireTxt: { color: '#FFFFFF', fontWeight: '800', fontSize: 14 },
-    boutonSecondaire: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 8.5, borderRadius: 12, borderWidth: 1.5, borderColor: c.bordure, backgroundColor: c.fond },
+    boutonSecondaire: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, paddingVertical: 8, borderRadius: 12, borderWidth: 1.5, borderColor: c.bordure, backgroundColor: c.fond },
     boutonSecondaireTxt: { fontSize: 12.5, fontWeight: '700', color: c.texte },
-    badgeStockageCompact: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      paddingHorizontal: 12,
-      paddingVertical: 8.5,
-      borderRadius: 12,
-      borderWidth: 1.5,
-      borderColor: c.bordure,
-      backgroundColor: c.fondCarte,
-    },
-    badgeStockageCompactPlein: {
-      borderColor: '#EF4444',
-      backgroundColor: 'rgba(239, 68, 68, 0.08)',
-    },
-    badgeStockageCompactTxt: {
-      fontSize: 12,
-      fontWeight: '800',
-      color: c.primaire,
-    },
-    boutonChangerPhoto: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 8, borderWidth: 1, borderColor: c.bordure, borderRadius: 10 },
-    boutonDesactive: { flexDirection: 'row', width: '100%', borderRadius: 16, paddingVertical: 13, alignItems: 'center', justifyContent: 'center', marginTop: 10, backgroundColor: c.fond, borderWidth: 1, borderColor: c.bordure },
-    boutonDesactiveTxt: { fontSize: 13, fontWeight: '700', color: c.texteSecondaire },
-    carte: { backgroundColor: c.fondCarte, borderRadius: 20, padding: 16, marginHorizontal: 16, marginBottom: 14, borderWidth: 1, borderColor: c.bordure },
-    carteLigne: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 },
-    carteLabel: { fontSize: 12, fontWeight: '700', color: c.texteSecondaire },
-    mentionRegleGain: { fontSize: 11, color: '#10B981', fontWeight: '700', marginTop: 2 },
-    soldeValeur: { fontSize: 22, fontWeight: '900', color: c.texte, marginTop: 2 },
+    badgeStockageCompact: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 12, borderWidth: 1.5, borderColor: c.bordure, backgroundColor: c.fondCarte },
+    badgeStockageCompactAlerte: { borderColor: '#EF4444', backgroundColor: 'rgba(239,68,68,0.08)' },
+    badgeStockageCompactTxt: { fontSize: 12, fontWeight: '800', color: c.primaire },
+    alerteStockageCarte: { flexDirection: 'row', gap: 12, marginHorizontal: 16, marginBottom: 14, padding: 14, borderRadius: 18, borderWidth: 1.5, borderColor: '#DC2626', backgroundColor: 'rgba(220,38,38,0.08)' },
+    alerteStockageTitre: { fontSize: 13.5, fontWeight: '900', color: '#DC2626' },
+    alerteStockageTxt: { fontSize: 12, color: c.texte, marginTop: 3, lineHeight: 17 },
+    btnExtensionAlerte: { marginTop: 10, alignSelf: 'flex-start', backgroundColor: '#DC2626', paddingHorizontal: 12, paddingVertical: 7, borderRadius: 10 },
+    btnExtensionAlerteTxt: { color: '#FFFFFF', fontSize: 12, fontWeight: '800' },
+    soldeCarte: { borderRadius: 20, padding: 16, marginHorizontal: 16, marginBottom: 16, borderWidth: 1.8, gap: 10 },
+    carteLigne: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+    carteLabel: { fontSize: 11, fontWeight: '800', color: c.texteSecondaire, letterSpacing: 0.4 },
+    soldeValeur: { fontSize: 26, fontWeight: '900', marginTop: 2 },
+    seuilBadge: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 12 },
+    seuilBadgeTxt: { color: '#FFFFFF', fontSize: 11, fontWeight: '800' },
+    soldeInfoTxt: { fontSize: 12, fontWeight: '700', lineHeight: 17 },
+    boutonRetrait: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 13, borderRadius: 14 },
+    boutonRetraitTxt: { color: '#FFFFFF', fontSize: 13.5, fontWeight: '800' },
+    boutonTestVirtuel: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 10, borderRadius: 12, borderWidth: 1.2, borderColor: 'rgba(217,119,6,0.45)', backgroundColor: 'rgba(245,158,11,0.12)' },
+    boutonTestVirtuelTxt: { color: '#B45309', fontSize: 12.5, fontWeight: '800' },
+    historiqueToggle: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: 10, borderTopWidth: 1, borderTopColor: c.bordure },
+    historiqueToggleTxt: { fontSize: 12.5, fontWeight: '800', color: c.texte },
+    historiqueListe: { gap: 8, marginTop: 4 },
+    historiqueVide: { fontSize: 12, color: c.texteSecondaire, fontStyle: 'italic' },
+    historiqueItem: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: 10, borderRadius: 12, backgroundColor: c.fondCarte, borderWidth: 1, borderColor: c.bordure },
+    historiqueTitre: { fontSize: 12.5, fontWeight: '800', color: c.texte },
+    historiqueMeta: { fontSize: 11, color: c.texteSecondaire, marginTop: 2 },
+    historiqueMotif: { fontSize: 11, color: '#D97706', marginTop: 2 },
+    historiqueMontant: { fontSize: 13, fontWeight: '900' },
     barreFond: { height: 8, borderRadius: 4, backgroundColor: c.bordure, overflow: 'hidden' },
     barreRemplie: { height: 8, borderRadius: 4 },
-    alerteEspace: { fontSize: 12, fontWeight: '700', color: '#EF4444', marginTop: 8 },
-    retraitLigne: { flexDirection: 'row', justifyContent: 'space-between' },
-    retraitTxt: { fontSize: 12.5, color: c.texte },
-    badgeStatut: { fontSize: 12, fontWeight: '800' },
-    sectionTitreLigne: {
-      flexDirection: 'row',
-      justifyContent: 'space-between',
-      alignItems: 'center',
-      marginHorizontal: 16,
-      marginTop: 6,
-      marginBottom: 10,
-    },
+    carte: { backgroundColor: c.fondCarte, borderRadius: 20, padding: 16, marginHorizontal: 16, marginBottom: 14, borderWidth: 1, borderColor: c.bordure },
+    sectionTitreLigne: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginHorizontal: 16, marginTop: 4, marginBottom: 10 },
     sectionTitre: { fontSize: 16, fontWeight: '800', color: c.texte },
-    boutonPublierEntete: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      backgroundColor: c.primaire,
-      borderRadius: 14,
-      paddingVertical: 6,
-      paddingHorizontal: 12,
-      shadowColor: '#000',
-      shadowOffset: { width: 0, height: 2 },
-      shadowOpacity: 0.12,
-      shadowRadius: 4,
-      elevation: 2,
-    },
+    boutonPublierEntete: { flexDirection: 'row', alignItems: 'center', backgroundColor: c.primaire, borderRadius: 14, paddingVertical: 7, paddingHorizontal: 12 },
     boutonPublierEnteteTxt: { color: '#FFFFFF', fontSize: 12, fontWeight: '800' },
-    boutonPublierPremier: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      backgroundColor: c.primaire,
-      borderRadius: 16,
-      paddingVertical: 12,
-      paddingHorizontal: 20,
-      marginTop: 8,
-    },
+    boutonPublierPremier: { flexDirection: 'row', alignItems: 'center', backgroundColor: c.primaire, borderRadius: 16, paddingVertical: 12, paddingHorizontal: 20, marginTop: 8 },
     boutonPublierPremierTxt: { color: '#FFFFFF', fontSize: 13.5, fontWeight: '800' },
-    vide: { alignItems: 'center', gap: 8, paddingVertical: 32, marginHorizontal: 20 },
+    vide: { alignItems: 'center', gap: 8, paddingVertical: 28, marginHorizontal: 20 },
     grille: { flexDirection: 'row', flexWrap: 'wrap', paddingHorizontal: 12, gap: 10, marginBottom: 14 },
     carteDoc: { width: '47.5%', backgroundColor: c.fondCarte, borderRadius: 16, padding: 10, borderWidth: 1, borderColor: c.bordure },
     couverture: { height: 110, borderRadius: 12, backgroundColor: c.fond, alignItems: 'center', justifyContent: 'center', overflow: 'hidden', marginBottom: 8 },
-    avatarMiniWrap: { position: 'absolute', left: 6, bottom: 6 },
-    avatarMini: { width: 26, height: 26, borderRadius: 13, borderWidth: 2, borderColor: '#FFFFFF' },
+    badgeNature: { position: 'absolute', left: 6, bottom: 6, paddingHorizontal: 7, paddingVertical: 3, borderRadius: 8 },
+    badgeNatureTxt: { color: '#FFFFFF', fontSize: 9.5, fontWeight: '800' },
+    btnSupprDoc: { position: 'absolute', top: 6, right: 6, width: 26, height: 26, borderRadius: 13, backgroundColor: 'rgba(220,38,38,0.85)', alignItems: 'center', justifyContent: 'center' },
     docTitre: { fontSize: 13, fontWeight: '800', color: c.texte },
+    docDlRow: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 4 },
+    docDlTxt: { fontSize: 11.5, fontWeight: '800', color: c.primaire },
     hashtags: { flexDirection: 'row', flexWrap: 'wrap', gap: 4, marginTop: 4 },
-    hashtag: { fontSize: 11, fontWeight: '700', color: c.primaire },
-    docMeta: { fontSize: 11, color: c.texteSecondaire, marginTop: 4 },
+    hashtag: { fontSize: 11, fontWeight: '700', color: c.texteSecondaire },
+    docMeta: { fontSize: 10.5, color: c.texteSecondaire, marginTop: 4 },
   });

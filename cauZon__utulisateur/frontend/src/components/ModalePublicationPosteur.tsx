@@ -17,12 +17,14 @@ import { Ionicons } from './AppIcon';
 import { useApp } from '../store/ContexteApp';
 import {
   publierDocumentPosteur,
+  detecterNombrePagesPdf,
   ParametresPublicationPosteur,
 } from '../services/servicePublicationPosteur';
 import {
   TAILLE_MAX_PDF_MO,
   GAIN_PAR_ACQUISITION_FCFA,
   SEUIL_RETRAIT_FCFA,
+  type NaturePublication,
 } from '../services/serviceEspacePosteur';
 
 interface ModalePublicationPosteurProps {
@@ -62,32 +64,32 @@ export default function ModalePublicationPosteur({
   const { couleurs, utilisateur, photoProfil, nomUtilisateur, afficherToast } = useApp();
   const styles = getStyles(couleurs);
 
-  // ── États du formulaire ──────────────────────────────────────────────
   const [fileUri, setFileUri] = useState<string | null>(null);
   const [fileName, setFileName] = useState<string>('');
   const [fileSizeBytes, setFileSizeBytes] = useState<number>(0);
 
+  const [naturePublication, setNaturePublication] = useState<NaturePublication | null>(null);
   const [titre, setTitre] = useState('');
   const [categorie, setCategorie] = useState('Droit');
   const [categoriePersonnalisee, setCategoriePersonnalisee] = useState('');
   const [tags, setTags] = useState('');
   const [description, setDescription] = useState('');
-
   const [coverUri, setCoverUri] = useState<string | null>(null);
+
+  // Étape finale : pages gratuites en aperçu
   const [pagesGratuites, setPagesGratuites] = useState<number>(2);
   const [totalDetectedPages, setTotalDetectedPages] = useState<number>(0);
 
-  // ── États d'upload & progression ────────────────────────────────────
   const [enCours, setEnCours] = useState(false);
   const [progression, setProgression] = useState(0);
   const [libelleProgression, setLibelleProgression] = useState('');
 
-  // Réinitialisation à l'ouverture
   useEffect(() => {
     if (visible) {
       setFileUri(null);
       setFileName('');
       setFileSizeBytes(0);
+      setNaturePublication(null);
       setTitre('');
       setCategorie('Droit');
       setCategoriePersonnalisee('');
@@ -106,10 +108,8 @@ export default function ModalePublicationPosteur({
   const espaceRestantMo = Math.max(0, quotaActuelMo - espaceUtiliseMo);
   const tailleTropGrande = tailleFichierMo > TAILLE_MAX_PDF_MO;
   const quotaDepasse = tailleFichierMo > espaceRestantMo;
+  const maxPagesGratuites = totalDetectedPages > 0 ? totalDetectedPages : 50;
 
-  /**
-   * Sélecteur de fichier PDF via expo-document-picker
-   */
   const choisirFichierPdf = async () => {
     try {
       const result = await DocumentPicker.getDocumentAsync({
@@ -117,35 +117,32 @@ export default function ModalePublicationPosteur({
         copyToCacheDirectory: true,
       });
 
-      if (!result.canceled && result.assets && result.assets.length > 0) {
+      if (!result.canceled && result.assets?.[0]) {
         const file = result.assets[0];
         setFileUri(file.uri);
         setFileName(file.name);
         setFileSizeBytes(file.size || 0);
 
-        // Pré-remplir le titre si vide
         if (!titre.trim()) {
-          const titreNettoye = file.name
-            .replace(/\.pdf$/i, '')
-            .replace(/[_-]+/g, ' ')
-            .trim();
-          setTitre(titreNettoye);
+          setTitre(file.name.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ').trim());
         }
+
+        detecterNombrePagesPdf(file.uri).then((nb) => {
+          setTotalDetectedPages(nb);
+          setPagesGratuites((prev) => Math.min(Math.max(1, prev), nb));
+        });
       }
-    } catch (err: any) {
+    } catch (_) {
       afficherToast('Impossible de sélectionner le document PDF.', 'Erreur', 'erreur');
     }
   };
 
-  /**
-   * Sélecteur optionnel d'image de couverture
-   */
   const choisirCouverture = async () => {
     try {
       if (Platform.OS !== 'web') {
         const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
         if (status === 'denied') {
-          afficherToast('Activez l\'accès aux photos dans vos réglages.', 'Galerie', 'erreur');
+          afficherToast("Activez l'accès aux photos dans vos réglages.", 'Galerie', 'erreur');
           return;
         }
       }
@@ -155,21 +152,21 @@ export default function ModalePublicationPosteur({
         aspect: [16, 9],
         quality: 0.8,
       });
-
-      if (!result.canceled && result.assets && result.assets.length > 0) {
+      if (!result.canceled && result.assets?.[0]?.uri) {
         setCoverUri(result.assets[0].uri);
       }
     } catch (_) {
-      afficherToast('Impossible de sélectionner l\'image.', 'Erreur', 'erreur');
+      afficherToast("Impossible de sélectionner l'image.", 'Erreur', 'erreur');
     }
   };
 
-  /**
-   * Soumission et publication du cours
-   */
   const handlePublier = async () => {
     if (!utilisateur?.id) {
       afficherToast('Vous devez être connecté pour publier.', 'Erreur', 'erreur');
+      return;
+    }
+    if (!naturePublication) {
+      afficherToast('Veuillez choisir la nature du document : Commercial ou Bénévole.', 'Choix obligatoire', 'erreur');
       return;
     }
     if (!fileUri) {
@@ -193,9 +190,8 @@ export default function ModalePublicationPosteur({
       return;
     }
 
-    const categorieFinale = categorie === 'Autre' && categoriePersonnalisee.trim()
-      ? categoriePersonnalisee.trim()
-      : categorie;
+    const categorieFinale =
+      categorie === 'Autre' && categoriePersonnalisee.trim() ? categoriePersonnalisee.trim() : categorie;
 
     setEnCours(true);
     setProgression(10);
@@ -212,8 +208,9 @@ export default function ModalePublicationPosteur({
       categorie: categorieFinale,
       tags: tags.trim(),
       description: description.trim(),
+      naturePublication,
       coverImageUri: coverUri,
-      pagesGratuites: pagesGratuites,
+      pagesGratuites: Math.min(Math.max(1, pagesGratuites), maxPagesGratuites),
       quotaActuelMo,
       espaceUtiliseMo,
       onProgress: (p, label) => {
@@ -235,17 +232,25 @@ export default function ModalePublicationPosteur({
   };
 
   const avatarCreateur = authorAvatarUrl || photoProfil;
+  const pretAPublier = Boolean(
+    naturePublication &&
+      fileUri &&
+      !tailleTropGrande &&
+      !quotaDepasse &&
+      titre.trim().length >= 3 &&
+      description.trim().length >= 20 &&
+      !enCours
+  );
 
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
       <View style={styles.overlay}>
         <View style={styles.modalConteneur}>
-          {/* En-tête de la modale */}
           <View style={styles.entete}>
             <View>
-              <Text style={styles.titreModal}>Publier un cours</Text>
+              <Text style={styles.titreModal}>Publier un document</Text>
               <Text style={styles.sousTitreModal}>
-                Rémunération créateur : +{GAIN_PAR_ACQUISITION_FCFA} FCFA par acquisition
+                Tarif public unique : 200 FCFA (ou inclus VIP)
               </Text>
             </View>
             <TouchableOpacity onPress={onClose} style={styles.boutonFermer} disabled={enCours}>
@@ -254,19 +259,69 @@ export default function ModalePublicationPosteur({
           </View>
 
           <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
-            {/* 1. SÉLECTION DU FICHIER PDF */}
-            <Text style={styles.labelSection}>1. Fichier PDF du cours (100 Mo max) *</Text>
+            {/* 1. CHOIX OBLIGATOIRE : COMMERCIAL VS BÉNÉVOLE */}
+            <Text style={styles.labelSection}>1. Nature de la publication (obligatoire) *</Text>
+            <View style={styles.natureGrid}>
+              <TouchableOpacity
+                style={[
+                  styles.natureCard,
+                  naturePublication === 'commercial' && styles.natureCardCommercial,
+                ]}
+                onPress={() => setNaturePublication('commercial')}
+                disabled={enCours}
+                activeOpacity={0.85}
+              >
+                <View style={styles.natureTop}>
+                  <Ionicons
+                    name="cash-outline"
+                    size={20}
+                    color={naturePublication === 'commercial' ? '#10B981' : couleurs.texteSecondaire}
+                  />
+                  <Text style={styles.natureTitle}>Commercial</Text>
+                </View>
+                <Text style={styles.natureDesc}>
+                  Vous gagnez <Text style={{ fontWeight: '800', color: '#10B981' }}>+{GAIN_PAR_ACQUISITION_FCFA} FCFA</Text> à chaque achat ou acquisition VIP. Retrait dès {SEUIL_RETRAIT_FCFA.toLocaleString('fr-FR')} FCFA.
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[
+                  styles.natureCard,
+                  naturePublication === 'benevole' && styles.natureCardBenevole,
+                ]}
+                onPress={() => setNaturePublication('benevole')}
+                disabled={enCours}
+                activeOpacity={0.85}
+              >
+                <View style={styles.natureTop}>
+                  <Ionicons
+                    name="heart-outline"
+                    size={20}
+                    color={naturePublication === 'benevole' ? '#3B82F6' : couleurs.texteSecondaire}
+                  />
+                  <Text style={styles.natureTitle}>Bénévole</Text>
+                </View>
+                <Text style={styles.natureDesc}>
+                  Contribution solidaire : <Text style={{ fontWeight: '800', color: '#3B82F6' }}>0 FCFA</Text> de rémunération posteur (100 % des recettes reversées au fonctionnement de cauZon).
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            {/* 2. FICHIER PDF */}
+            <Text style={styles.labelSection}>2. Fichier PDF du cours (100 Mo max) *</Text>
             {fileUri ? (
               <View style={[styles.carteFichier, tailleTropGrande && styles.carteFichierErreur]}>
                 <View style={styles.iconeFichierWrap}>
-                  <Ionicons name="document-text" size={30} color={couleurs.primaire} />
+                  <Ionicons name="document-text" size={28} color={couleurs.primaire} />
                 </View>
                 <View style={{ flex: 1, marginRight: 8 }}>
                   <Text style={styles.nomFichierTxt} numberOfLines={1}>
                     {fileName}
                   </Text>
                   <Text style={styles.metaFichierTxt}>
-                    {tailleFichierMo.toFixed(1)} Mo · {tailleTropGrande ? 'Dépasse 100 Mo ❌' : 'Valide ✓'}
+                    {tailleFichierMo.toFixed(1)} Mo
+                    {totalDetectedPages > 0 ? ` · ${totalDetectedPages} page${totalDetectedPages > 1 ? 's' : ''}` : ''} ·{' '}
+                    {tailleTropGrande ? 'Dépasse 100 Mo ❌' : 'Valide ✓'}
                   </Text>
                 </View>
                 <TouchableOpacity onPress={choisirFichierPdf} style={styles.boutonChangerFichier} disabled={enCours}>
@@ -275,13 +330,12 @@ export default function ModalePublicationPosteur({
               </View>
             ) : (
               <TouchableOpacity onPress={choisirFichierPdf} style={styles.zoneDrop} activeOpacity={0.8} disabled={enCours}>
-                <Ionicons name="cloud-upload-outline" size={40} color={couleurs.primaire} />
+                <Ionicons name="cloud-upload-outline" size={38} color={couleurs.primaire} />
                 <Text style={styles.zoneDropTitre}>Sélectionner un fichier PDF</Text>
-                <Text style={styles.zoneDropTexte}>PDF uniquement · Jusqu'à 100 Mo par document</Text>
+                <Text style={styles.zoneDropTexte}>Espace sécurisé cauZon · Jusqu'à 100 Mo</Text>
               </TouchableOpacity>
             )}
 
-            {/* Alerte si le quota est dépassé */}
             {quotaDepasse && (
               <View style={styles.alerteQuota}>
                 <Ionicons name="alert-circle" size={20} color="#EF4444" />
@@ -303,8 +357,8 @@ export default function ModalePublicationPosteur({
               </View>
             )}
 
-            {/* 2. TITRE DU DOCUMENT */}
-            <Text style={styles.labelSection}>2. Titre complet du cours *</Text>
+            {/* 3. TITRE */}
+            <Text style={styles.labelSection}>3. Titre complet du cours *</Text>
             <TextInput
               style={styles.input}
               value={titre}
@@ -315,8 +369,8 @@ export default function ModalePublicationPosteur({
               editable={!enCours}
             />
 
-            {/* 3. DOMAINE / CATÉGORIE / MATIÈRE */}
-            <Text style={styles.labelSection}>3. Domaine / Catégorie universitaire *</Text>
+            {/* 4. CATÉGORIE */}
+            <Text style={styles.labelSection}>4. Domaine / Catégorie universitaire *</Text>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.pillsContainer}>
               {CATEGORIES_SUGGESTEES.map((cat) => {
                 const estSelectionne = categorie === cat;
@@ -325,7 +379,6 @@ export default function ModalePublicationPosteur({
                     key={cat}
                     style={[styles.pill, estSelectionne && styles.pillActive]}
                     onPress={() => setCategorie(cat)}
-                    activeOpacity={0.7}
                     disabled={enCours}
                   >
                     <Text style={[styles.pillTxt, estSelectionne && styles.pillActiveTxt]}>{cat}</Text>
@@ -335,10 +388,9 @@ export default function ModalePublicationPosteur({
               <TouchableOpacity
                 style={[styles.pill, categorie === 'Autre' && styles.pillActive]}
                 onPress={() => setCategorie('Autre')}
-                activeOpacity={0.7}
                 disabled={enCours}
               >
-                <Text style={[styles.pillTxt, categorie === 'Autre' && styles.pillActiveTxt]}>Autre / Spécifique</Text>
+                <Text style={[styles.pillTxt, categorie === 'Autre' && styles.pillActiveTxt]}>Autre</Text>
               </TouchableOpacity>
             </ScrollView>
 
@@ -347,15 +399,15 @@ export default function ModalePublicationPosteur({
                 style={[styles.input, { marginTop: 8 }]}
                 value={categoriePersonnalisee}
                 onChangeText={setCategoriePersonnalisee}
-                placeholder="Précisez votre domaine (ex: Génie Civil, Agronomie...)"
+                placeholder="Précisez votre domaine (ex: Génie Civil, Agronomie…)"
                 placeholderTextColor={couleurs.texteSecondaire}
                 maxLength={50}
                 editable={!enCours}
               />
             )}
 
-            {/* 4. HASHTAGS */}
-            <Text style={styles.labelSection}>4. Hashtags & mots-clés</Text>
+            {/* 5. HASHTAGS & DESCRIPTION */}
+            <Text style={styles.labelSection}>5. Hashtags & Description détaillée *</Text>
             <TextInput
               style={styles.input}
               value={tags}
@@ -365,27 +417,55 @@ export default function ModalePublicationPosteur({
               maxLength={100}
               editable={!enCours}
             />
-
-            {/* 5. DESCRIPTION DÉTAILLÉE (5 À 10 LIGNES) */}
-            <Text style={styles.labelSection}>5. Description du document (5 à 10 lignes) *</Text>
             <TextInput
               style={[styles.input, styles.textArea]}
               value={description}
               onChangeText={setDescription}
-              placeholder="Décrivez précisément le contenu de ce document, les chapitres abordés, l'université ou l'école, le professeur référent et les notions clés pour aider les étudiants à réviser..."
+              placeholder="Décrivez précisément le contenu, les chapitres abordés, l'université ou l'école et les notions clés…"
               placeholderTextColor={couleurs.texteSecondaire}
               multiline
-              numberOfLines={6}
+              numberOfLines={5}
               textAlignVertical="top"
               maxLength={1000}
               editable={!enCours}
             />
-            <Text style={styles.compteurTxt}>{description.length} / 1000 caractères</Text>
+            <Text style={[styles.compteurTxt, description.trim().length < 20 && { color: '#D97706' }]}>
+              {description.length} / 1000 caractères{description.trim().length < 20 ? ' (20 minimum)' : ''}
+            </Text>
 
-            {/* 5. PAGES GRATUITES EN APERÇU (DÉCISION DU POSTEUR) */}
-            <Text style={styles.labelSection}>5. Pages gratuites en aperçu</Text>
+            {/* 6. IDENTITÉ CRÉATEUR & COUVERTURE */}
+            <Text style={styles.labelSection}>6. Identité créateur & Miniature (optionnel)</Text>
+            <View style={styles.carteApercuIdentite}>
+              <View style={styles.badgePosteurApercu}>
+                {avatarCreateur ? (
+                  <Image source={{ uri: avatarCreateur }} style={styles.avatarMini} resizeMode="cover" />
+                ) : (
+                  <View style={[styles.avatarMini, styles.avatarVide]}>
+                    <Text style={styles.initialeTxt}>{(authorPseudo || 'P').charAt(0).toUpperCase()}</Text>
+                  </View>
+                )}
+                <Text style={styles.pseudoApercuTxt}>{authorPseudo || nomUtilisateur}</Text>
+              </View>
+              {coverUri ? (
+                <View style={styles.coverPreviewContainer}>
+                  <Image source={{ uri: coverUri }} style={styles.coverPreviewImage} resizeMode="cover" />
+                  <TouchableOpacity onPress={() => setCoverUri(null)} style={styles.boutonSupprCover}>
+                    <Ionicons name="trash-outline" size={16} color="#FFFFFF" />
+                  </TouchableOpacity>
+                </View>
+              ) : (
+                <TouchableOpacity onPress={choisirCouverture} style={styles.boutonAjoutCover} disabled={enCours}>
+                  <Ionicons name="image-outline" size={18} color={couleurs.primaire} />
+                  <Text style={styles.boutonAjoutCoverTxt}>+ Ajouter une miniature de couverture</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+
+            {/* 7. ÉTAPE FINALE : NOMBRE DE PAGES GRATUITES EN APERÇU */}
+            <Text style={styles.labelSection}>7. Étape finale — Pages gratuites en aperçu *</Text>
             <Text style={styles.aideSection}>
-              Choisissez le nombre de pages accessibles gratuitement pour donner envie aux étudiants avant de bloquer la lecture (achat à 200 FCFA ou abonnement).
+              Définissez combien de premières pages les étudiants peuvent lire gratuitement avant le verrouillage (achat 200 FCFA ou VIP).
+              {totalDetectedPages > 0 ? ` Document détecté : ${totalDetectedPages} page${totalDetectedPages > 1 ? 's' : ''}.` : ''}
             </Text>
             <View style={styles.cartePagesGratuites}>
               <View style={styles.stepperLigne}>
@@ -393,7 +473,6 @@ export default function ModalePublicationPosteur({
                   style={[styles.stepperBouton, pagesGratuites <= 1 && styles.stepperBoutonDesactive]}
                   onPress={() => setPagesGratuites((p) => Math.max(1, p - 1))}
                   disabled={pagesGratuites <= 1 || enCours}
-                  activeOpacity={0.8}
                 >
                   <Ionicons name="remove" size={20} color={pagesGratuites <= 1 ? couleurs.texteSecondaire : couleurs.texte} />
                 </TouchableOpacity>
@@ -408,65 +487,19 @@ export default function ModalePublicationPosteur({
                 </View>
 
                 <TouchableOpacity
-                  style={[styles.stepperBouton, pagesGratuites >= 50 && styles.stepperBoutonDesactive]}
-                  onPress={() => setPagesGratuites((p) => Math.min(50, p + 1))}
-                  disabled={pagesGratuites >= 50 || enCours}
-                  activeOpacity={0.8}
+                  style={[styles.stepperBouton, pagesGratuites >= maxPagesGratuites && styles.stepperBoutonDesactive]}
+                  onPress={() => setPagesGratuites((p) => Math.min(maxPagesGratuites, p + 1))}
+                  disabled={pagesGratuites >= maxPagesGratuites || enCours}
                 >
-                  <Ionicons name="add" size={20} color={pagesGratuites >= 50 ? couleurs.texteSecondaire : couleurs.texte} />
+                  <Ionicons
+                    name="add"
+                    size={20}
+                    color={pagesGratuites >= maxPagesGratuites ? couleurs.texteSecondaire : couleurs.texte}
+                  />
                 </TouchableOpacity>
               </View>
             </View>
 
-            {/* 6. IDENTITÉ DU POSTEUR SUR LA CARTE & COUVERTURE */}
-            <Text style={styles.labelSection}>6. Identité créateur & Visuel de la carte</Text>
-            <View style={styles.carteApercuIdentite}>
-              <View style={styles.badgePosteurApercu}>
-                {avatarCreateur ? (
-                  <Image source={{ uri: avatarCreateur }} style={styles.avatarMini} resizeMode="cover" />
-                ) : (
-                  <View style={[styles.avatarMini, styles.avatarVide]}>
-                    <Text style={styles.initialeTxt}>{(authorPseudo || 'P').charAt(0).toUpperCase()}</Text>
-                  </View>
-                )}
-                <Text style={styles.pseudoApercuTxt}>{authorPseudo || nomUtilisateur}</Text>
-              </View>
-              <Text style={styles.explicationAuteurTxt}>
-                Votre photo de créateur apparaîtra sur la carte dans le catalogue d'accueil, différenciant vos cours des documents officiels cauZon.
-              </Text>
-            </View>
-
-            {/* Option image de couverture personnalisée */}
-            <View style={{ marginTop: 10 }}>
-              {coverUri ? (
-                <View style={styles.coverPreviewContainer}>
-                  <Image source={{ uri: coverUri }} style={styles.coverPreviewImage} resizeMode="cover" />
-                  <TouchableOpacity onPress={() => setCoverUri(null)} style={styles.boutonSupprCover}>
-                    <Ionicons name="trash-outline" size={16} color="#FFFFFF" />
-                  </TouchableOpacity>
-                </View>
-              ) : (
-                <TouchableOpacity onPress={choisirCouverture} style={styles.boutonAjoutCover} activeOpacity={0.8} disabled={enCours}>
-                  <Ionicons name="image-outline" size={18} color={couleurs.primaire} />
-                  <Text style={styles.boutonAjoutCoverTxt}>+ Ajouter une miniature de cours (optionnel)</Text>
-                </TouchableOpacity>
-              )}
-            </View>
-
-            {/* RAPPEL FINANCIER & SÉCURITÉ */}
-            <View style={styles.carteRappelFinancier}>
-              <Ionicons name="shield-checkmark-outline" size={20} color="#10B981" />
-              <View style={{ flex: 1 }}>
-                <Text style={styles.rappelFinancierTitre}>Rémunération Créateur & Sécurité</Text>
-                <Text style={styles.rappelFinancierTexte}>
-                  • Votre rémunération : +{GAIN_PAR_ACQUISITION_FCFA} FCFA crédités à chaque déblocage ou acquisition de votre cours.{'\n'}
-                  • Retrait Mobile Money disponible dès {SEUIL_RETRAIT_FCFA.toLocaleString('fr-FR')} FCFA sans stockage permanent de votre numéro.{'\n'}
-                  • Anti-fraude absolue : Vous ne pouvez pas acquérir votre propre document.
-                </Text>
-              </View>
-            </View>
-
-            {/* BARRE DE PROGRESSION EN CAS D'UPLOAD */}
             {enCours && (
               <View style={styles.blocProgression}>
                 <View style={styles.ligneProgression}>
@@ -480,15 +513,11 @@ export default function ModalePublicationPosteur({
               </View>
             )}
 
-            {/* BOUTON D'ACTION PUBLIER */}
             <TouchableOpacity
-              style={[
-                styles.boutonPublier,
-                (!fileUri || tailleTropGrande || quotaDepasse || !titre.trim() || enCours) && styles.boutonDesactive,
-              ]}
+              style={[styles.boutonPublier, !pretAPublier && styles.boutonDesactive]}
               onPress={handlePublier}
               activeOpacity={0.85}
-              disabled={!fileUri || tailleTropGrande || quotaDepasse || !titre.trim() || enCours}
+              disabled={!pretAPublier}
             >
               <Ionicons name="paper-plane" size={18} color="#FFFFFF" style={{ marginRight: 8 }} />
               <Text style={styles.boutonPublierTxt}>Publier le document sur cauZon</Text>
@@ -503,201 +532,69 @@ export default function ModalePublicationPosteur({
 const getStyles = (c: any) =>
   StyleSheet.create({
     overlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'flex-end' },
-    modalConteneur: {
-      backgroundColor: c.fond,
-      borderTopLeftRadius: 28,
-      borderTopRightRadius: 28,
-      maxHeight: '92%',
-      paddingBottom: Platform.OS === 'ios' ? 34 : 20,
-    },
-    entete: {
-      flexDirection: 'row',
-      justifyContent: 'space-between',
-      alignItems: 'center',
-      paddingHorizontal: 20,
-      paddingVertical: 16,
-      borderBottomWidth: 1,
-      borderBottomColor: c.bordure,
-    },
+    modalConteneur: { backgroundColor: c.fond, borderTopLeftRadius: 28, borderTopRightRadius: 28, maxHeight: '94%', paddingBottom: Platform.OS === 'ios' ? 34 : 20 },
+    entete: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 20, paddingVertical: 16, borderBottomWidth: 1, borderBottomColor: c.bordure },
     titreModal: { fontSize: 18, fontWeight: '900', color: c.texte },
-    sousTitreModal: { fontSize: 12, fontWeight: '700', color: '#10B981', marginTop: 2 },
+    sousTitreModal: { fontSize: 12, fontWeight: '700', color: c.texteSecondaire, marginTop: 2 },
     boutonFermer: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
     scrollContent: { padding: 20, gap: 10 },
     labelSection: { fontSize: 13, fontWeight: '800', color: c.texte, marginTop: 8 },
-    aideSection: { fontSize: 12, color: c.texteSecondaire, marginBottom: 4, lineHeight: 16 },
-    zoneDrop: {
-      borderWidth: 2,
-      borderStyle: 'dashed',
-      borderColor: c.primaire,
-      borderRadius: 18,
-      padding: 24,
-      alignItems: 'center',
-      justifyContent: 'center',
-      backgroundColor: c.estSombre ? 'rgba(255,255,255,0.03)' : 'rgba(127,1,31,0.03)',
-      gap: 6,
-    },
+    aideSection: { fontSize: 12, color: c.texteSecondaire, lineHeight: 16 },
+    natureGrid: { flexDirection: 'row', gap: 10 },
+    natureCard: { flex: 1, borderWidth: 1.5, borderColor: c.bordure, borderRadius: 16, padding: 12, backgroundColor: c.fondCarte, gap: 6 },
+    natureCardCommercial: { borderColor: '#10B981', backgroundColor: 'rgba(16,185,129,0.08)' },
+    natureCardBenevole: { borderColor: '#3B82F6', backgroundColor: 'rgba(59,130,246,0.08)' },
+    natureTop: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+    natureTitle: { fontSize: 14, fontWeight: '900', color: c.texte },
+    natureDesc: { fontSize: 11.5, color: c.texteSecondaire, lineHeight: 16 },
+    zoneDrop: { borderWidth: 2, borderStyle: 'dashed', borderColor: c.primaire, borderRadius: 18, padding: 22, alignItems: 'center', justifyContent: 'center', backgroundColor: c.estSombre ? 'rgba(255,255,255,0.03)' : 'rgba(127,1,31,0.03)', gap: 6 },
     zoneDropTitre: { fontSize: 15, fontWeight: '800', color: c.texte },
     zoneDropTexte: { fontSize: 12, color: c.texteSecondaire },
-    carteFichier: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      backgroundColor: c.fondCarte,
-      borderRadius: 16,
-      padding: 12,
-      borderWidth: 1,
-      borderColor: c.bordure,
-    },
+    carteFichier: { flexDirection: 'row', alignItems: 'center', backgroundColor: c.fondCarte, borderRadius: 16, padding: 12, borderWidth: 1, borderColor: c.bordure },
     carteFichierErreur: { borderColor: '#EF4444', backgroundColor: 'rgba(239,68,68,0.05)' },
     iconeFichierWrap: { width: 44, height: 44, borderRadius: 12, backgroundColor: 'rgba(127,1,31,0.08)', alignItems: 'center', justifyContent: 'center', marginRight: 10 },
     nomFichierTxt: { fontSize: 13, fontWeight: '800', color: c.texte },
     metaFichierTxt: { fontSize: 11, color: c.texteSecondaire, marginTop: 2 },
     boutonChangerFichier: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8, borderWidth: 1, borderColor: c.bordure },
     boutonChangerFichierTxt: { fontSize: 11.5, fontWeight: '700', color: c.texte },
-    alerteQuota: {
-      flexDirection: 'row',
-      backgroundColor: 'rgba(239,68,68,0.1)',
-      borderWidth: 1,
-      borderColor: '#EF4444',
-      borderRadius: 14,
-      padding: 12,
-      gap: 10,
-      marginTop: 4,
-    },
+    alerteQuota: { flexDirection: 'row', backgroundColor: 'rgba(239,68,68,0.1)', borderWidth: 1, borderColor: '#EF4444', borderRadius: 14, padding: 12, gap: 10 },
     alerteQuotaTitre: { fontSize: 13, fontWeight: '800', color: '#EF4444' },
     alerteQuotaTexte: { fontSize: 12, color: c.texte, marginTop: 2 },
-    boutonExtensionDirect: {
-      backgroundColor: '#EF4444',
-      borderRadius: 8,
-      paddingVertical: 6,
-      paddingHorizontal: 10,
-      marginTop: 6,
-      alignSelf: 'flex-start',
-    },
+    boutonExtensionDirect: { backgroundColor: '#EF4444', borderRadius: 8, paddingVertical: 6, paddingHorizontal: 10, marginTop: 6, alignSelf: 'flex-start' },
     boutonExtensionDirectTxt: { color: '#FFFFFF', fontSize: 11.5, fontWeight: '800' },
-    input: {
-      borderWidth: 1.5,
-      borderColor: c.bordure,
-      borderRadius: 14,
-      paddingHorizontal: 14,
-      paddingVertical: Platform.OS === 'ios' ? 12 : 9,
-      fontSize: 13.5,
-      color: c.texte,
-      backgroundColor: c.fondCarte,
-    },
+    input: { borderWidth: 1.5, borderColor: c.bordure, borderRadius: 14, paddingHorizontal: 14, paddingVertical: Platform.OS === 'ios' ? 12 : 9, fontSize: 13.5, color: c.texte, backgroundColor: c.fondCarte },
     pillsContainer: { gap: 8, paddingVertical: 4 },
     pill: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 20, borderWidth: 1, borderColor: c.bordure, backgroundColor: c.fondCarte },
     pillActive: { backgroundColor: c.primaire, borderColor: c.primaire },
     pillTxt: { fontSize: 12, fontWeight: '700', color: c.texte },
     pillActiveTxt: { color: '#FFFFFF' },
-    textArea: { height: 120, lineHeight: 20 },
+    textArea: { height: 110, lineHeight: 20 },
     compteurTxt: { fontSize: 11, color: c.texteSecondaire, textAlign: 'right', marginTop: -4 },
-    cartePagesGratuites: {
-      backgroundColor: c.fondCarte,
-      borderRadius: 14,
-      padding: 14,
-      borderWidth: 1,
-      borderColor: c.bordure,
-      marginBottom: 10,
-    },
-    stepperLigne: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-    },
-    stepperBouton: {
-      width: 44,
-      height: 44,
-      borderRadius: 12,
-      backgroundColor: c.fond,
-      borderWidth: 1.5,
-      borderColor: c.bordure,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    stepperBoutonDesactive: {
-      opacity: 0.35,
-    },
-    stepperValeurWrap: {
-      alignItems: 'center',
-      justifyContent: 'center',
-      paddingHorizontal: 16,
-    },
-    stepperValeurTxt: {
-      fontSize: 18,
-      fontWeight: '900',
-      color: c.texte,
-    },
-    stepperSousTxt: {
-      fontSize: 11,
-      color: c.texteSecondaire,
-      marginTop: 2,
-    },
-    carteApercuIdentite: {
-      backgroundColor: c.fondCarte,
-      borderRadius: 14,
-      padding: 12,
-      borderWidth: 1,
-      borderColor: c.bordure,
-      gap: 8,
-    },
-    badgePosteurApercu: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      paddingHorizontal: 8,
-      paddingVertical: 4,
-      borderRadius: 14,
-      backgroundColor: c.estSombre ? 'rgba(255,255,255,0.08)' : 'rgba(127,1,31,0.06)',
-      alignSelf: 'flex-start',
-      gap: 6,
-    },
+    carteApercuIdentite: { backgroundColor: c.fondCarte, borderRadius: 14, padding: 12, borderWidth: 1, borderColor: c.bordure, gap: 10 },
+    badgePosteurApercu: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 14, backgroundColor: c.estSombre ? 'rgba(255,255,255,0.08)' : 'rgba(127,1,31,0.06)', alignSelf: 'flex-start', gap: 6 },
     avatarMini: { width: 22, height: 22, borderRadius: 11 },
     avatarVide: { backgroundColor: c.primaire, alignItems: 'center', justifyContent: 'center' },
     initialeTxt: { fontSize: 10, fontWeight: '800', color: '#FFFFFF' },
     pseudoApercuTxt: { fontSize: 12, fontWeight: '800', color: c.texte },
-    explicationAuteurTxt: { fontSize: 11.5, color: c.texteSecondaire, lineHeight: 16 },
-    boutonAjoutCover: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: 6,
-      paddingVertical: 10,
-      borderWidth: 1,
-      borderStyle: 'dashed',
-      borderColor: c.bordure,
-      borderRadius: 12,
-    },
+    boutonAjoutCover: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 10, borderWidth: 1, borderStyle: 'dashed', borderColor: c.bordure, borderRadius: 12 },
     boutonAjoutCoverTxt: { fontSize: 12, fontWeight: '700', color: c.primaire },
     coverPreviewContainer: { position: 'relative', height: 110, borderRadius: 12, overflow: 'hidden' },
     coverPreviewImage: { width: '100%', height: '100%' },
     boutonSupprCover: { position: 'absolute', top: 6, right: 6, width: 28, height: 28, borderRadius: 14, backgroundColor: 'rgba(0,0,0,0.6)', alignItems: 'center', justifyContent: 'center' },
-    carteRappelFinancier: {
-      flexDirection: 'row',
-      backgroundColor: 'rgba(16,185,129,0.08)',
-      borderWidth: 1,
-      borderColor: 'rgba(16,185,129,0.3)',
-      borderRadius: 14,
-      padding: 12,
-      gap: 10,
-      marginTop: 6,
-    },
-    rappelFinancierTitre: { fontSize: 12.5, fontWeight: '800', color: '#10B981' },
-    rappelFinancierTexte: { fontSize: 11, color: c.texte, marginTop: 4, lineHeight: 16 },
-    blocProgression: { backgroundColor: c.fondCarte, borderRadius: 14, padding: 14, borderWidth: 1, borderColor: c.bordure, marginTop: 8 },
+    cartePagesGratuites: { backgroundColor: c.fondCarte, borderRadius: 14, padding: 14, borderWidth: 1.5, borderColor: c.primaire },
+    stepperLigne: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+    stepperBouton: { width: 44, height: 44, borderRadius: 12, backgroundColor: c.fond, borderWidth: 1.5, borderColor: c.bordure, alignItems: 'center', justifyContent: 'center' },
+    stepperBoutonDesactive: { opacity: 0.35 },
+    stepperValeurWrap: { alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16 },
+    stepperValeurTxt: { fontSize: 18, fontWeight: '900', color: c.texte },
+    stepperSousTxt: { fontSize: 11, color: c.texteSecondaire, marginTop: 2 },
+    blocProgression: { backgroundColor: c.fondCarte, borderRadius: 14, padding: 14, borderWidth: 1, borderColor: c.bordure },
     ligneProgression: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 6 },
     labelProgression: { fontSize: 12, fontWeight: '700', color: c.texte },
     pctProgression: { fontSize: 12, fontWeight: '900', color: c.primaire },
     barreFond: { height: 8, borderRadius: 4, backgroundColor: c.bordure, overflow: 'hidden' },
     barreRemplie: { height: 8, borderRadius: 4, backgroundColor: c.primaire },
-    boutonPublier: {
-      flexDirection: 'row',
-      backgroundColor: c.primaire,
-      borderRadius: 16,
-      paddingVertical: 14,
-      alignItems: 'center',
-      justifyContent: 'center',
-      marginTop: 10,
-      marginBottom: 20,
-    },
+    boutonPublier: { flexDirection: 'row', backgroundColor: c.primaire, borderRadius: 16, paddingVertical: 14, alignItems: 'center', justifyContent: 'center', marginTop: 8, marginBottom: 20 },
     boutonPublierTxt: { color: '#FFFFFF', fontWeight: '900', fontSize: 14 },
-    boutonDesactive: { opacity: 0.5 },
+    boutonDesactive: { opacity: 0.45 },
   });

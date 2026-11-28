@@ -12,7 +12,7 @@ import {
 import { Ionicons } from './AppIcon';
 import { useApp } from '../store/ContexteApp';
 import { Document } from '../types';
-import { getCouleurCategorie, TOKENS } from '../theme/couleurs';
+import { getCouleurCategorie } from '../theme/couleurs';
 import { ANIMATIONS } from '../theme/animations';
 
 const { width } = Dimensions.get('window');
@@ -23,6 +23,11 @@ interface CarteDocumentProps {
   onPress: () => void;
   largeur?: number;
   onUnlockPress?: () => void;
+  onLongPressMenu?: (doc: Document) => void;
+  onPartagerDirect?: (doc: Document) => void;
+  modeSelection?: boolean;
+  estSelectionne?: boolean;
+  onToggleSelection?: (doc: Document) => void;
 }
 
 export default function CarteDocument({
@@ -30,30 +35,42 @@ export default function CarteDocument({
   onPress,
   largeur,
   onUnlockPress,
+  onLongPressMenu,
+  onPartagerDirect,
+  modeSelection = false,
+  estSelectionne = false,
+  onToggleSelection,
 }: CarteDocumentProps) {
-  const { couleurs, estVip, estAbonneVIP, docsDebloquesIds } = useApp();
+  const {
+    couleurs,
+    estVip,
+    estAbonneVIP,
+    creditsAbonnementRestants,
+    permanentDocIds,
+    vipActiveDocIds,
+    utilisateur,
+  } = useApp();
   const scaleAnim = useRef(new Animated.Value(1)).current;
   const isReduced = ANIMATIONS.isReducedMotion();
 
-  // L'utilisateur est-il VIP ?
   const isVipUser = estVip || estAbonneVIP;
+  const aCreditsVip = isVipUser && creditsAbonnementRestants > 0;
 
-  // Vérifier si le cours est déjà dans la bibliothèque
-  const estAcquis = docsDebloquesIds.includes(document.id);
-
-  // 🏷️ Détection de la provenance : Posteur / Créateur indépendant vs Plateforme cauZon
-  const authorId = document.author_id || (document as any).authorId;
+  const authorId = document.author_id || (document as any).authorId || null;
   const authorPseudo = document.authorPseudo || (document as any).author_pseudo || (document as any).authorName;
   const authorAvatar = document.authorAvatarUrl || (document as any).author_avatar_url;
-  const estPublieParPosteur = Boolean(authorId || authorPseudo);
 
-  // ⚡ Micro-interaction tactile 60 FPS (200ms, scale-98, courbe naturelle)
+  // Un document officiel cauZon a author_id = null (même si author_pseudo = 'cauZon Officiel')
+  const estPublieParPosteur = Boolean(authorId);
+  const estMaPublication = Boolean(utilisateur?.id && authorId && authorId === utilisateur.id);
+  const estAcquis = permanentDocIds.includes(document.id) || vipActiveDocIds.includes(document.id);
+
   const handlePressIn = () => {
     if (isReduced) return;
     Animated.timing(scaleAnim, {
-      toValue: ANIMATIONS.scale.carteActive, // 0.98
-      duration: ANIMATIONS.duration.carte, // 200ms
-      easing: ANIMATIONS.easing.naturel, // cubic-bezier(0.22, 1, 0.36, 1)
+      toValue: ANIMATIONS.scale.carteActive,
+      duration: ANIMATIONS.duration.carte,
+      easing: ANIMATIONS.easing.naturel,
       useNativeDriver: true,
     }).start();
   };
@@ -62,13 +79,30 @@ export default function CarteDocument({
     if (isReduced) return;
     Animated.timing(scaleAnim, {
       toValue: 1,
-      duration: ANIMATIONS.duration.carte, // 200ms
-      easing: ANIMATIONS.easing.naturel, // cubic-bezier(0.22, 1, 0.36, 1)
+      duration: ANIMATIONS.duration.carte,
+      easing: ANIMATIONS.easing.naturel,
       useNativeDriver: true,
     }).start();
   };
 
-  // Extraction dynamique et universelle du nombre de pages
+  const handleCardPress = () => {
+    if (modeSelection && onToggleSelection) {
+      onToggleSelection(document);
+      return;
+    }
+    onPress();
+  };
+
+  const handleCardLongPress = () => {
+    if (modeSelection && onToggleSelection) {
+      onToggleSelection(document);
+      return;
+    }
+    if (onLongPressMenu) {
+      onLongPressMenu(document);
+    }
+  };
+
   const nbPagesReel =
     (document as any).total_pages ||
     (document as any).page_count ||
@@ -96,6 +130,7 @@ export default function CarteDocument({
       <TouchableOpacity
         style={[
           styles.carteInner,
+          estSelectionne && styles.carteInnerSelectionnee,
           Platform.OS === 'web' && ({
             touchAction: 'manipulation',
             cursor: 'pointer',
@@ -104,11 +139,13 @@ export default function CarteDocument({
         ]}
         activeOpacity={1}
         delayPressIn={0}
+        delayLongPress={2400}
         onPressIn={handlePressIn}
         onPressOut={handlePressOut}
-        onPress={onPress}
+        onPress={handleCardPress}
+        onLongPress={handleCardLongPress}
       >
-        {/* En-tête de la carte : Badges Catégorie + Provenance (Posteur vs cauZon Certifié) */}
+        {/* En-tête : Catégorie + Provenance */}
         <View style={styles.enteteCarte}>
           <View style={styles.badgeCategorie}>
             <View style={styles.dotCategorie} />
@@ -117,9 +154,14 @@ export default function CarteDocument({
             </Text>
           </View>
 
-          {estPublieParPosteur ? (
+          {estMaPublication ? (
+            <View style={styles.badgeMaPublication}>
+              <Ionicons name="star" size={10} color="#B45309" />
+              <Text style={styles.texteBadgeMaPublication}>Ma publication</Text>
+            </View>
+          ) : estPublieParPosteur ? (
             <View style={styles.badgePosteurAuteur}>
-              {authorAvatar ? (
+              {authorAvatar && (authorAvatar.startsWith('http://') || authorAvatar.startsWith('https://')) ? (
                 <Image source={{ uri: authorAvatar }} style={styles.avatarAuteurMini} resizeMode="cover" />
               ) : (
                 <View style={[styles.avatarAuteurMini, styles.avatarAuteurVide]}>
@@ -153,26 +195,69 @@ export default function CarteDocument({
           ) : (
             <View style={styles.placeholderMiniature}>
               <View style={styles.iconCircle}>
-                <Ionicons
-                  name="newspaper-outline"
-                  size={26}
-                  color={couleurs.primaire}
-                />
+                <Ionicons name="newspaper-outline" size={26} color={couleurs.primaire} />
               </View>
               <Text style={styles.placeholderLabel}>cauZon Reader</Text>
             </View>
           )}
 
-          {/* Badge État : Débloqué / Inclus VIP / Verrouillé */}
-          {estAcquis ? (
+          {/* Coche de sélection multiple */}
+          {modeSelection && (
+            <View style={[styles.selectionCheckbox, estSelectionne && styles.selectionCheckboxActive]}>
+              {estSelectionne && <Ionicons name="checkmark" size={14} color="#FFFFFF" />}
+            </View>
+          )}
+
+          {/* Bouton discret d'actions (Partager / Sélectionner) sur Web/Desktop */}
+          {!modeSelection && Platform.OS === 'web' && (onPartagerDirect || onLongPressMenu) && (
+            <View style={styles.webQuickActions}>
+              {onPartagerDirect && !document.estImporte && (
+                <TouchableOpacity
+                  style={styles.webQuickBtn}
+                  onPress={(e) => {
+                    e.stopPropagation();
+                    onPartagerDirect(document);
+                  }}
+                  accessibilityLabel="Partager ce document"
+                >
+                  <Ionicons name="share-social-outline" size={13} color="#FFFFFF" />
+                </TouchableOpacity>
+              )}
+              {onLongPressMenu && (
+                <TouchableOpacity
+                  style={styles.webQuickBtn}
+                  onPress={(e) => {
+                    e.stopPropagation();
+                    onLongPressMenu(document);
+                  }}
+                  accessibilityLabel="Options du document"
+                >
+                  <Ionicons name="ellipsis-horizontal" size={13} color="#FFFFFF" />
+                </TouchableOpacity>
+              )}
+            </View>
+          )}
+
+          {/* Badge État */}
+          {estMaPublication ? (
+            <View style={[styles.badgeStatut, styles.badgeStatutAuteur]}>
+              <Ionicons name="book-outline" size={10} color="#FFFFFF" />
+              <Text style={styles.texteStatutAcquis}>Accès libre</Text>
+            </View>
+          ) : estAcquis ? (
             <View style={[styles.badgeStatut, styles.badgeStatutAcquis]}>
               <View style={styles.pulseDotAcquis} />
               <Text style={styles.texteStatutAcquis}>Débloqué</Text>
             </View>
-          ) : isVipUser ? (
+          ) : aCreditsVip ? (
             <View style={[styles.badgeStatut, styles.badgeStatutVip]}>
               <Ionicons name="sparkles" size={10} color="#FAF6EB" />
               <Text style={styles.texteStatutVip}>Inclus VIP</Text>
+            </View>
+          ) : isVipUser ? (
+            <View style={[styles.badgeStatut, styles.badgeStatutVip]}>
+              <Ionicons name="eye-outline" size={10} color="#FAF6EB" />
+              <Text style={styles.texteStatutVip}>Lecture libre</Text>
             </View>
           ) : (
             <View style={[styles.badgeStatut, styles.badgeStatutVerrouille]}>
@@ -190,22 +275,14 @@ export default function CarteDocument({
 
           <View style={styles.ligneMeta}>
             <View style={styles.metaChip}>
-              <Ionicons
-                name="document-text-outline"
-                size={11}
-                color={couleurs.texteSecondaire}
-              />
+              <Ionicons name="document-text-outline" size={11} color={couleurs.texteSecondaire} />
               <Text style={styles.metaDocument}>
                 {nbPagesReel > 0 ? `${nbPagesReel} p.` : '1 p.'}
               </Text>
             </View>
 
             <View style={styles.metaChip}>
-              <Ionicons
-                name="cloud-outline"
-                size={11}
-                color={couleurs.texteSecondaire}
-              />
+              <Ionicons name="cloud-outline" size={11} color={couleurs.texteSecondaire} />
               <Text style={styles.metaDocument}>
                 {document.tailleMo ? `${document.tailleMo} Mo` : '1.5 Mo'}
               </Text>
@@ -219,15 +296,20 @@ export default function CarteDocument({
           ) : null}
         </View>
 
-        {/* Pied de carte : Prix et Bouton d'action (avec mode VIP Débloquer) */}
+        {/* Pied de carte */}
         <View style={styles.piedCarte}>
           <View style={styles.blocPrix}>
-            {estAcquis ? (
+            {estMaPublication ? (
+              <View style={styles.prixAcquisTag}>
+                <Ionicons name="checkmark-circle" size={13} color="#D97706" />
+                <Text style={[styles.textePrixAcquis, { color: '#D97706' }]}>Votre cours</Text>
+              </View>
+            ) : estAcquis ? (
               <View style={styles.prixAcquisTag}>
                 <Ionicons name="checkmark-done" size={13} color="#2ECC71" />
                 <Text style={styles.textePrixAcquis}>Disponible</Text>
               </View>
-            ) : isVipUser ? (
+            ) : aCreditsVip ? (
               <View style={styles.prixVipTag}>
                 <Ionicons name="sparkles" size={12} color={couleurs.primaire} />
                 <Text style={styles.textePrixVip}>0 FCFA (VIP)</Text>
@@ -240,25 +322,25 @@ export default function CarteDocument({
             )}
           </View>
 
-          {estAcquis ? (
+          {estMaPublication ? (
+            <View style={[styles.boutonAction, { backgroundColor: '#D97706' }]}>
+              <Ionicons name="book-outline" size={14} color="#FFFFFF" />
+            </View>
+          ) : estAcquis ? (
             <View style={[styles.boutonAction, styles.boutonActionAcquis]}>
               <Ionicons name="book-outline" size={14} color="#FFFFFF" />
             </View>
-          ) : isVipUser ? (
+          ) : aCreditsVip ? (
             <TouchableOpacity
-              style={[
-                styles.boutonAction,
-                styles.boutonActionVip,
-                Platform.OS === 'web' && ({
-                  touchAction: 'manipulation',
-                  cursor: 'pointer',
-                  WebkitTapHighlightColor: 'transparent',
-                } as any),
-              ]}
+              style={[styles.boutonAction, styles.boutonActionVip]}
               delayPressIn={0}
               onPress={(e) => {
                 e.stopPropagation();
-                if (onUnlockPress) onUnlockPress();
+                if (modeSelection && onToggleSelection) {
+                  onToggleSelection(document);
+                } else if (onUnlockPress) {
+                  onUnlockPress();
+                }
               }}
               activeOpacity={0.7}
             >
@@ -266,18 +348,15 @@ export default function CarteDocument({
             </TouchableOpacity>
           ) : onUnlockPress ? (
             <TouchableOpacity
-              style={[
-                styles.boutonAction,
-                Platform.OS === 'web' && ({
-                  touchAction: 'manipulation',
-                  cursor: 'pointer',
-                  WebkitTapHighlightColor: 'transparent',
-                } as any),
-              ]}
+              style={styles.boutonAction}
               delayPressIn={0}
               onPress={(e) => {
                 e.stopPropagation();
-                onUnlockPress();
+                if (modeSelection && onToggleSelection) {
+                  onToggleSelection(document);
+                } else {
+                  onUnlockPress();
+                }
               }}
               activeOpacity={0.7}
             >
@@ -313,6 +392,11 @@ const getStyles = (couleurs: any, categorieColor: string) =>
       elevation: 3,
       justifyContent: 'space-between',
     },
+    carteInnerSelectionnee: {
+      borderWidth: 2.2,
+      borderColor: couleurs.primaire,
+      backgroundColor: couleurs.estSombre ? 'rgba(127, 1, 31, 0.16)' : 'rgba(127, 1, 31, 0.04)',
+    },
     enteteCarte: {
       flexDirection: 'row',
       justifyContent: 'space-between',
@@ -331,7 +415,7 @@ const getStyles = (couleurs: any, categorieColor: string) =>
       paddingHorizontal: 7,
       paddingVertical: 3,
       borderRadius: 6,
-      maxWidth: '60%',
+      maxWidth: '58%',
       flexShrink: 1,
     },
     dotCategorie: {
@@ -367,6 +451,23 @@ const getStyles = (couleurs: any, categorieColor: string) =>
       fontWeight: '800',
       color: '#10B981',
       flexShrink: 0,
+    },
+    badgeMaPublication: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingHorizontal: 6,
+      paddingVertical: 2.5,
+      borderRadius: 6,
+      backgroundColor: 'rgba(245, 158, 11, 0.16)',
+      borderWidth: 0.6,
+      borderColor: 'rgba(245, 158, 11, 0.45)',
+      gap: 3,
+      flexShrink: 0,
+    },
+    texteBadgeMaPublication: {
+      fontSize: 8.5,
+      fontWeight: '800',
+      color: '#B45309',
     },
     badgePosteurAuteur: {
       flexDirection: 'row',
@@ -445,6 +546,38 @@ const getStyles = (couleurs: any, categorieColor: string) =>
       letterSpacing: 0.5,
       textTransform: 'uppercase',
     },
+    selectionCheckbox: {
+      position: 'absolute',
+      top: 6,
+      left: 6,
+      width: 24,
+      height: 24,
+      borderRadius: 12,
+      borderWidth: 2,
+      borderColor: '#FFFFFF',
+      backgroundColor: 'rgba(0,0,0,0.45)',
+      justifyContent: 'center',
+      alignItems: 'center',
+    },
+    selectionCheckboxActive: {
+      backgroundColor: couleurs.primaire,
+      borderColor: '#FFFFFF',
+    },
+    webQuickActions: {
+      position: 'absolute',
+      top: 6,
+      right: 6,
+      flexDirection: 'row',
+      gap: 4,
+    },
+    webQuickBtn: {
+      width: 24,
+      height: 24,
+      borderRadius: 12,
+      backgroundColor: 'rgba(0,0,0,0.55)',
+      justifyContent: 'center',
+      alignItems: 'center',
+    },
     badgeStatut: {
       position: 'absolute',
       bottom: 6,
@@ -455,6 +588,9 @@ const getStyles = (couleurs: any, categorieColor: string) =>
       flexDirection: 'row',
       alignItems: 'center',
       gap: 4,
+    },
+    badgeStatutAuteur: {
+      backgroundColor: 'rgba(217, 119, 6, 0.92)',
     },
     badgeStatutAcquis: {
       backgroundColor: 'rgba(46, 204, 113, 0.92)',

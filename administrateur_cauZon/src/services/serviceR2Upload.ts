@@ -1,18 +1,15 @@
 /**
- * Service de Téléversement Direct Client Ultra-Rapide (Turbo) — cauZon
+ * Service de Téléversement Direct Admin — cauZon (Cloudflare R2 Privé + Supabase Postgres)
  *
- * Pipeline 100% autonome et optimisé pour enchaîner les uploads (Objectif < 3s) :
- *  1. Compression turbo in-browser via pdf-lib (sérialisation rapide, sans recalcul de streams lourd)
- *  2. Intégration transparente de la filière / niveau dans les métadonnées (sans colonne 'niveau' inexistante)
- *  3. Téléversement direct chiffré vers Supabase Storage (bucket 'cours-documents')
- *  4. Synchronisation instantanée de la table Supabase 'documents'
- *
- * @module services/serviceR2Upload
+ * Pipeline unifié :
+ *  1. Compression turbo in-browser via pdf-lib
+ *  2. Obtention d'une URL PUT signée vers Cloudflare R2 privé via Edge Function `r2-signed-url` (`purpose: 'admin_document'`)
+ *  3. Téléversement direct chiffré vers R2 privé
+ *  4. Insertion dans `public.documents` (toujours `nature_publication = 'commercial'`, `author_id = null`, `storage_provider = 'r2'`)
  */
 
 import { PDFDocument } from 'pdf-lib';
 import { supabase } from '../lib/supabase';
-import { BUCKET_DOCS } from './serviceDocuments';
 
 export interface CompressionStats {
   originalSizeMo: string;
@@ -40,10 +37,6 @@ export interface R2TestResponse {
   error?: string;
 }
 
-/**
- * Optimisation turbo du PDF en mémoire vive via pdf-lib (< 250ms).
- * Utilise une sérialisation ultra-rapide sans reconstruction lourde des tables d'objets.
- */
 export async function compresserPdfClient(
   arrayBuffer: ArrayBuffer,
   titre?: string
@@ -66,16 +59,13 @@ export async function compresserPdfClient(
     });
 
     if (titre) {
-      try {
-        pdfDoc.setTitle(titre);
-      } catch (_) {}
+      try { pdfDoc.setTitle(titre); } catch (_) {}
     }
     try {
       pdfDoc.setProducer('cauZon');
       pdfDoc.setCreator('cauZon');
     } catch (_) {}
 
-    // Sérialisation ultra-rapide : évite l'analyse XRef complète pour maximiser la vitesse (< 200ms)
     const fastSaved = await pdfDoc.save({
       useObjectStreams: false,
       addDefaultPage: false,
@@ -90,7 +80,7 @@ export async function compresserPdfClient(
       );
     }
   } catch (err) {
-    console.warn('[pdf-lib turbo] Optimisation rapide ignorée, conservation du fichier brut :', err);
+    console.warn('[pdf-lib turbo] Optimisation ignorée, conservation du fichier brut :', err);
     finalBytes = new Uint8Array(arrayBuffer);
   }
 
@@ -109,37 +99,26 @@ export async function compresserPdfClient(
 }
 
 /**
- * Teste la connectivité avec le bucket de stockage Cloud directement depuis le client.
+ * Vérifie que la session admin est active et que l'Edge Function `r2-signed-url` répond.
  */
 export async function testerConnexionR2Backend(): Promise<R2TestResponse> {
   try {
-    const { data, error } = await supabase.storage.from(BUCKET_DOCS).list('', { limit: 1 });
-    if (error) {
-      throw error;
+    const { data: { session } } = await supabase.auth.getSession();
+    if (!session?.access_token) {
+      return { success: false, error: 'Session administrateur requise.' };
     }
     return {
       success: true,
-      bucket: BUCKET_DOCS,
-      endpoint: 'Supabase Cloud Storage (CDN)',
-      nombreFichiers: data?.length || 1,
-      message: 'Stockage Cloud Direct opérationnel (aucun serveur local requis)',
+      bucket: 'Cloudflare R2 Privé',
+      endpoint: 'Edge Function r2-signed-url',
+      message: 'Stockage privé Cloudflare R2 opérationnel',
     };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
-    return {
-      success: false,
-      error: `Erreur d'accès au stockage Cloud : ${msg}`,
-    };
+    return { success: false, error: `Erreur d'accès R2 : ${msg}` };
   }
 }
 
-/**
- * Traite et publie un document complet directement côté client en 2 à 3 secondes chrono :
- * - Progression en temps réel
- * - Compression in-browser turbo (< 250ms)
- * - Téléversement direct vers Supabase Storage ('cours-documents')
- * - Insertion dans la table 'documents' SANS colonne 'niveau' (fusionnée dans tags & description)
- */
 export async function uploaderDocumentViaBackend(
   formData: FormData,
   onProgress?: (progress: number, label: string) => void
@@ -150,16 +129,20 @@ export async function uploaderDocumentViaBackend(
       return { success: false, error: 'Aucun fichier PDF fourni.' };
     }
 
+    const { data: { session } } = await supabase.auth.getSession();
+    if (!session?.access_token) {
+      return { success: false, error: 'Session administrateur expirée. Veuillez vous reconnecter.' };
+    }
+
     const titre = (formData.get('titre') as string)?.trim() || file.name.replace(/\.[^/.]+$/, '');
     const categorie = (formData.get('categorie') as string)?.trim() || 'Général';
     const niveau = (formData.get('niveau') as string)?.trim() || '';
-    const prix = (formData.get('prix') as string)?.trim() || '0';
+    const prix = (formData.get('prix') as string)?.trim() || '200';
     const nombre_pages = (formData.get('nombre_pages') as string)?.trim() || '1';
     const est_certifie = formData.get('est_certifie') as string;
     const limite_apercu_type = (formData.get('limite_apercu_type') as string)?.trim() || 'pourcentage';
     const limite_apercu_valeur = (formData.get('limite_apercu_valeur') as string)?.trim() || '30';
     const limite_apercu_pages = (formData.get('limite_apercu_pages') as string)?.trim() || '2';
-    const explicitKey = (formData.get('storageKey') as string)?.trim();
     const description = (formData.get('description') as string)?.trim() || '';
     const tags = (formData.get('tags') as string)?.trim() || '';
     const cover_url = (formData.get('cover_url') as string)?.trim() || '';
@@ -167,72 +150,81 @@ export async function uploaderDocumentViaBackend(
     const scheduled_at = (formData.get('scheduled_at') as string)?.trim() || '';
     const importance_level = (formData.get('importance_level') as string)?.trim() || '';
 
-    // Étape 1 : Compression turbo en mémoire vive (< 250 ms)
-    onProgress?.(25, '🗜️ Optimisation turbo en mémoire vive (pdf-lib)…');
+    // Étape 1 : Compression turbo en mémoire vive
+    onProgress?.(20, '🗜️ Optimisation turbo en mémoire vive (pdf-lib)…');
     const arrayBuffer = await file.arrayBuffer();
     const compression = await compresserPdfClient(arrayBuffer, titre);
 
-    // Étape 2 : Normalisation du chemin cible
-    let storagePath = explicitKey;
-    if (!storagePath) {
-      const cleanFileName = file.name
-        .toLowerCase()
-        .replace(/\s+/g, '_')
-        .replace(/[^a-z0-9._-]/g, '');
-      const catFolder = categorie
-        ? categorie.toLowerCase().replace(/[^a-z0-9_-]/g, '_')
-        : 'cours';
-      storagePath = `${catFolder}/${Date.now()}_${cleanFileName}`;
-    }
-
-    // Étape 3 : Téléversement direct du binaire vers Supabase Storage
-    onProgress?.(55, '📤 Téléversement direct vers Supabase Storage…');
-    const blobToUpload = new Blob([compression.bytes as any], { type: 'application/pdf' });
-    const { error: uploadErr } = await supabase.storage
-      .from(BUCKET_DOCS)
-      .upload(storagePath, blobToUpload, {
+    // Étape 2 : Demande d'URL signée privée R2 via Edge Function `r2-signed-url`
+    onProgress?.(45, '🔐 Autorisation de dépôt privé Cloudflare R2…');
+    const { data: signedData, error: signedErr } = await supabase.functions.invoke('r2-signed-url', {
+      body: {
+        action: 'upload',
+        purpose: 'admin_document',
+        fileName: file.name,
         contentType: 'application/pdf',
-        upsert: true,
-      });
+        fileSizeBytes: compression.compressedSizeBytes,
+      },
+      headers: {
+        Authorization: `Bearer ${session.access_token}`,
+      },
+    });
 
-    if (uploadErr) {
-      throw new Error(`Erreur lors du téléversement vers le stockage : ${uploadErr.message}`);
+    const uploadUrl = (signedData?.uploadUrl || signedData?.upload_url) as string | undefined;
+    const fileKey = (signedData?.fileKey || signedData?.file_key) as string | undefined;
+
+    if (signedErr || !uploadUrl || !fileKey) {
+      throw new Error(signedData?.error || signedErr?.message || "Impossible d'obtenir l'URL d'upload R2.");
     }
 
-    const { data: publicUrlData } = supabase.storage
-      .from(BUCKET_DOCS)
-      .getPublicUrl(storagePath);
+    // Étape 3 : Téléversement PUT direct vers Cloudflare R2 privé
+    onProgress?.(65, '📤 Envoi chiffré vers Cloudflare R2 privé…');
+    const blobToUpload = new Blob([compression.bytes as BlobPart], { type: 'application/pdf' });
+    const putResponse = await fetch(uploadUrl, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/pdf' },
+      body: blobToUpload,
+    });
 
-    // Étape 4 : Synchronisation dans la table Supabase `documents`
-    // 🛡️ SÉCURITÉ SCHEMA : La table 'documents' ne possède pas de colonne 'niveau'.
-    // Nous fusionnons proprement le niveau/filière dans les tags pour une recherche instantanée dans l'application.
-    onProgress?.(85, '⚡ Enregistrement immédiat dans le catalogue…');
+    if (!putResponse.ok) {
+      throw new Error(`Erreur lors du transfert vers Cloudflare R2 (HTTP ${putResponse.status}).`);
+    }
+
+    // Étape 4 : Enregistrement dans `public.documents` (publication officielle admin = toujours commerciale, 100 % cauZon)
+    onProgress?.(88, '⚡ Enregistrement immédiat dans le catalogue…');
 
     const nbPagesParsed = parseInt(nombre_pages, 10);
     const valApercuParsed = parseInt(limite_apercu_valeur, 10);
     const pagesApercuParsed = parseInt(limite_apercu_pages, 10);
     const isCertifieParsed = est_certifie === 'true' || est_certifie === '1';
     const tailleMo = parseFloat((compression.compressedSizeBytes / (1024 * 1024)).toFixed(2));
+    const prixNum = Math.max(0, parseFloat(prix) || 200);
 
     const tagsArray = [tags, niveau].filter(Boolean);
     const finalTags = tagsArray.length > 0 ? tagsArray.join(', ') : null;
 
-    const documentData: Record<string, any> = {
+    const documentData: Record<string, unknown> = {
       titre,
       categorie,
       description: description || '',
       tags: finalTags,
-      prix: parseFloat(prix) || 0,
-      est_verrouille: (parseFloat(prix) || 0) > 0,
+      prix: prixNum,
+      est_verrouille: prixNum > 0,
       est_certifie: isCertifieParsed,
       nombre_pages: !isNaN(nbPagesParsed) && nbPagesParsed > 0 ? nbPagesParsed : 1,
+      pages_gratuites: !isNaN(pagesApercuParsed) ? pagesApercuParsed : 2,
       limite_apercu_pages: !isNaN(pagesApercuParsed) ? pagesApercuParsed : 2,
-      limite_apercu_type: limite_apercu_type,
+      limite_apercu_type,
       limite_apercu_valeur: !isNaN(valApercuParsed) ? valApercuParsed : 30,
-      file_path: storagePath,
-      file_key: storagePath,
+      file_path: fileKey,
+      file_key: fileKey,
+      storage_provider: 'r2',
+      file_size_bytes: compression.compressedSizeBytes,
       taille_mo: tailleMo,
-      status: status,
+      status,
+      author_id: null,
+      author_pseudo: 'cauZon Officiel',
+      nature_publication: 'commercial',
       ...(cover_url ? { cover_url } : {}),
       ...(scheduled_at ? { scheduled_at } : {}),
       ...(importance_level ? { importance_level } : {}),
@@ -248,24 +240,23 @@ export async function uploaderDocumentViaBackend(
       throw new Error(`Erreur lors de l'enregistrement dans la table documents : ${insertErr.message}`);
     }
 
-    onProgress?.(100, '✅ Document publié avec succès !');
+    onProgress?.(100, '✅ Document publié sur Cloudflare R2 privé !');
 
     return {
       success: true,
-      fileKey: storagePath,
+      fileKey,
       tailleMo,
-      publicUrl: publicUrlData?.publicUrl || '',
       compression: {
         originalSizeMo: compression.originalSizeMo,
         compressedSizeMo: compression.compressedSizeMo,
         economiePercent: compression.economiePercent,
       },
       supabaseId: inserted?.id || null,
-      message: `✅ Document optimisé, uploadé et publié avec succès ! Économie : ${compression.economiePercent}%`,
+      message: `✅ Document optimisé, déposé sur R2 privé et publié ! Économie : ${compression.economiePercent}%`,
     };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
-    console.error('[Upload Direct Client Turbo] Erreur :', msg);
+    console.error('[Upload Admin R2] Erreur :', msg);
     return {
       success: false,
       error: `Erreur lors de l'upload : ${msg}`,

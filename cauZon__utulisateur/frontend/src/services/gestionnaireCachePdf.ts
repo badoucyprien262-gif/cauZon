@@ -283,42 +283,64 @@ export async function telechargerEtMettreEnCachePdf(
     return existant;
   }
 
-  // Téléchargement des octets en arrière-plan sans bloquer
+  // Téléchargement atomique des octets : vérifie intégrité (Content-Length + en-tête %PDF-)
+  // et supprime immédiatement toute copie partielle en cas de coupure réseau.
   try {
-    console.log(`📥 [CachePdf] Téléchargement et persistance locale du PDF : ${docId}`);
     const reponse = await fetch(urlFichier);
     if (!reponse.ok) {
       throw new Error(`HTTP ${reponse.status}`);
     }
 
-    const blob = await reponse.blob();
-    if (blob && blob.size > 0) {
-      await enregistrerPdfLocal(docId, blob, titre);
+    const expectedLenHeader = reponse.headers.get('content-length');
+    const expectedLen = expectedLenHeader ? parseInt(expectedLenHeader, 10) : 0;
 
-      // Dupliquer également dans le cache du Service Worker sous l'URL d'origine
-      if (typeof caches !== 'undefined') {
-        try {
-          const swCache = await caches.open(SW_CACHE_NAME);
-          const cleanUrl = urlFichier.split('?')[0];
-          await swCache.put(new Request(cleanUrl, { method: 'GET' }), new Response(blob.slice(), {
+    const arrayBuffer = await reponse.arrayBuffer();
+    if (!arrayBuffer || arrayBuffer.byteLength < 64) {
+      throw new Error('Fichier incomplet');
+    }
+    if (expectedLen > 0 && arrayBuffer.byteLength < expectedLen) {
+      throw new Error('Téléchargement interrompu (copie partielle)');
+    }
+
+    // Vérifier signature PDF (%PDF-) pour éviter de stocker une page d'erreur réseau
+    const headBytes = new Uint8Array(arrayBuffer.slice(0, 8));
+    const headStr = String.fromCharCode(...headBytes);
+    if (!headStr.startsWith('%PDF-')) {
+      throw new Error('Contenu PDF invalide');
+    }
+
+    const blob = new Blob([arrayBuffer], { type: 'application/pdf' });
+    const saved = await enregistrerPdfLocal(docId, blob, titre);
+    if (!saved) {
+      await supprimerPdfLocal(docId).catch(() => {});
+      return null;
+    }
+
+    // Dupliquer dans le cache privé applicatif du Service Worker
+    if (typeof caches !== 'undefined') {
+      try {
+        const swCache = await caches.open(SW_CACHE_NAME);
+        const cleanUrl = urlFichier.split('?')[0];
+        await swCache.put(
+          new Request(cleanUrl, { method: 'GET' }),
+          new Response(blob.slice(), {
             headers: {
               'Content-Type': 'application/pdf',
               'Content-Length': String(blob.size),
             },
-          }));
-        } catch (_) {}
-      }
-
-      const cle = normaliserClePdf(docId);
-      const urlBlob = URL.createObjectURL(blob);
-      objectUrlsMemoire.set(cle, urlBlob);
-      return urlBlob;
+          })
+        );
+      } catch (_) {}
     }
-  } catch (err) {
-    console.warn(`⚠️ [CachePdf] Impossible de pré-mettre en cache ${docId} :`, err);
-  }
 
-  return null;
+    const cle = normaliserClePdf(docId);
+    return objectUrlsMemoire.get(cle) || URL.createObjectURL(blob);
+  } catch (err) {
+    // Nettoyage immédiat pour ne jamais conserver une copie partielle ou corrompue
+    await supprimerPdfLocal(docId).catch(() => {});
+    console.warn(`⚠️ [CachePdf] Chargement interrompu pour ${docId}, copie partielle nettoyée :`, err);
+    return null;
+  }
 }
 
 /**

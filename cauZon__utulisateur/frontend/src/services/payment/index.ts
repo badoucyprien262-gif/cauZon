@@ -1,35 +1,22 @@
 /**
  * Module Paiement Mobile Money — cauZon
- * Passerelle UNIQUE et EXCLUSIVE : FEEXPAY
- * Supporte : Wave, Orange Money, MTN MoMo, Moov Money, Carte Bancaire
- *
- * @module services/payment
+ * Passerelle UNIQUE et EXCLUSIVE : FEEXPAY (initialisation & confirmation 100 % serveur)
  */
 
-// ─── FeexPay (Passerelle UNIQUE et ACTIVE) ───────────────────
 export {
-  FEEXPAY_TEST_PUBLIC_KEY,
-  FEEXPAY_PUBLIC_KEY,
-  FEEXPAY_TEST_SHOP_ID,
-  FEEXPAY_SHOP_ID,
-  FEEXPAY_MODE,
-  FEEXPAY_DEFAULT_WEBHOOK_URL,
-  FEEXPAY_WEBHOOK_URL,
-  generateFeexPayTransactionId,
+  TARIFS_OFFICIELS_FCFA,
   formatPhoneFeexPay,
-  encoderCustomIdFeexPay,
-  generateFeexPayHtml,
-  buildFeexPayCheckoutUrl,
+  initierPaiementFeexPay,
+  verifierStatutPaiementIntent,
+  attendreConfirmationPaiement,
 } from './feexpay';
 export type {
   FeexPayOperateur,
-  CustomerFeexPay,
-  FeexPayPaymentPayload,
-  FeexPayResult,
-  FeexPayMetadata,
+  InitPaiementParams,
+  InitPaiementResult,
+  StatutPaiementResult,
 } from './feexpay';
 
-// ─── Garde Universelle d'Éligibilité Achat ────────────────────
 export {
   verifierEligibiliteAchat,
   verifierEstEnLigne,

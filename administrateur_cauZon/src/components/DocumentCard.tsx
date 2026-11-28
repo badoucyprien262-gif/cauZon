@@ -58,6 +58,27 @@ export function DocumentCard({ doc, darkMode, acquisitionsCount, onPreview, onDe
             <CheckCircle size={10} /> Certifié
           </span>
         )}
+        <span style={{
+          position: 'absolute',
+          bottom: '8px',
+          left: '8px',
+          backgroundColor: !doc.author_id
+            ? 'rgba(107, 17, 36, 0.92)'
+            : doc.nature_publication === 'benevole'
+            ? 'rgba(16, 185, 129, 0.92)'
+            : 'rgba(217, 119, 6, 0.92)',
+          color: '#FFF',
+          fontSize: '10px',
+          fontWeight: 700,
+          padding: '2px 8px',
+          borderRadius: '14px',
+        }}>
+          {!doc.author_id
+            ? '🏛️ Officiel cauZon'
+            : doc.nature_publication === 'benevole'
+            ? '🤝 Bénévole (100% cauZon)'
+            : '💼 Commercial (+50F posteur)'}
+        </span>
       </div>
 
       {/* Body */}
@@ -67,18 +88,16 @@ export function DocumentCard({ doc, darkMode, acquisitionsCount, onPreview, onDe
         </h3>
         <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: textSub }}>
           <span>{doc.categorie ?? 'Non catégorisé'}</span>
-          <span style={{ fontWeight: 700, color: '#6B1124' }}>{doc.prix ?? '0'} FCFA</span>
+          <span style={{ fontWeight: 700, color: '#6B1124' }}>{doc.prix ?? '200'} FCFA</span>
         </div>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '12px', color: textSub, marginTop: 'auto' }}>
           <div style={{ display: 'flex', gap: '10px' }}>
             <span>📄 {doc.nombre_pages ?? '?'} p.</span>
             <span>💾 {doc.taille_mo ?? '?'} Mo</span>
           </div>
-          {acquisitionsCount !== undefined && (
-            <span style={{ display: 'flex', alignItems: 'center', gap: '4px', color: '#10B981', fontWeight: 700 }}>
-              <TrendingUp size={12} /> {acquisitionsCount} acq.
-            </span>
-          )}
+          <span style={{ display: 'flex', alignItems: 'center', gap: '4px', color: '#10B981', fontWeight: 700 }}>
+            <TrendingUp size={12} /> {acquisitionsCount ?? doc.downloads_count ?? 0} téléch.
+          </span>
         </div>
       </div>
 

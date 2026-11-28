@@ -15,6 +15,7 @@ import { FournisseurApp, useApp } from './src/store/ContexteApp';
 import SplashScreenCauzon from './src/components/SplashScreenCauzon';
 import EcranChargementAuth from './src/components/EcranChargementAuth';
 import SasDesktopGatekeeper from './src/components/SasDesktopGatekeeper';
+import EcranLimiteAppareils from './src/components/EcranLimiteAppareils';
 import BanniereInstallationPwaTop from './src/components/BanniereInstallationPwaTop';
 import { initialiserGestionnaireNotifications, synchroniserNotificationsManquees } from './src/services/serviceNotifications';
 import { prechargerDonneesAccueil } from './src/services/serviceDocument';
@@ -22,7 +23,7 @@ import { chargerScriptGoogleGsi } from './src/services/serviceGoogleOneTap';
 
 
 const linkingConfig = {
-  prefixes: ['https://cauzon.app', 'cauzon://', 'exp://'],
+  prefixes: ['https://cauzon.app', 'https://app.cauzon.ci', 'cauzon://', 'exp://'],
   config: {
     screens: {
       MainTabs: {
@@ -31,7 +32,9 @@ const linkingConfig = {
           Bibliothèque: 'bibliotheque',
         },
       },
+      EspacePosteur: 'espace-posteur',
       PolitiqueConfidentialite: 'politique-de-confidentialite',
+      ShareDocument: 'share/:token',
       DocumentViewer: 'document',
       PdfViewer: 'pdf',
     },
@@ -343,6 +346,7 @@ export default function App() {
           </Animated.View>
         )}
         <SasDesktopGatekeeper />
+        <EcranLimiteAppareils />
         <OverlayChargementAuth />
       </FournisseurApp>
     </SafeAreaProvider>

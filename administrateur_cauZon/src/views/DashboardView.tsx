@@ -6,12 +6,17 @@ interface DashboardViewProps {
   documents: DocumentRow[];
   profiles: ProfileRow[];
   revenue: number;
+  netCauzon?: number;
   revenueCours?: number;
   revenueVip?: number;
   revenueStockage?: number;
+  revenuePosteur?: number;
+  partsPosteursDues?: number;
+  soldeDuPosteurs?: number;
   countCours?: number;
   countVip?: number;
   countStockage?: number;
+  countPosteur?: number;
   transactionsCount: number;
   transactions: TransactionRow[];
   loading: boolean;
@@ -67,12 +72,17 @@ export function DashboardView({
   documents,
   profiles,
   revenue,
+  netCauzon = 0,
   revenueCours = 0,
   revenueVip = 0,
   revenueStockage = 0,
+  revenuePosteur = 0,
+  partsPosteursDues = 0,
+  soldeDuPosteurs = 0,
   countCours = 0,
   countVip = 0,
   countStockage = 0,
+  countPosteur = 0,
   transactionsCount,
   transactions,
   loading,
@@ -111,23 +121,23 @@ export function DashboardView({
         </button>
       </div>
 
-      {/* KPIs Globaux */}
+      {/* KPIs Globaux (issus de get_vue_comptable_cauzon) */}
       <div style={{ width: '100%', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '16px' }}>
-        <KpiCard darkMode={darkMode} icon={<Wallet size={24} color="#10B981" />} label="Chiffre d'Affaires Global" value={`${revenue.toLocaleString('fr-FR')} FCFA`} desc={`${transactionsCount} transaction(s) totale(s)`} highlight />
-        <KpiCard darkMode={darkMode} icon={<BookOpen size={24} color="#6B1124" />} label="Documents actifs" value={published} desc={`${documents.length} au total`} />
-        <KpiCard darkMode={darkMode} icon={<Users size={24} color="#3B82F6" />} label="Utilisateurs & Appareils" value={totalUsersCount} desc={`${vipUsers} location(s) active(s) · ${bannedUsers} suspendu(s)`} />
-        <KpiCard darkMode={darkMode} icon={<Award size={24} color="#10B981" />} label="Cours certifiés" value={certifies} desc={`sur ${documents.length} documents`} />
-        <KpiCard darkMode={darkMode} icon={<TrendingUp size={24} color="#8B5CF6" />} label="Taux de conversion" value={`${tauxConversionVal}%`} desc={`${transactionsCount} achat(s) / ${totalUsersCount} utilisateur(s)`} />
-        <KpiCard darkMode={darkMode} icon={<Gift size={24} color="#6B1124" />} label="Locations actives" value={vipUsers} desc="Formules 30 jours valides" />
+        <KpiCard darkMode={darkMode} icon={<Wallet size={24} color="#10B981" />} label="Chiffre d'Affaires Brut" value={`${revenue.toLocaleString('fr-FR')} FCFA`} desc={`Net cauZon : ${netCauzon.toLocaleString('fr-FR')} F · ${transactionsCount} flux`} highlight />
+        <KpiCard darkMode={darkMode} icon={<TrendingUp size={24} color="#D97706" />} label="Parts Posteurs Dues" value={`${soldeDuPosteurs.toLocaleString('fr-FR')} FCFA`} desc={`Cumulé : ${partsPosteursDues.toLocaleString('fr-FR')} F (50 F / vente comm.)`} />
+        <KpiCard darkMode={darkMode} icon={<BookOpen size={24} color="#6B1124" />} label="Documents actifs" value={published} desc={`${documents.length} actifs · ${certifies} certifié(s)`} />
+        <KpiCard darkMode={darkMode} icon={<Users size={24} color="#3B82F6" />} label="Comptes Utilisateurs" value={totalUsersCount} desc={`${vipUsers} VIP actif(s) · ${bannedUsers} suspendu(s)`} />
+        <KpiCard darkMode={darkMode} icon={<Award size={24} color="#8B5CF6" />} label="Taux de conversion" value={`${tauxConversionVal}%`} desc={`${transactionsCount} opération(s) / ${totalUsersCount} compte(s)`} />
+        <KpiCard darkMode={darkMode} icon={<Gift size={24} color="#6B1124" />} label="Abonnements VIP" value={vipUsers} desc="1 000 F / 30j (10 docs)" />
       </div>
 
-      {/* 📊 Répartition Détaillée des Revenus (100F, 500F, 1000F) */}
+      {/* 📊 Répartition Détaillée des Revenus */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           <Sparkles size={18} color="#6B1124" />
           <h2 style={{ fontSize: '17px', fontWeight: 800, color: textColor, margin: 0 }}>Répartition par type de revenu</h2>
         </div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '16px' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '16px' }}>
           <RevenueBreakdownCard
             darkMode={darkMode}
             icon={<FileText size={22} color="#3B82F6" />}
@@ -139,7 +149,7 @@ export function DashboardView({
           <RevenueBreakdownCard
             darkMode={darkMode}
             icon={<Sparkles size={22} color="#6B1124" />}
-            title="Abonnements Mensuels (1 000F)"
+            title="Abonnements VIP (1 000F)"
             amount={revenueVip}
             count={countVip}
             badgeColor="#6B1124"
@@ -147,10 +157,18 @@ export function DashboardView({
           <RevenueBreakdownCard
             darkMode={darkMode}
             icon={<HardDrive size={22} color="#10B981" />}
-            title="Extensions de Stockage"
+            title="Extensions Bibliothèque"
             amount={revenueStockage}
             count={countStockage}
             badgeColor="#10B981"
+          />
+          <RevenueBreakdownCard
+            darkMode={darkMode}
+            icon={<HardDrive size={22} color="#D97706" />}
+            title="Extensions Posteur (+400 Mo)"
+            amount={revenuePosteur}
+            count={countPosteur}
+            badgeColor="#D97706"
           />
         </div>
       </div>
@@ -196,9 +214,9 @@ export function DashboardView({
                           <span style={{ fontWeight: 700, color: textColor, fontSize: '13px' }}>
                             {tx.userName || 'Étudiant cauZon'}
                           </span>
-                          {(tx.userEmail || tx.userPhone) && (
+                          {tx.userEmail && (
                             <span style={{ fontSize: '11px', color: subText }}>
-                              {tx.userEmail || tx.userPhone}
+                              {tx.userEmail}
                             </span>
                           )}
                         </div>

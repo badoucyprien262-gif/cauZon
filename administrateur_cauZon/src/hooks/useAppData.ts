@@ -5,7 +5,6 @@ import { fetchFeedbacks } from '../services/serviceFeedbacks';
 import { fetchBanners } from '../services/serviceBanners';
 import { fetchFinancialData, fetchConfig } from '../services/serviceSettings';
 import type { DocumentRow, ProfileRow, FeedbackRow, BannerRow, TransactionRow, GlobalConfig } from '../types';
-
 import { supabase } from '../lib/supabase';
 
 export function useAppData() {
@@ -15,12 +14,17 @@ export function useAppData() {
   const [banners, setBanners] = useState<BannerRow[]>([]);
   const [transactions, setTransactions] = useState<TransactionRow[]>([]);
   const [revenue, setRevenue] = useState(0);
+  const [netCauzon, setNetCauzon] = useState(0);
   const [revenueCours, setRevenueCours] = useState(0);
   const [revenueVip, setRevenueVip] = useState(0);
   const [revenueStockage, setRevenueStockage] = useState(0);
+  const [revenuePosteur, setRevenuePosteur] = useState(0);
+  const [partsPosteursDues, setPartsPosteursDues] = useState(0);
+  const [soldeDuPosteurs, setSoldeDuPosteurs] = useState(0);
   const [countCours, setCountCours] = useState(0);
   const [countVip, setCountVip] = useState(0);
   const [countStockage, setCountStockage] = useState(0);
+  const [countPosteur, setCountPosteur] = useState(0);
   const [transactionsCount, setTransactionsCount] = useState(0);
   const [config, setConfig] = useState<GlobalConfig | null>(null);
   const [loading, setLoading] = useState(false);
@@ -39,7 +43,6 @@ export function useAppData() {
         fetchConfig()
       ]);
       if (docs.status === 'fulfilled') {
-        console.log('✅ Documents chargés depuis Supabase :', docs.value.length);
         setDocuments(docs.value);
       } else {
         console.error('❌ Erreur chargement documents :', docs.reason);
@@ -50,12 +53,17 @@ export function useAppData() {
       if (fin.status === 'fulfilled') {
         setTransactions(fin.value.transactions);
         setRevenue(fin.value.revenue);
+        setNetCauzon(fin.value.netCauzon);
         setRevenueCours(fin.value.revenueCours);
         setRevenueVip(fin.value.revenueVip);
         setRevenueStockage(fin.value.revenueStockage);
+        setRevenuePosteur(fin.value.revenuePosteur);
+        setPartsPosteursDues(fin.value.partsPosteursDues);
+        setSoldeDuPosteurs(fin.value.soldeDuPosteurs);
         setCountCours(fin.value.countCours);
         setCountVip(fin.value.countVip);
         setCountStockage(fin.value.countStockage);
+        setCountPosteur(fin.value.countPosteur);
         setTransactionsCount(fin.value.count);
       }
       if (cfg.status === 'fulfilled' && cfg.value) setConfig(cfg.value);
@@ -69,61 +77,28 @@ export function useAppData() {
   useEffect(() => {
     loadAll();
 
-    // 📡 Écoute en temps réel Supabase Realtime (Zéro rafraîchissement manuel requis)
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
     const triggerReload = () => {
       if (debounceTimer) clearTimeout(debounceTimer);
       debounceTimer = setTimeout(() => {
-        console.log('🔄 Événement Supabase Realtime détecté -> Actualisation instantanée Admin');
         loadAll();
-      }, 300);
+      }, 350);
     };
 
     const channel = supabase
-      .channel('admin-dashboard-realtime')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'transactions_fedapay' },
-        triggerReload
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'acquisitions' },
-        triggerReload
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'profiles' },
-        triggerReload
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'appareils_historique_bienvenue' },
-        triggerReload
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'documents' },
-        triggerReload
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'feedbacks' },
-        triggerReload
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'annonces_bannieres' },
-        triggerReload
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'settings' },
-        triggerReload
-      )
-      .subscribe((status) => {
-        console.log('📡 Statut Canal Realtime Admin :', status);
-      });
+      .channel('admin-dashboard-realtime-v2')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'ledger_transactions' }, triggerReload)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'payment_intents' }, triggerReload)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'demandes_retrait_posteurs' }, triggerReload)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'posteurs_wallets' }, triggerReload)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'user_library_items' }, triggerReload)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'abonnements_etudiants' }, triggerReload)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, triggerReload)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'documents' }, triggerReload)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'feedbacks' }, triggerReload)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'annonces_bannieres' }, triggerReload)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'settings' }, triggerReload)
+      .subscribe();
 
     return () => {
       if (debounceTimer) clearTimeout(debounceTimer);
@@ -138,12 +113,17 @@ export function useAppData() {
     banners, setBanners,
     transactions,
     revenue,
+    netCauzon,
     revenueCours,
     revenueVip,
     revenueStockage,
+    revenuePosteur,
+    partsPosteursDues,
+    soldeDuPosteurs,
     countCours,
     countVip,
     countStockage,
+    countPosteur,
     transactionsCount,
     config, setConfig,
     loading, error,

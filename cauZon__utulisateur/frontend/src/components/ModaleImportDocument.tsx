@@ -15,7 +15,7 @@ import {
 import { Ionicons } from './AppIcon';
 import * as DocumentPicker from 'expo-document-picker';
 import { useApp } from '../store/ContexteApp';
-import { importerDocumentLocal, televerserDocumentCloud, copierFichierVersDossierPersistant, stockerDansCoffreFortLocal } from '../services/serviceDocument';
+import { televerserDocumentCloud, stockerDansCoffreFortLocal } from '../services/serviceDocument';
 import type { DocumentCourse } from '../types';
 
 export interface FichierImporte {
@@ -39,7 +39,7 @@ export default function ModaleImportDocument({
   categoriesExistantes,
   initialFile,
 }: ModaleImportDocumentProps) {
-  const { couleurs, afficherToast, aAccesVip, estVip, estAbonneVIP, debloquerDocument } = useApp();
+  const { couleurs, afficherToast, aAccesVip, estVip, estAbonneVIP, debloquerDocument, rafraichirDroitsUtilisateur } = useApp();
   const styles = getStyles(couleurs);
 
   const isVipActive = aAccesVip ?? (estVip || estAbonneVIP);
@@ -81,8 +81,17 @@ export default function ModaleImportDocument({
     }
   }, [visible, initialFile, categoriesDisponibles]);
 
-  // 1️⃣ Étape A : Sélection du fichier PDF via DocumentPicker
+  // 1️⃣ Étape A : Sélection du fichier PDF via DocumentPicker (strictement réservé VIP actif)
   const executerSelectionFichier = async () => {
+    if (!isVipActive) {
+      afficherToast(
+        "L'importation de documents PDF personnels est réservée aux abonnés Pass VIP actifs (1 000 FCFA / mois).",
+        'Pass VIP Requis 👑',
+        'info'
+      );
+      onClose();
+      return;
+    }
     try {
       const result = await DocumentPicker.getDocumentAsync({
         type: ['application/pdf'],
@@ -142,8 +151,17 @@ export default function ModaleImportDocument({
     }
   };
 
-  // 2️⃣ Étape B : Enregistrement Cloud final avec métadonnées complètes
+  // 2️⃣ Étape B : Enregistrement Cloud final (R2 privé + RPC importer_document_personnel)
   const handleValiderImport = async () => {
+    if (!isVipActive) {
+      afficherToast(
+        "L'importation de documents PDF personnels est réservée aux abonnés Pass VIP actifs (1 000 FCFA / 30 jours).",
+        'Pass VIP Requis 👑',
+        'erreur'
+      );
+      return;
+    }
+
     if (!fichierSelectionne) {
       afficherToast('Veuillez sélectionner un fichier PDF à importer.', 'Fichier Requis ⚠️', 'erreur');
       return;
@@ -156,7 +174,7 @@ export default function ModaleImportDocument({
 
     setEnCours(true);
     try {
-      // ☁️ Téléversement Cloud Supabase (Storage + Database)
+      // ☁️ Téléversement Cloud privé (Cloudflare R2 + RPC importer_document_personnel)
       const res = await televerserDocumentCloud({
         fileUri: fichierSelectionne.uri,
         fileName: fichierSelectionne.name,
@@ -171,15 +189,21 @@ export default function ModaleImportDocument({
         if (res.document?.id && debloquerDocument) {
           debloquerDocument(res.document.id);
         }
+        await rafraichirDroitsUtilisateur();
         afficherToast(
-          `"${titreFinal}" a été sauvegardé dans le Cloud et rangé dans "${dossierFinal}".`,
+          `"${titreFinal}" a été sauvegardé dans votre coffre Cloud et rangé dans "${dossierFinal}".`,
           'Téléversement Réussi ☁️',
           'succes'
         );
         onSuccess(res.document);
         onClose();
       } else {
-        afficherToast(res.message || "Échec du téléversement Cloud.", 'Erreur ❌', 'erreur');
+        const titreErr = res.proposeExtension
+          ? 'Quota Bibliothèque Atteint 📦'
+          : res.code === 'VIP_REQUIRED'
+          ? 'Pass VIP Requis 👑'
+          : 'Erreur ❌';
+        afficherToast(res.message || "Échec du téléversement Cloud.", titreErr, 'erreur');
       }
     } catch (e: any) {
       setEnCours(false);

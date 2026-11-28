@@ -23,6 +23,7 @@ import {
   Easing,
   PanResponder,
   Linking,
+  Share,
 } from 'react-native';
 
 
@@ -46,14 +47,17 @@ import ModaleParametres from '../components/ModaleParametres';
 import ModaleDemandeNotification from '../components/ModaleDemandeNotification';
 import ModaleConnexionRequise, { MotifGating } from '../components/ModaleConnexionRequise';
 import ModaleVip from '../components/ModaleVip';
-import ModaleAchat from '../components/ModaleAchat';
+import ModaleAchat, { LotDocumentAchat } from '../components/ModaleAchat';
+import ModaleStockage from '../components/ModaleStockage';
+import MenuAppuiLongDocument from '../components/MenuAppuiLongDocument';
 import BandeauAlerteVip from '../components/BandeauAlerteVip';
 import { verifierEligibiliteAchat } from '../services/servicePaiement';
 import { 
   fetchCatalogueDocuments, 
   souscrireChangementsDocuments, 
   getCacheAccueilInstantane, 
-  mapperDbDocVersDocument 
+  mapperDbDocVersDocument,
+  genererLienPartageDocument,
 } from '../services/serviceDocument';
 import { aDejaReponduInviteNotification } from '../services/serviceNotifications';
 import { supabase } from '../lib/supabase';
@@ -67,33 +71,49 @@ export default function EcranAccueil() {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('Tout');
   const { 
-    docsDebloquesIds, 
+    docsDebloquesIds,
+    permanentDocIds,
+    vipActiveDocIds,
+    vipExpiredDocIds,
+    acquisitions,
+    documentsImportes,
+    libraryStatus,
+    limiteStockage,
+    demanderOngletBibliotheque,
     debloquerDocument, 
-    consommerOffreBienvenueLocal,
     couleurs, 
     photoProfil, 
     aReponseNonLue, 
     estVip,
+    creditsAbonnementRestants,
     utilisateur,
     estConnecteGoogle,
-    estEligibleOffreBienvenue,
     estSuspendu,
     dateFinSuspension,
     motifSuspension,
     estEnLigne,
     afficherToast,
+    rafraichirDroitsUtilisateur,
   } = useApp();
 
   // Gating authentification pour nouveaux utilisateurs / utilisateurs anonymes
   const [modaleGatingVisible, setModaleGatingVisible] = useState<boolean>(false);
-  const [motifGating, setMotifGating] = useState<MotifGating>('bienvenue');
+  const [motifGating, setMotifGating] = useState<MotifGating>('achat');
   const [cibleGating, setCibleGating] = useState<{ id: string; prix: number; titre?: string } | null>(null);
 
   const [settingsVisible, setSettingsVisible] = useState(false);
   const [notifInviteVisible, setNotifInviteVisible] = useState(false);
   const [vipModalVisible, setVipModalVisible] = useState(false);
+  const [storageModalVisible, setStorageModalVisible] = useState(false);
   const [modaleAchatVisible, setModaleAchatVisible] = useState(false);
+  const [forcerAchatPermanent, setForcerAchatPermanent] = useState(false);
   const [documentPourAchat, setDocumentPourAchat] = useState<Document | null>(null);
+  const [lotPourAchat, setLotPourAchat] = useState<LotDocumentAchat[] | undefined>(undefined);
+
+  // Appui long (2–4 s) & mode sélection multiple
+  const [docMenuAppuiLong, setDocMenuAppuiLong] = useState<Document | null>(null);
+  const [modeSelection, setModeSelection] = useState(false);
+  const [selectedDocIds, setSelectedDocIds] = useState<string[]>([]);
 
   // 🚀 Initialisation instantanée depuis le cache de préchargement
   const cacheInitial = getCacheAccueilInstantane();
@@ -552,12 +572,153 @@ export default function EcranAccueil() {
         catNorm.includes(queryNormalisee);
     }
     
-    // Règle de filtrage : document actif et non encore débloqué par cet utilisateur
-    const matchesFilter = doc.statut !== 'inactif' && !docsDebloquesIds.includes(doc.id);
+    // Règle de filtrage : document actif et non encore présent dans la bibliothèque de cet utilisateur
+    const dejaEnBibliotheque =
+      permanentDocIds.includes(doc.id) ||
+      vipActiveDocIds.includes(doc.id) ||
+      vipExpiredDocIds.includes(doc.id);
+    const matchesFilter = doc.statut !== 'inactif' && !dejaEnBibliotheque;
     
     return matchesCategory && matchesSearch && matchesFilter;
   });
 
+  // Calculs temps réel pour la sélection multiple (quota bibliothèque + montant N x 200 F + seuil VIP >= 4)
+  const docsSelectionnes = useMemo(
+    () => documents.filter((d) => selectedDocIds.includes(d.id)),
+    [documents, selectedDocIds]
+  );
+  const docsAchetablesSelection = useMemo(
+    () =>
+      docsSelectionnes.filter((d) => {
+        const isOwn = Boolean(utilisateur?.id && d.author_id && d.author_id === utilisateur.id);
+        return !isOwn && !permanentDocIds.includes(d.id);
+      }),
+    [docsSelectionnes, utilisateur?.id, permanentDocIds]
+  );
+  const capaciteBiblioMax = libraryStatus?.library_quota_limit ?? limiteStockage ?? 21;
+  const occupeBiblio = libraryStatus?.library_count ?? (acquisitions.length + documentsImportes.length);
+  const placesRestantesBiblio = libraryStatus?.available_slots ?? Math.max(0, capaciteBiblioMax - occupeBiblio);
+  const depasseQuotaSelection = estConnecteGoogle && docsAchetablesSelection.length > placesRestantesBiblio;
+  const montantLotSelection = docsAchetablesSelection.length * 200;
+
+  const quitterSelection = useCallback(() => {
+    setModeSelection(false);
+    setSelectedDocIds([]);
+  }, []);
+
+  const toggleSelectionDocument = useCallback((doc: Document) => {
+    setSelectedDocIds((prev) => {
+      const next = prev.includes(doc.id) ? prev.filter((id) => id !== doc.id) : [...prev, doc.id];
+      if (next.length === 0) setModeSelection(false);
+      return next;
+    });
+  }, []);
+
+  const partagerDocument = useCallback(
+    async (doc: Document) => {
+      if (doc.estImporte) return;
+      if (!utilisateur?.id) {
+        setMotifGating('partage');
+        setModaleGatingVisible(true);
+        return;
+      }
+      const res = await genererLienPartageDocument(doc.id);
+      if (!res.success || !res.share_url) {
+        afficherToast(res.message || 'Impossible de générer le lien de partage.', 'Partage', 'erreur');
+        return;
+      }
+      if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(res.share_url).catch(() => {});
+      }
+      try {
+        await Share.share({
+          title: doc.titre,
+          message: `Découvre "${doc.titre}" sur cauZon : ${res.share_url}`,
+          url: res.share_url,
+        });
+      } catch (_) {}
+      afficherToast(
+        res.rotated_previous
+          ? 'Nouveau lien généré et copié ! Votre ancien lien pour ce document a été remplacé.'
+          : 'Lien de partage unique généré et copié !',
+        'Lien de partage 🔗',
+        'succes'
+      );
+    },
+    [utilisateur?.id, afficherToast]
+  );
+
+  const notifierSuccesAvecBoutonBiblio = useCallback(
+    (onglet: 'permanent' | 'vip', titreToast: string, msg: string) => {
+      afficherToast({
+        type: 'succes',
+        titre: titreToast,
+        message: msg,
+        dureeMs: 5500,
+        actionLabel: 'Ouvrir dans ma Bibliothèque',
+        onActionPress: () => {
+          demanderOngletBibliotheque(onglet);
+          (navigation as any).navigate('Bibliothèque');
+        },
+      });
+    },
+    [afficherToast, demanderOngletBibliotheque, navigation]
+  );
+
+  const handleAcheterLotSelection = async () => {
+    if (docsAchetablesSelection.length === 0) {
+      afficherToast(
+        'Les documents sélectionnés vous appartiennent déjà ou ne nécessitent pas d’achat.',
+        'Sélection',
+        'info'
+      );
+      return;
+    }
+
+    const eligible = await verifierEligibiliteAchat({
+      utilisateur,
+      estConnecteGoogle,
+      afficherToast,
+      onDeclencherAuth: (m) => {
+        setMotifGating(m || 'achat');
+        setModaleGatingVisible(true);
+      },
+      motif: 'achat',
+    });
+    if (!eligible) return;
+
+    if (docsAchetablesSelection.length > placesRestantesBiblio) {
+      afficherToast(
+        placesRestantesBiblio === 0
+          ? `Votre bibliothèque est pleine (${occupeBiblio}/${capaciteBiblioMax}). Ajoutez +21 places (1 500 FCFA) ou libérez de la place.`
+          : `Il ne reste que ${placesRestantesBiblio} place${placesRestantesBiblio > 1 ? 's' : ''} dans votre bibliothèque pour ${docsAchetablesSelection.length} documents sélectionnés. Ajustez votre sélection ou ajoutez +21 places (1 500 FCFA).`,
+        'Capacité insuffisante 📦',
+        'erreur'
+      );
+      setStorageModalVisible(true);
+      return;
+    }
+
+    if (docsAchetablesSelection.length === 1) {
+      const seul = docsAchetablesSelection[0];
+      setLotPourAchat(undefined);
+      setDocumentPourAchat(seul);
+      setForcerAchatPermanent(true);
+      setModaleAchatVisible(true);
+      return;
+    }
+
+    setDocumentPourAchat(docsAchetablesSelection[0]);
+    setLotPourAchat(
+      docsAchetablesSelection.map((d) => ({
+        id: d.id,
+        titre: d.titre,
+        prix: 200,
+      }))
+    );
+    setForcerAchatPermanent(true);
+    setModaleAchatVisible(true);
+  };
 
   const handleUnlock = async (docId: string, docPrix: number) => {
     const docCible = documents.find((d) => d.id === docId);
@@ -569,42 +730,59 @@ export default function EcranAccueil() {
       afficherToast,
       onDeclencherAuth: (m) => {
         setCibleGating({ id: docId, prix: docPrix, titre: docCible?.titre });
-        setMotifGating(m || (estEligibleOffreBienvenue ? 'bienvenue' : 'achat'));
+        setMotifGating(m || 'achat');
         setModaleGatingVisible(true);
       },
-      motif: estEligibleOffreBienvenue ? 'bienvenue' : 'achat',
+      motif: 'achat',
     });
     if (!eligible) return;
 
-    // Si l'utilisateur est abonné VIP : acquisition gratuite directe dans l'espace VIP
-    if (estVip) {
+    // Propre publication du posteur : ouverture directe en lecture libre
+    if (utilisateur?.id && docCible?.author_id && docCible.author_id === utilisateur.id) {
+      navigation.navigate('DocumentViewer', { document: docCible });
+      return;
+    }
+
+    // Si l'utilisateur est abonné VIP avec crédits disponibles (> 0) : acquisition directe dans l'espace VIP
+    if (estVip && creditsAbonnementRestants > 0) {
       const { acquerirDocumentVIP } = require('../services/serviceDocument');
       const result = await acquerirDocumentVIP(docId);
       if (result.success) {
         debloquerDocument(docId);
-        afficherToast(
-          result.message || 'Cours ajouté avec succès à votre dossier VIP 👑 !',
-          'Accès VIP 👑',
-          'succes'
+        await rafraichirDroitsUtilisateur();
+        notifierSuccesAvecBoutonBiblio(
+          'vip',
+          'Ajouté à votre bibliothèque VIP 👑',
+          `"${docCible?.titre || 'Ce document'}" est prêt, consultable avec ou sans connexion.`
         );
+      } else if (result.proposeExtension) {
+        afficherToast(result.message, 'Bibliothèque pleine 📦', 'erreur');
+        setStorageModalVisible(true);
       } else {
-        afficherToast(result.message || 'Impossible d\'acquérir le cours.', 'Erreur ❌', 'erreur');
+        afficherToast(result.message || "Vos 10 acquisitions VIP sont utilisées. Vous pouvez acheter ce document à l'acte (200 FCFA).", 'Information 👑', 'info');
+        setLotPourAchat(undefined);
+        setDocumentPourAchat(docCible || null);
+        setForcerAchatPermanent(true);
+        setModaleAchatVisible(true);
       }
       return;
     }
 
-    const { debloquerDocument: supabaseUnlock } = require('../services/serviceDocument');
-    const result = await supabaseUnlock(docId, docPrix);
-    if (result.success) {
-      consommerOffreBienvenueLocal();
-      debloquerDocument(docId);
-      afficherToast(result.message || 'Document débloqué avec succès !', 'Déblocage Réussi 🎉', 'succes');
-    } else if (result.paywallRequired || !estEligibleOffreBienvenue) {
-      setDocumentPourAchat(docCible || null);
-      setModaleAchatVisible(true);
-    } else {
-      afficherToast(result.message || 'Échec du déblocage.', 'Erreur ❌', 'erreur');
+    // Contrôle capacité en amont avant d'ouvrir l'achat à l'acte (200 FCFA)
+    if (placesRestantesBiblio <= 0) {
+      afficherToast(
+        `Votre bibliothèque est pleine (${occupeBiblio}/${capaciteBiblioMax}). Étendez votre capacité (+21 documents pour 1 500 FCFA) ou libérez une place.`,
+        'Capacité atteinte 📦',
+        'erreur'
+      );
+      setStorageModalVisible(true);
+      return;
     }
+
+    setLotPourAchat(undefined);
+    setDocumentPourAchat(docCible || null);
+    setForcerAchatPermanent(estVip && creditsAbonnementRestants <= 0);
+    setModaleAchatVisible(true);
   };
 
   // 🛡️ Garde universelle d'ouverture du Pass VIP
@@ -642,6 +820,11 @@ export default function EcranAccueil() {
     <CarteDocument
       document={item}
       largeur={largeurCarte}
+      modeSelection={modeSelection}
+      estSelectionne={selectedDocIds.includes(item.id)}
+      onToggleSelection={toggleSelectionDocument}
+      onLongPressMenu={(doc) => setDocMenuAppuiLong(doc)}
+      onPartagerDirect={partagerDocument}
       onPress={() =>
         navigation.navigate('DocumentViewer', {
           document: item,
@@ -1057,6 +1240,11 @@ export default function EcranAccueil() {
                         key={item.id}
                         document={item}
                         largeur={largeurCarte}
+                        modeSelection={modeSelection}
+                        estSelectionne={selectedDocIds.includes(item.id)}
+                        onToggleSelection={toggleSelectionDocument}
+                        onLongPressMenu={(doc) => setDocMenuAppuiLong(doc)}
+                        onPartagerDirect={partagerDocument}
                         onPress={() =>
                           navigation.navigate('DocumentViewer', {
                             document: item,
@@ -1313,29 +1501,219 @@ export default function EcranAccueil() {
         }}
       />
 
+      {/* Barre flottante de sélection multiple (Achat groupé N x 200 F + Rappel VIP dès 4 docs + Sortie rapide) */}
+      {modeSelection && (
+        <View
+          style={{
+            position: 'absolute',
+            left: 12,
+            right: 12,
+            bottom: Platform.OS === 'web' ? 16 : 12,
+            zIndex: 60,
+            backgroundColor: couleurs.fondCarte,
+            borderRadius: 20,
+            padding: 12,
+            borderWidth: 1.5,
+            borderColor: couleurs.primaire,
+            shadowColor: '#000',
+            shadowOffset: { width: 0, height: 6 },
+            shadowOpacity: 0.22,
+            shadowRadius: 14,
+            elevation: 10,
+            gap: 8,
+          }}
+        >
+          {/* En-tête : compteur + croix de sortie immédiate */}
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+            <Text style={{ fontSize: 13.5, fontWeight: '900', color: couleurs.texte }}>
+              {selectedDocIds.length} document{selectedDocIds.length > 1 ? 's' : ''} sélectionné{selectedDocIds.length > 1 ? 's' : ''}
+            </Text>
+            <TouchableOpacity onPress={quitterSelection} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} accessibilityLabel="Quitter la sélection">
+              <Ionicons name="close-circle" size={22} color={couleurs.texteSecondaire} />
+            </TouchableOpacity>
+          </View>
+
+          {/* Alerte capacité bibliothèque en amont si dépassement */}
+          {depasseQuotaSelection && (
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 8,
+                padding: 8,
+                borderRadius: 12,
+                backgroundColor: 'rgba(239, 68, 68, 0.12)',
+                borderWidth: 1,
+                borderColor: 'rgba(239, 68, 68, 0.4)',
+              }}
+            >
+              <Ionicons name="alert-circle" size={16} color="#DC2626" />
+              <Text style={{ flex: 1, fontSize: 11.5, fontWeight: '700', color: '#DC2626' }}>
+                {placesRestantesBiblio === 0
+                  ? `Bibliothèque pleine (${occupeBiblio}/${capaciteBiblioMax}). Étendez (+21 docs · 1 500 F).`
+                  : `${placesRestantesBiblio} place${placesRestantesBiblio > 1 ? 's' : ''} restante${placesRestantesBiblio > 1 ? 's' : ''} pour ${docsAchetablesSelection.length} documents. Ajustez ou ajoutez +21 places.`}
+              </Text>
+              <TouchableOpacity
+                onPress={() => setStorageModalVisible(true)}
+                style={{ backgroundColor: '#DC2626', paddingHorizontal: 8, paddingVertical: 5, borderRadius: 8 }}
+              >
+                <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '800' }}>+21 (1 500 F)</Text>
+              </TouchableOpacity>
+            </View>
+          )}
+
+          {/* Suggestion Pass VIP dès 4 documents sélectionnés */}
+          {docsAchetablesSelection.length >= 4 && !estVip && (
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 8,
+                padding: 8,
+                borderRadius: 12,
+                backgroundColor: 'rgba(245, 158, 11, 0.14)',
+                borderWidth: 1,
+                borderColor: 'rgba(245, 158, 11, 0.45)',
+              }}
+            >
+              <Ionicons name="sparkles" size={16} color="#B45309" />
+              <Text style={{ flex: 1, fontSize: 11.5, fontWeight: '600', color: couleurs.texte }}>
+                Avec le Pass VIP (1 000 F / mois · 30 j), profitez de 10 acquisitions incluses + consultation libre !
+              </Text>
+              <TouchableOpacity
+                onPress={handleOuvrirVip}
+                style={{ backgroundColor: '#B45309', paddingHorizontal: 9, paddingVertical: 5, borderRadius: 8 }}
+              >
+                <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '800' }}>Pass VIP</Text>
+              </TouchableOpacity>
+            </View>
+          )}
+
+          {/* Actions : Annuler (bas gauche) + Acheter N x 200 F */}
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <TouchableOpacity
+              onPress={quitterSelection}
+              style={{
+                paddingVertical: 11,
+                paddingHorizontal: 14,
+                borderRadius: 12,
+                borderWidth: 1.5,
+                borderColor: couleurs.bordure,
+                backgroundColor: couleurs.fond,
+              }}
+            >
+              <Text style={{ fontSize: 13, fontWeight: '800', color: couleurs.texte }}>Annuler</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              onPress={handleAcheterLotSelection}
+              disabled={docsAchetablesSelection.length === 0}
+              style={{
+                flex: 1,
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 6,
+                paddingVertical: 11,
+                paddingHorizontal: 14,
+                borderRadius: 12,
+                backgroundColor: couleurs.primaire,
+                opacity: docsAchetablesSelection.length === 0 ? 0.5 : 1,
+              }}
+            >
+              <Ionicons name="cart" size={16} color="#FFFFFF" />
+              <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#FFFFFF' }}>
+                Acheter ({montantLotSelection.toLocaleString('fr-FR')} FCFA)
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      )}
+
+      {/* Menu d'appui long (2–4 s) : 1) Partager  2) Sélectionner */}
+      <MenuAppuiLongDocument
+        visible={Boolean(docMenuAppuiLong)}
+        titreDocument={docMenuAppuiLong?.titre || ''}
+        peutPartager={!docMenuAppuiLong?.estImporte}
+        onPartager={() => {
+          if (docMenuAppuiLong) partagerDocument(docMenuAppuiLong);
+        }}
+        onSelectionner={() => {
+          if (docMenuAppuiLong) {
+            setModeSelection(true);
+            setSelectedDocIds((prev) =>
+              prev.includes(docMenuAppuiLong.id) ? prev : [...prev, docMenuAppuiLong.id]
+            );
+          }
+        }}
+        onClose={() => setDocMenuAppuiLong(null)}
+      />
+
       {/* Modale d'abonnement / renouvellement Pass VIP */}
       <ModaleVip
         visible={vipModalVisible}
         onClose={() => setVipModalVisible(false)}
-        onSuccess={() => {}}
+        onSuccess={() => {
+          rafraichirDroitsUtilisateur();
+          loadDocuments();
+          quitterSelection();
+        }}
       />
 
-      {/* Modale d'achat à l'acte (200 FCFA) */}
+      {/* Modale d'extension bibliothèque (+21 documents · 1 500 FCFA) */}
+      <ModaleStockage
+        visible={storageModalVisible}
+        onClose={() => setStorageModalVisible(false)}
+        onSuccess={() => {
+          setStorageModalVisible(false);
+          rafraichirDroitsUtilisateur();
+        }}
+      />
+
+      {/* Modale d'achat à l'acte (200 FCFA ou lot N x 200 FCFA) */}
       {documentPourAchat && (
         <ModaleAchat
           visible={modaleAchatVisible}
           onClose={() => {
             setModaleAchatVisible(false);
             setDocumentPourAchat(null);
+            setLotPourAchat(undefined);
+            setForcerAchatPermanent(false);
           }}
-          onSuccess={() => {
+          onSuccess={(mode) => {
+            const estLot = Boolean(lotPourAchat && lotPourAchat.length > 1);
+            const nb = estLot ? lotPourAchat!.length : 1;
+            const titre = documentPourAchat.titre;
             setModaleAchatVisible(false);
             setDocumentPourAchat(null);
+            setLotPourAchat(undefined);
+            setForcerAchatPermanent(false);
+            quitterSelection();
+            rafraichirDroitsUtilisateur();
+            loadDocuments();
+            if (mode === 'vip') {
+              notifierSuccesAvecBoutonBiblio(
+                'vip',
+                'Bibliothèque VIP 👑',
+                `"${titre}" a été ajouté à votre bibliothèque VIP. Consultable avec ou sans connexion.`
+              );
+            } else {
+              notifierSuccesAvecBoutonBiblio(
+                'permanent',
+                'Achat confirmé 🎉',
+                estLot
+                  ? `${nb} documents ajoutés à votre bibliothèque permanente. Consultables avec ou sans connexion.`
+                  : `"${titre}" est dans votre bibliothèque permanente à vie. Consultable avec ou sans connexion.`
+              );
+            }
           }}
           documentTitle={documentPourAchat.titre}
           documentId={documentPourAchat.id}
           documentPrix={documentPourAchat.prix ?? 200}
           documentAuthorId={(documentPourAchat as any).author_id}
+          forcerAchatPermanent={forcerAchatPermanent}
+          documentsLot={lotPourAchat}
+          onOuvrirExtensionStockage={() => setStorageModalVisible(true)}
         />
       )}
       </View>

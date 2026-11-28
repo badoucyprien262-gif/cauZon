@@ -1,81 +1,77 @@
-// =============================================================================
-// 🔐 cauZon — SUPABASE EDGE FUNCTION : Génération d'URL Pré-Signée R2
-// Fichier : supabase/functions/r2-signed-url/index.ts (Deno TypeScript)
+// ==============================================================================
+// 🔐 cauZon — EDGE FUNCTION : r2-signed-url (Stockage privé chiffré)
 //
-// Génère des URLs pré-signées AWS S3 compatibles Cloudflare R2 pour la lecture
-// sécurisée des documents PDF depuis l'application mobile cauZon.
-//
-// Sécurité : seule une session Supabase valide (JWT) peut demander une URL.
-// L'URL expire après 20 minutes. Aucune clé R2 n'est jamais exposée au client.
-//
-// Endpoint : POST /functions/v1/r2-signed-url
-// Body : { "fileKey": "documents/miage_l1/algebre.pdf", "ttl": 1200 }
-// =============================================================================
+// Durcissement D7 :
+//   - Pour tout utilisateur connecté (hors admin), tout accès protégé (upload
+//     ou lecture complète) exige que l'appareil appelant (x-device-fingerprint)
+//     soit enregistré ET is_active = true dans user_devices.
+//   - Les aperçus gratuits (preview) restent accessibles pour le catalogue actif.
+//   - Zéro jargon technique dans les messages retournés à l'utilisateur.
+// ==============================================================================
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.0";
 
-// ─── Configuration R2 depuis les secrets Supabase ────────────────────────────
 const R2_ACCOUNT_ID = Deno.env.get("R2_ACCOUNT_ID") || "";
 const R2_ACCESS_KEY_ID = Deno.env.get("R2_ACCESS_KEY_ID") || "";
 const R2_SECRET_ACCESS_KEY = Deno.env.get("R2_SECRET_ACCESS_KEY") || "";
 const R2_BUCKET_NAME = Deno.env.get("R2_BUCKET_NAME") || "cauzon-docs";
-const R2_ENDPOINT = Deno.env.get("R2_ENDPOINT") ||
-  `https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com`;
+const R2_ENDPOINT =
+  Deno.env.get("R2_ENDPOINT") || `https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com`;
 
-// ─── Configuration Supabase ──────────────────────────────────────────────────
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
-const SUPABASE_ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY") || "";
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
 
-// ─── Utilitaire : Signature AWS v4 pour R2 ───────────────────────────────────
+const supabaseAdmin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
 
-/**
- * Encode en hexadécimal un ArrayBuffer.
- */
+const CORS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-device-fingerprint",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { ...CORS, "Content-Type": "application/json" },
+  });
+
+function encodeRfc3986(str: string): string {
+  return encodeURIComponent(str).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+
+function encodeS3Path(key: string): string {
+  return key
+    .replace(/^\/+/, "")
+    .split("/")
+    .map(encodeRfc3986)
+    .join("/");
+}
+
 function toHex(buffer: ArrayBuffer): string {
   return Array.from(new Uint8Array(buffer))
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
 }
 
-/**
- * HMAC-SHA256 via SubtleCrypto (disponible sur Deno Deploy).
- */
-async function hmac(key: CryptoKey | ArrayBuffer, message: string): Promise<ArrayBuffer> {
-  let cryptoKey: CryptoKey;
-  if (key instanceof ArrayBuffer) {
-    cryptoKey = await crypto.subtle.importKey(
-      "raw",
-      key,
-      { name: "HMAC", hash: "SHA-256" },
-      false,
-      ["sign"]
-    );
-  } else {
-    cryptoKey = key;
-  }
+async function hmac(key: ArrayBuffer | Uint8Array, message: string): Promise<ArrayBuffer> {
+  const cryptoKey = await crypto.subtle.importKey(
+    "raw",
+    key,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
   return crypto.subtle.sign("HMAC", cryptoKey, new TextEncoder().encode(message));
 }
 
-/**
- * SHA-256 d'une chaîne de caractères.
- */
-async function sha256(message: string): Promise<string> {
-  const buffer = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(message)
-  );
-  return toHex(buffer);
+async function sha256Hex(message: string): Promise<string> {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(message));
+  return toHex(buf);
 }
 
-/**
- * Génère une URL pré-signée AWS S3 v4 compatible R2.
- * Durée de validité : ttlSeconds (max 3600 pour R2).
- *
- * Compatible avec Cloudflare R2 qui suit la spec AWS Signature Version 4.
- */
 async function genererUrlPresigneeR2(
+  method: "GET" | "PUT",
   fileKey: string,
   ttlSeconds: number
 ): Promise<string> {
@@ -86,227 +82,417 @@ async function genererUrlPresigneeR2(
   const region = "auto";
   const service = "s3";
   const host = new URL(R2_ENDPOINT).host;
-
-  // Clé propre sans slash initial
-  const cleanKey = fileKey.replace(/^\/+/, "");
+  const encodedKey = encodeS3Path(fileKey);
+  const canonicalUri = `/${encodeRfc3986(R2_BUCKET_NAME)}/${encodedKey}`;
 
   const credentialScope = `${dateStamp}/${region}/${service}/aws4_request`;
   const credential = `${R2_ACCESS_KEY_ID}/${credentialScope}`;
 
-  // Query string canonique pour les URLs pré-signées
-  const queryParams = new URLSearchParams({
-    "X-Amz-Algorithm": "AWS4-HMAC-SHA256",
-    "X-Amz-Credential": credential,
-    "X-Amz-Date": amzDate,
-    "X-Amz-Expires": String(Math.min(ttlSeconds, 3600)),
-    "X-Amz-SignedHeaders": "host",
-    "response-content-type": "application/pdf",
-    "response-content-disposition": "inline",
-  }).toString();
+  const queryEntries: [string, string][] = [
+    ["X-Amz-Algorithm", "AWS4-HMAC-SHA256"],
+    ["X-Amz-Credential", credential],
+    ["X-Amz-Date", amzDate],
+    ["X-Amz-Expires", String(Math.min(Math.max(ttlSeconds, 60), 3600))],
+    ["X-Amz-SignedHeaders", "host"],
+  ];
 
-  // Requête canonique
+  if (method === "GET") {
+    queryEntries.push(["response-content-disposition", "inline"]);
+    queryEntries.push(["response-content-type", "application/pdf"]);
+  }
+
+  queryEntries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const canonicalQuery = queryEntries
+    .map(([k, v]) => `${encodeRfc3986(k)}=${encodeRfc3986(v)}`)
+    .join("&");
+
   const canonicalRequest = [
-    "GET",
-    `/${R2_BUCKET_NAME}/${cleanKey}`,
-    queryParams,
+    method,
+    canonicalUri,
+    canonicalQuery,
     `host:${host}\n`,
     "host",
     "UNSIGNED-PAYLOAD",
   ].join("\n");
 
-  const canonicalHash = await sha256(canonicalRequest);
-
-  // Chaîne à signer
   const stringToSign = [
     "AWS4-HMAC-SHA256",
     amzDate,
     credentialScope,
-    canonicalHash,
+    await sha256Hex(canonicalRequest),
   ].join("\n");
 
-  // Clé de signature dérivée
-  const kDate = await hmac(
-    new TextEncoder().encode(`AWS4${R2_SECRET_ACCESS_KEY}`),
-    dateStamp
-  );
+  const kDate = await hmac(new TextEncoder().encode(`AWS4${R2_SECRET_ACCESS_KEY}`), dateStamp);
   const kRegion = await hmac(kDate, region);
   const kService = await hmac(kRegion, service);
   const kSigning = await hmac(kService, "aws4_request");
+  const signature = toHex(await hmac(kSigning, stringToSign));
 
-  const signatureBuffer = await hmac(kSigning, stringToSign);
-  const signature = toHex(signatureBuffer);
-
-  const signedUrl =
-    `${R2_ENDPOINT}/${R2_BUCKET_NAME}/${cleanKey}?${queryParams}&X-Amz-Signature=${signature}`;
-
-  return signedUrl;
+  return `${R2_ENDPOINT}${canonicalUri}?${canonicalQuery}&X-Amz-Signature=${signature}`;
 }
 
-// ─── Headers CORS ─────────────────────────────────────────────────────────────
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
-};
+function sanitizeFileName(name: string): string {
+  const base = name.toLowerCase().replace(/\.pdf$/i, "").replace(/[^a-z0-9._-]+/g, "_").replace(/^_+|_+$/g, "");
+  return (base || "document").slice(0, 80);
+}
 
-// ─── Handler principal ────────────────────────────────────────────────────────
 serve(async (req: Request): Promise<Response> => {
-  // Preflight CORS
-  if (req.method === "OPTIONS") {
-    return new Response(null, { headers: corsHeaders });
-  }
-
-  if (req.method !== "POST") {
-    return new Response(
-      JSON.stringify({ success: false, error: "Méthode non autorisée. Utilisez POST." }),
-      { status: 405, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-    );
-  }
+  if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
+  if (req.method !== "POST") return json({ success: false, error: "Requête non autorisée." }, 405);
 
   try {
-    // 1. Validation de l'en-tête Authorization
-    const authHeader = req.headers.get("Authorization");
-    if (!authHeader || !authHeader.startsWith("Bearer ")) {
-      return new Response(
-        JSON.stringify({ success: false, error: "Session Supabase requise (Authorization: Bearer <token>)." }),
-        { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+    if (!R2_ACCESS_KEY_ID || !R2_SECRET_ACCESS_KEY || !R2_BUCKET_NAME) {
+      return json({ success: false, error: "Service temporairement indisponible. Réessayez plus tard." }, 503);
     }
 
-    // Client pour valider l'identité de l'utilisateur
-    const supabaseUserClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
-      global: { headers: { Authorization: authHeader } },
-    });
-    const { data: { user } } = await supabaseUserClient.auth.getUser();
-
-    // Client privilégié pour vérifier les droits d'accès
-    const adminKey = SUPABASE_SERVICE_ROLE_KEY || SUPABASE_ANON_KEY;
-    const supabaseAdmin = createClient(SUPABASE_URL, adminKey);
-
-    // 2. Lecture du corps de la requête
-    const body = await req.json() as { fileKey?: string; documentId?: string; ttl?: number };
-    const { fileKey, documentId } = body;
-
-    if (!fileKey || typeof fileKey !== "string") {
-      return new Response(
-        JSON.stringify({ success: false, error: "Le champ fileKey est obligatoire." }),
-        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+    // 1. Authentification (optionnelle pour aperçu public, stricte pour lecture complète / envoi)
+    const authHeader = req.headers.get("Authorization") || "";
+    const token = authHeader.replace(/^Bearer\s+/i, "").trim();
+    let user: { id: string } | null = null;
+    if (token) {
+      const { data: userData } = await supabaseAdmin.auth.getUser(token);
+      if (userData?.user) user = { id: userData.user.id };
     }
 
-    // 3. Validation de sécurité : la clé doit commencer par "documents/" ou "cours/"
-    const cleanKey = fileKey.replace(/^\/+/, "");
-    if (!cleanKey.startsWith("documents/") && !cleanKey.startsWith("cours/")) {
-      return new Response(
-        JSON.stringify({
-          success: false,
-          error: "fileKey invalide. Le chemin doit commencer par 'documents/' ou 'cours/'.",
-        }),
-        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
-    }
+    let isAdmin = false;
+    let libraryQuotaLimit = 21;
+    let deviceAuthorized = false;
+    let deviceRevoked = false;
+    const deviceFp = (req.headers.get("x-device-fingerprint") || "").trim();
 
-    // 4. Contrôle d'accès strict au document
-    // Récupérer le document correspondant dans la base Supabase
-    let docQuery = supabaseAdmin
-      .from("documents")
-      .select("id, titre, prix, est_verrouille, file_key, file_path");
-
-    if (documentId) {
-      docQuery = docQuery.or(`id.eq.${documentId},file_key.eq.${cleanKey},file_path.eq.${cleanKey}`);
-    } else {
-      docQuery = docQuery.or(`file_key.eq.${cleanKey},file_path.eq.${cleanKey}`);
-    }
-
-    const { data: docData } = await docQuery.maybeSingle();
-
-    // Règle 1 : Si le document est gratuit (prix == 0 ou non verrouillé), autoriser l'accès
-    const estGratuit = docData
-      ? (docData.est_verrouille === false || docData.prix === 0 || docData.prix === null)
-      : false;
-
-    let accesAutorise = estGratuit;
-
-    if (!accesAutorise) {
-      // Pour un document payant / verrouillé, l'utilisateur doit être obligatoirement authentifié
-      if (!user) {
-        return new Response(
-          JSON.stringify({
-            success: false,
-            error: "Accès refusé. Veuillez vous connecter pour accéder à ce document payant.",
-          }),
-          { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
-      }
-
-      // Règle 2 : Vérifier si l'utilisateur possède un pass VIP actif dans la table profiles
-      const { data: profile } = await supabaseAdmin
+    if (user) {
+      const { data: prof } = await supabaseAdmin
         .from("profiles")
-        .select("has_vip_pass, vip_expiration_date")
+        .select("role, library_quota_limit, is_banned, banned_until")
         .eq("id", user.id)
         .maybeSingle();
 
-      const aVipActif = Boolean(
-        profile?.has_vip_pass &&
-        profile.vip_expiration_date &&
-        new Date(profile.vip_expiration_date).getTime() > Date.now()
-      );
+      if (prof?.is_banned && (!prof.banned_until || new Date(prof.banned_until).getTime() > Date.now())) {
+        return json({ success: false, code: "ACCOUNT_BANNED", error: "Votre compte est actuellement suspendu." }, 403);
+      }
+      isAdmin = prof?.role === "admin";
+      libraryQuotaLimit = prof?.library_quota_limit || 21;
 
-      if (aVipActif) {
-        accesAutorise = true;
-      } else if (docData?.id) {
-        // Règle 3 : Vérifier si l'utilisateur a acquis ce document individuellement dans la table acquisitions
-        const { data: acquisition } = await supabaseAdmin
-          .from("acquisitions")
-          .select("id")
+      if (isAdmin) {
+        deviceAuthorized = true;
+      } else if (deviceFp.length >= 6) {
+        const { data: dev } = await supabaseAdmin
+          .from("user_devices")
+          .select("is_active")
           .eq("user_id", user.id)
-          .eq("document_id", docData.id)
+          .eq("device_fingerprint", deviceFp)
           .maybeSingle();
 
-        if (acquisition) {
-          accesAutorise = true;
+        if (dev && dev.is_active === true) {
+          deviceAuthorized = true;
+        } else if (dev && dev.is_active === false) {
+          deviceRevoked = true;
         }
       }
 
-      // Si aucune condition n'est remplie, accès strictement refusé
-      if (!accesAutorise) {
-        return new Response(
-          JSON.stringify({
+      if (deviceRevoked) {
+        return json(
+          {
             success: false,
-            error: "Accès refusé (403 Forbidden). Vous devez acheter ce document ou posséder un abonnement VIP actif.",
-          }),
-          { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+            code: "DEVICE_REVOKED",
+            error: "Cet appareil a été dissocié de votre compte cauZon.",
+          },
+          403
         );
       }
     }
 
-    // 5. Expiration courte de 15 minutes (900 secondes)
-    const ttlClamped = 900;
+    const body = await req.json().catch(() => ({}));
+    const action = String(body.action || "read").toLowerCase();
 
-    // 6. Génération de l'URL pré-signée
-    const signedUrl = await genererUrlPresigneeR2(cleanKey, ttlClamped);
-    const expiresAt = new Date(Date.now() + ttlClamped * 1000).toISOString();
-
-    return new Response(
-      JSON.stringify({
-        success: true,
-        signedUrl,
-        fileKey: cleanKey,
-        expiresAt,
-        ttlSeconds: ttlClamped,
-      }),
-      {
-        status: 200,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
+    // =========================================================================
+    // ACTION A : UPLOAD PRÉ-SIGNÉ (exige utilisateur + appareil actif)
+    // =========================================================================
+    if (action === "upload") {
+      if (!user) {
+        return json({ success: false, code: "UNAUTHENTICATED", error: "Connectez-vous pour envoyer un document." }, 401);
       }
-    );
+      if (!isAdmin && !deviceAuthorized) {
+        return json(
+          {
+            success: false,
+            code: "DEVICE_NOT_ACTIVE",
+            error: "Cet appareil n'est pas autorisé sur votre compte cauZon (2 appareils actifs maximum).",
+          },
+          403
+        );
+      }
+
+      const purpose = String(body.purpose || "");
+      const fileName = sanitizeFileName(String(body.fileName || "document.pdf"));
+      const fileSizeBytes = Number(body.fileSizeBytes || 0);
+      const tailleMo = fileSizeBytes / (1024 * 1024);
+
+      if (!Number.isFinite(fileSizeBytes) || fileSizeBytes <= 0) {
+        return json({ success: false, error: "Fichier invalide." }, 400);
+      }
+
+      let targetKey = "";
+
+      if (purpose === "poster_document") {
+        if (tailleMo > 100) {
+          return json({ success: false, code: "FILE_TOO_LARGE", error: "Taille maximale par document : 100 Mo." }, 400);
+        }
+        const { data: wallet } = await supabaseAdmin
+          .from("posteurs_wallets")
+          .select("est_posteur_actif, quota_stockage_mo, espace_utilise_mo")
+          .eq("user_id", user.id)
+          .maybeSingle();
+
+        if (!wallet?.est_posteur_actif) {
+          return json({ success: false, code: "POSTER_INACTIVE", error: "Activez d'abord votre Espace Posteur." }, 403);
+        }
+        const restantMo = Number(wallet.quota_stockage_mo) - Number(wallet.espace_utilise_mo);
+        if (tailleMo > restantMo) {
+          return json(
+            {
+              success: false,
+              code: "POSTER_QUOTA_EXCEEDED",
+              error: `Espace de stockage insuffisant (${restantMo.toFixed(1)} Mo restants). Étendez votre espace (+400 Mo pour 1 500 FCFA).`,
+            },
+            403
+          );
+        }
+        targetKey = `posteurs/${user.id}/${Date.now()}_${fileName}.pdf`;
+      } else if (purpose === "personal_import") {
+        if (tailleMo > 50) {
+          return json({ success: false, code: "FILE_TOO_LARGE", error: "Taille maximale pour un import personnel : 50 Mo." }, 400);
+        }
+        const { data: activeVip } = await supabaseAdmin
+          .from("abonnements_etudiants")
+          .select("id")
+          .eq("user_id", user.id)
+          .eq("statut", "actif")
+          .gt("date_fin", new Date().toISOString())
+          .limit(1)
+          .maybeSingle();
+
+        if (!activeVip) {
+          return json(
+            { success: false, code: "VIP_REQUIRED", error: "Un Pass VIP actif (1 000 FCFA / mois) est requis pour importer vos PDF personnels." },
+            403
+          );
+        }
+        const { count: libCount } = await supabaseAdmin
+          .from("user_library_items")
+          .select("id", { count: "exact", head: true })
+          .eq("user_id", user.id);
+
+        if ((libCount || 0) >= libraryQuotaLimit) {
+          return json(
+            {
+              success: false,
+              code: "LIBRARY_QUOTA_REACHED",
+              error: `Votre bibliothèque est pleine (${libCount}/${libraryQuotaLimit}). Étendez votre capacité (+21 documents pour 1 500 FCFA).`,
+            },
+            403
+          );
+        }
+        targetKey = `personal/${user.id}/${Date.now()}_${fileName}.pdf`;
+      } else if (purpose === "admin_document") {
+        if (!isAdmin) {
+          return json({ success: false, code: "FORBIDDEN", error: "Action réservée aux administrateurs cauZon." }, 403);
+        }
+        if (tailleMo > 100) {
+          return json({ success: false, code: "FILE_TOO_LARGE", error: "Taille maximale par document : 100 Mo." }, 400);
+        }
+        targetKey = `documents/admin/${Date.now()}_${fileName}.pdf`;
+      } else {
+        return json({ success: false, error: "Type d'envoi non reconnu." }, 400);
+      }
+
+      const uploadUrl = await genererUrlPresigneeR2("PUT", targetKey, 600);
+      return json({
+        success: true,
+        uploadUrl,
+        fileKey: targetKey,
+        expiresAt: new Date(Date.now() + 600 * 1000).toISOString(),
+      });
+    }
+
+    // =========================================================================
+    // ACTION B : LECTURE PRÉ-SIGNÉE
+    // =========================================================================
+    const rawKey = String(body.fileKey || "").replace(/^\/+/, "");
+    const documentId = body.documentId ? String(body.documentId).trim() : null;
+    const libraryItemId = body.libraryItemId ? String(body.libraryItemId).trim() : null;
+
+    if (!rawKey && !documentId && !libraryItemId) {
+      return json({ success: false, error: "Document introuvable." }, 400);
+    }
+
+    // 1. PDF personnel importé (exige utilisateur + appareil actif)
+    if (rawKey.startsWith("personal/") || libraryItemId) {
+      if (!user) {
+        return json({ success: false, code: "UNAUTHENTICATED", error: "Connectez-vous pour ouvrir vos documents personnels." }, 401);
+      }
+      if (!isAdmin && !deviceAuthorized) {
+        return json(
+          {
+            success: false,
+            code: "DEVICE_NOT_ACTIVE",
+            error: "Cet appareil n'est pas autorisé sur votre compte cauZon (2 appareils actifs maximum).",
+          },
+          403
+        );
+      }
+
+      let itemQuery = supabaseAdmin
+        .from("user_library_items")
+        .select("id, user_id, personal_file_key, source_type")
+        .eq("user_id", user.id)
+        .eq("source_type", "personal_import");
+
+      if (libraryItemId) {
+        itemQuery = itemQuery.eq("id", libraryItemId);
+      } else {
+        itemQuery = itemQuery.eq("personal_file_key", rawKey);
+      }
+
+      const { data: item } = await itemQuery.maybeSingle();
+      if (!item?.personal_file_key) {
+        return json({ success: false, error: "Document personnel introuvable." }, 403);
+      }
+
+      const ttl = 900;
+      const signedUrl = await genererUrlPresigneeR2("GET", item.personal_file_key, ttl);
+      return json({
+        success: true,
+        accessLevel: "full",
+        signedUrl,
+        fileKey: item.personal_file_key,
+        expiresAt: new Date(Date.now() + ttl * 1000).toISOString(),
+        ttlSeconds: ttl,
+      });
+    }
+
+    // 2. Document catalogue / posteur
+    let doc: {
+      id: string;
+      author_id: string | null;
+      file_key: string | null;
+      file_path: string | null;
+      pages_gratuites: number | null;
+      status: string | null;
+      deleted_at: string | null;
+    } | null = null;
+
+    if (documentId) {
+      const { data } = await supabaseAdmin
+        .from("documents")
+        .select("id, author_id, file_key, file_path, pages_gratuites, status, deleted_at")
+        .eq("id", documentId)
+        .maybeSingle();
+      doc = data;
+    } else {
+      const { data: byKey } = await supabaseAdmin
+        .from("documents")
+        .select("id, author_id, file_key, file_path, pages_gratuites, status, deleted_at")
+        .eq("file_key", rawKey)
+        .maybeSingle();
+      doc = byKey;
+      if (!doc) {
+        const { data: byPath } = await supabaseAdmin
+          .from("documents")
+          .select("id, author_id, file_key, file_path, pages_gratuites, status, deleted_at")
+          .eq("file_path", rawKey)
+          .maybeSingle();
+        doc = byPath;
+      }
+    }
+    if (!doc) {
+      return json({ success: false, error: "Document introuvable." }, 404);
+    }
+
+    const resolvedKey = (doc.file_key || doc.file_path || rawKey).replace(/^\/+/, "");
+    if (
+      !resolvedKey.startsWith("documents/") &&
+      !resolvedKey.startsWith("cours/") &&
+      !resolvedKey.startsWith("posteurs/")
+    ) {
+      return json({ success: false, error: "Document indisponible." }, 400);
+    }
+
+    const docIsActiveInCatalog = doc.status === "published" && !doc.deleted_at;
+    let accessLevel: "full" | "preview" | "denied" = "denied";
+
+    if (isAdmin || (user && doc.author_id === user.id)) {
+      accessLevel = "full";
+    } else if (user) {
+      const { data: libItem } = await supabaseAdmin
+        .from("user_library_items")
+        .select("library_type, expires_at")
+        .eq("user_id", user.id)
+        .eq("document_id", doc.id)
+        .maybeSingle();
+
+      if (libItem?.library_type === "permanent") {
+        accessLevel = "full";
+      } else if (
+        libItem?.library_type === "vip" &&
+        libItem.expires_at &&
+        new Date(libItem.expires_at).getTime() > Date.now()
+      ) {
+        accessLevel = "full";
+      } else if (docIsActiveInCatalog) {
+        const { data: activeVip } = await supabaseAdmin
+          .from("abonnements_etudiants")
+          .select("id")
+          .eq("user_id", user.id)
+          .eq("statut", "actif")
+          .gt("date_fin", new Date().toISOString())
+          .limit(1)
+          .maybeSingle();
+
+        accessLevel = activeVip ? "full" : "preview";
+      }
+    } else if (docIsActiveInCatalog) {
+      accessLevel = "preview";
+    }
+
+    // Durcissement D7 : tout accès complet pour un utilisateur non-admin exige un appareil actif
+    if (accessLevel === "full" && user && !isAdmin && !deviceAuthorized) {
+      return json(
+        {
+          success: false,
+          code: "DEVICE_NOT_ACTIVE",
+          error: "Cet appareil n'est pas autorisé sur votre compte cauZon (2 appareils actifs maximum).",
+        },
+        403
+      );
+    }
+
+    if (accessLevel === "denied") {
+      return json(
+        {
+          success: false,
+          code: "FORBIDDEN",
+          error: "Ce document nécessite un Pass VIP actif ou un achat à l'acte (200 FCFA).",
+        },
+        403
+      );
+    }
+
+    const ttl = accessLevel === "full" ? 900 : 300;
+    const signedUrl = await genererUrlPresigneeR2("GET", resolvedKey, ttl);
+
+    return json({
+      success: true,
+      accessLevel,
+      freePages: accessLevel === "preview" ? Math.max(1, Number(doc.pages_gratuites) || 1) : null,
+      signedUrl,
+      fileKey: resolvedKey,
+      expiresAt: new Date(Date.now() + ttl * 1000).toISOString(),
+      ttlSeconds: ttl,
+    });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
-    console.error("[r2-signed-url] Erreur :", message);
-
-    return new Response(
-      JSON.stringify({ success: false, error: `Erreur interne : ${message}` }),
-      { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-    );
+    console.error("💥 [r2-signed-url] :", message);
+    return json({ success: false, error: "Impossible d'ouvrir ce document pour le moment. Vérifiez votre connexion." }, 500);
   }
 });

@@ -18,19 +18,22 @@ export interface ToastProps {
   titre?: string;
   type?: ToastType;
   dureeMs?: number;
+  actionLabel?: string;
+  onActionPress?: () => void;
   onFermer: () => void;
 }
 
 /**
- * 🏝️ Toast "Dynamic Island" adaptatif (Mode Clair & Sombre)
- * Capsule flottante arrondie, animations douces, couleurs harmonisées avec le thème CauZon.
+ * 🏝️ Toast "Dynamic Island" adaptatif (Mode Clair & Sombre) avec bouton d'action optionnel.
  */
 export default function ToastNotification({
   visible,
   message,
   titre,
   type = 'succes',
-  dureeMs = 3200,
+  dureeMs = 3600,
+  actionLabel,
+  onActionPress,
   onFermer,
 }: ToastProps) {
   const { couleurs } = useApp();
@@ -84,19 +87,19 @@ export default function ToastNotification({
         }),
       ]).start();
 
+      const effectiveDuration = actionLabel ? Math.max(dureeMs, 5200) : dureeMs;
       const timer = setTimeout(() => {
         masquerToast();
-      }, dureeMs);
+      }, effectiveDuration);
 
       return () => clearTimeout(timer);
     } else {
       masquerToast();
     }
-  }, [visible]);
+  }, [visible, message, actionLabel, dureeMs]);
 
   if (!visible) return null;
 
-  // Configuration sémantique des variantes adaptées au thème
   const getThemeDetails = () => {
     const isDark = couleurs.estSombre;
 
@@ -132,9 +135,6 @@ export default function ToastNotification({
   const { icon, iconColor, accentColor, titreDefaut, bgCircle } = getThemeDetails();
   const isDark = couleurs.estSombre;
 
-  // Couleurs de fond et bordures selon la spécification
-  // Clair : fond crème doux #FAF6EB, bordure discrète, texte et icône bordeaux #6B1124
-  // Sombre : fond sombre profond #1E1B18 / #2A181D, bordure subtile ambrée/bordeaux, texte clair
   const backgroundColor = isDark ? '#1E1B18' : '#FAF6EB';
   const borderColor = isDark
     ? typeNormalise === 'succes'
@@ -163,7 +163,7 @@ export default function ToastNotification({
       ]}
       pointerEvents={visible ? 'auto' : 'none'}
     >
-      <TouchableOpacity
+      <View
         style={[
           styles.islandContainer,
           {
@@ -172,34 +172,47 @@ export default function ToastNotification({
             shadowColor: isDark ? '#000000' : '#6B1124',
           },
         ]}
-        activeOpacity={0.92}
-        onPress={masquerToast}
       >
-        {/* Pastille Icône */}
-        <View style={[styles.iconCircle, { backgroundColor: bgCircle }]}>
-          <Ionicons name={icon} size={22} color={iconColor} />
+        <View style={styles.topRow}>
+          <View style={[styles.iconCircle, { backgroundColor: bgCircle }]}>
+            <Ionicons name={icon} size={22} color={iconColor} />
+          </View>
+
+          <TouchableOpacity style={styles.textContainer} activeOpacity={0.9} onPress={masquerToast}>
+            <Text style={[styles.toastTitle, { color: titleColor }]} numberOfLines={1}>
+              {titre || titreDefaut}
+            </Text>
+            <Text style={[styles.toastMessage, { color: messageColor }]} numberOfLines={3}>
+              {message}
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            onPress={masquerToast}
+            style={styles.closeBtn}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            accessibilityLabel="Fermer la notification"
+          >
+            <Ionicons name="close" size={18} color={closeColor} />
+          </TouchableOpacity>
         </View>
 
-        {/* Textes (Titre + Message) */}
-        <View style={styles.textContainer}>
-          <Text style={[styles.toastTitle, { color: titleColor }]} numberOfLines={1}>
-            {titre || titreDefaut}
-          </Text>
-          <Text style={[styles.toastMessage, { color: messageColor }]} numberOfLines={2}>
-            {message}
-          </Text>
-        </View>
-
-        {/* Bouton Fermer */}
-        <TouchableOpacity
-          onPress={masquerToast}
-          style={styles.closeBtn}
-          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-          accessibilityLabel="Fermer la notification"
-        >
-          <Ionicons name="close" size={18} color={closeColor} />
-        </TouchableOpacity>
-      </TouchableOpacity>
+        {actionLabel && onActionPress ? (
+          <TouchableOpacity
+            style={[styles.actionBtn, { backgroundColor: accentColor }]}
+            activeOpacity={0.85}
+            onPress={() => {
+              const cb = onActionPress;
+              masquerToast();
+              cb();
+            }}
+          >
+            <Ionicons name="library-outline" size={14} color="#FFFFFF" />
+            <Text style={styles.actionBtnText}>{actionLabel}</Text>
+            <Ionicons name="arrow-forward" size={14} color="#FFFFFF" />
+          </TouchableOpacity>
+        ) : null}
+      </View>
     </Animated.View>
   );
 }
@@ -216,16 +229,19 @@ const styles = StyleSheet.create({
   islandContainer: {
     width: '100%',
     maxWidth: 480,
-    flexDirection: 'row',
-    alignItems: 'center',
     paddingVertical: 10,
     paddingHorizontal: 14,
-    borderRadius: 24, // Style Dynamic Island capsule
+    borderRadius: 22,
     borderWidth: 1.2,
     shadowOffset: { width: 0, height: 6 },
     shadowOpacity: 0.18,
     shadowRadius: 14,
     elevation: 12,
+    gap: 10,
+  },
+  topRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: 12,
   },
   iconCircle: {
@@ -253,5 +269,19 @@ const styles = StyleSheet.create({
   closeBtn: {
     padding: 6,
     borderRadius: 12,
+  },
+  actionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    borderRadius: 14,
+  },
+  actionBtnText: {
+    color: '#FFFFFF',
+    fontSize: 12.5,
+    fontWeight: '800',
   },
 });

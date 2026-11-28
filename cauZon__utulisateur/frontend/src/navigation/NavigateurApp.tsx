@@ -10,6 +10,7 @@ import EcranEspacePosteur from '../screens/EcranEspacePosteur';
 import EcranLecteurDocument from '../screens/EcranLecteurDocument';
 import PdfViewerScreen from '../screens/PdfViewerScreen';
 import EcranPolitiqueConfidentialite from '../screens/EcranPolitiqueConfidentialite';
+import EcranLienPartage from '../screens/EcranLienPartage';
 import { useApp } from '../store/ContexteApp';
 import { Document } from '../types';
 import { fetchCatalogueDocuments } from '../services/serviceDocument';
@@ -18,6 +19,9 @@ export type RootStackParamList = {
   MainTabs: undefined;
   EspacePosteur: undefined;
   PolitiqueConfidentialite: undefined;
+  ShareDocument: {
+    token: string;
+  };
   DocumentViewer: {
     document: Document;
     onUnlock?: (id: string) => void;
@@ -224,6 +228,7 @@ export default function NavigateurApp() {
       <Stack.Screen name="MainTabs" component={NavigateurTabsPrincipales} />
       <Stack.Screen name="EspacePosteur" component={EcranEspacePosteur} />
       <Stack.Screen name="PolitiqueConfidentialite" component={EcranPolitiqueConfidentialite} />
+      <Stack.Screen name="ShareDocument" component={EcranLienPartage} />
       <Stack.Screen name="DocumentViewer" component={EcranLecteurDocument} />
       <Stack.Screen name="PdfViewer" component={PdfViewerScreen} />
     </Stack.Navigator>

@@ -382,6 +382,22 @@ inspector_port = 8083
 # The Deno major version to use.
 deno_version = 2
 
+# Configuration JWT des Edge Functions cauZon (Phase 2)
+[functions.feexpay-webhook]
+verify_jwt = false
+
+[functions.r2-signed-url]
+verify_jwt = false
+
+[functions.feexpay-init-payment]
+verify_jwt = true
+
+[functions.feexpay-payout]
+verify_jwt = true
+
+[functions.envoyer-notification]
+verify_jwt = false
+
 # [edge_runtime.secrets]
 # secret_key = "env(SECRET_VALUE)"
 

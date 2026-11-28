@@ -1,47 +1,17 @@
 /**
- * Service de Paiement Mobile Money — FeexPay
- * Passerelle moderne multi-opérateurs (CI, SN, BJ, TG, CM, BF, etc.)
+ * Service de Paiement Mobile Money — FeexPay (100 % confirmé côté serveur)
  *
- * @module payment/feexpay
- * @see https://feexpay.me/docs
+ * - Supporte : achat_acte (200 F), achat_lot (N x 200 F), abonnement_vip (1 000 F),
+ *   extension_lambda (1 500 F), extension_posteur (1 500 F).
+ * - Détecte immédiatement les coupures réseau pendant l'initialisation ou l'attente
+ *   et informe l'utilisateur sans jargon technique ni attente bloquante trompeuse.
  */
 
-// ─────────────────────────────────────────────────────────────
-// Configuration & Clés API
-// ─────────────────────────────────────────────────────────────
+import { Platform } from 'react-native';
+import NetInfo from '@react-native-community/netinfo';
+import { supabase } from '../../lib/supabase';
+import type { TypeOperationPaiement } from '../../types';
 
-/** Clé publique de test officielle fournie */
-export const FEEXPAY_TEST_PUBLIC_KEY = 'test_Hg7Kjl3ZAM63UuIUpuudD9nKuu3ZAM67Kjl3Uuhn';
-
-/** Clé publique active (priorité à la variable d'environnement avec fallback test) */
-export const FEEXPAY_PUBLIC_KEY =
-  process.env.EXPO_PUBLIC_FEEXPAY_PUBLIC_KEY || FEEXPAY_TEST_PUBLIC_KEY;
-
-/** Identifiant boutique (Shop ID / Id marchand) Sandbox officiel fourni */
-export const FEEXPAY_TEST_SHOP_ID = '104ketNuptBhJuc';
-
-/** Shop ID actif (priorité à la variable d'environnement avec fallback Sandbox officiel) */
-export const FEEXPAY_SHOP_ID =
-  process.env.EXPO_PUBLIC_FEEXPAY_SHOP_ID || FEEXPAY_TEST_SHOP_ID;
-
-/** Mode d'exécution FeexPay ('sandbox' ou 'live') */
-export const FEEXPAY_MODE = (process.env.EXPO_PUBLIC_FEEXPAY_MODE || 'sandbox') as
-  | 'sandbox'
-  | 'live';
-
-/** URL officielle de l'Edge Function Supabase (Webhook FeexPay) */
-export const FEEXPAY_DEFAULT_WEBHOOK_URL =
-  'https://wdipnxewpmhdksrlisix.supabase.co/functions/v1/feexpay-webhook';
-
-/** URL active du Webhook FeexPay */
-export const FEEXPAY_WEBHOOK_URL =
-  process.env.EXPO_PUBLIC_FEEXPAY_WEBHOOK_URL || FEEXPAY_DEFAULT_WEBHOOK_URL;
-
-// ─────────────────────────────────────────────────────────────
-// Types & Interfaces
-// ─────────────────────────────────────────────────────────────
-
-/** Opérateurs Mobile Money supportés par FeexPay */
 export type FeexPayOperateur =
   | 'ORANGE_CI'
   | 'MTN_CI'
@@ -54,388 +24,533 @@ export type FeexPayOperateur =
   | 'MOOV_BJ'
   | 'CELTIS_BJ'
   | 'MOOV_TG'
-  | 'TOGOCOM_TG';
+  | 'TOGOCOM_TG'
+  | 'CARD'
+  | 'WEB';
 
-/** Informations client pour la transaction FeexPay */
-export interface CustomerFeexPay {
-  firstname: string;
-  lastname: string;
-  email: string;
-  phone: string;
-  country?: string; // Code pays 2 lettres (ex: 'ci', 'sn', 'bj')
+export const TARIFS_OFFICIELS_FCFA: Record<TypeOperationPaiement, number> = {
+  achat_acte: 200,
+  achat_lot: 200,
+  abonnement_vip: 1000,
+  extension_lambda: 1500,
+  extension_posteur: 1500,
+};
+
+export interface InitPaiementParams {
+  type_operation: TypeOperationPaiement;
+  document_id?: string | null;
+  document_ids?: string[] | null;
+  operateur?: FeexPayOperateur;
+  /** Numéro Mobile Money transmis une seule fois, jamais enregistré */
+  phone?: string;
+  return_url?: string;
+  error_url?: string;
 }
 
-export interface FeexPayMetadata {
-  userId?: string | null;
-  typeAchat?: 'single' | 'acte' | 'vip' | 'stockage' | 'extension_lambda' | 'extension_posteur';
-  documentId?: string | null;
-  deviceId?: string | null;
-}
-
-/** Données d'initialisation de transaction FeexPay */
-export interface FeexPayPaymentPayload {
-  amount: number; // Montant en FCFA
-  description: string; // Libellé / Objet de la transaction
-  transId?: string; // ID unique cauZon
-  customer?: CustomerFeexPay; // Client pré-rempli
-  operator?: FeexPayOperateur; // Opérateur sélectionné
-  callbackUrl?: string; // URL de retour après paiement
-  errorUrl?: string; // URL en cas d'échec
-  metadata?: FeexPayMetadata; // Métadonnées décodées par le webhook
-}
-
-/** Résultat normalisé d'une transaction FeexPay */
-export interface FeexPayResult {
-  status: 'SUCCESS' | 'PENDING' | 'FAILED' | 'CANCELLED';
-  reference: string;
-  amount: number;
-  transId: string;
-  operator?: string;
+export interface InitPaiementResult {
+  success: boolean;
+  code?: string;
   message?: string;
-  date?: string;
+  intent_id?: string;
+  idempotency_key?: string;
+  expected_amount?: number;
+  feexpay_reference?: string | null;
+  checkout_url?: string | null;
+  mode?: 'virtual_test' | 'sandbox' | 'live' | string;
+  description?: string;
+  propose_extension?: boolean;
+  available_slots?: number;
+  requested_slots?: number;
+  library_count?: number;
+  library_quota_limit?: number;
+  document_ids?: string[] | null;
 }
 
-// ─────────────────────────────────────────────────────────────
-// Fonctions Utilitaires
-// ─────────────────────────────────────────────────────────────
+export interface ActionVirtuelleResult {
+  success: boolean;
+  confirmed?: boolean;
+  statut?: string;
+  reference?: string;
+  nouveau_solde?: number;
+  montant_credite?: number;
+  message: string;
+}
 
-/**
- * Encode les métadonnées de transaction dans un custom_id compact.
- * Format : userId:typeAchat:documentId:deviceId:transId
- */
-export const encoderCustomIdFeexPay = (
-  transId: string,
-  metadata?: FeexPayMetadata
-): string => {
-  const userPart = metadata?.userId || 'none';
-  const typePart = metadata?.typeAchat || 'acte';
-  const docPart = metadata?.documentId || 'none';
-  const devPart = metadata?.deviceId || 'none';
-  return `${userPart}:${typePart}:${docPart}:${devPart}:${transId}`;
-};
+export interface ModePaiementServeurResult {
+  mode: 'virtual_test' | 'sandbox' | 'live';
+  testToolsEnabled: boolean;
+}
 
-/**
- * Génère un identifiant unique de transaction pour FeexPay.
- * Format : FX-TIMESTAMP-RANDOM
- */
-export const generateFeexPayTransactionId = (): string => {
-  return `FX-${Date.now()}-${Math.floor(10000 + Math.random() * 90000)}`;
-};
+export interface StatutPaiementResult {
+  confirmed: boolean;
+  statut: 'pending' | 'succeeded' | 'failed' | 'cancelled' | 'network_error';
+  message: string;
+}
 
-/**
- * Normalise un numéro de téléphone pour l'API FeexPay.
- * Conserve uniquement les chiffres.
- */
-export const formatPhoneFeexPay = (phone: string): string => {
-  return phone.replace(/\D/g, '');
-};
+export const formatPhoneFeexPay = (phone: string): string => phone.replace(/[^\d+]/g, '');
 
-/**
- * Construit l'URL web de redirection directe pour le checkout FeexPay.
- */
-export const buildFeexPayCheckoutUrl = (
-  payload: FeexPayPaymentPayload,
-  publicKey: string = FEEXPAY_PUBLIC_KEY,
-  shopId: string = FEEXPAY_SHOP_ID
-): string => {
-  const transId = payload.transId || generateFeexPayTransactionId();
-  const customId = encoderCustomIdFeexPay(transId, payload.metadata);
+async function estReseauDisponible(): Promise<boolean> {
+  if (Platform.OS === 'web') {
+    if (typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean') {
+      return navigator.onLine;
+    }
+    return true;
+  }
+  try {
+    const net = await Promise.race([
+      NetInfo.fetch(),
+      new Promise<null>((r) => setTimeout(() => r(null), 1000)),
+    ]);
+    if (!net) return true;
+    return net.isConnected !== false && net.isInternetReachable !== false;
+  } catch (_) {
+    return true;
+  }
+}
 
-  // Définition robuste des URLs de redirection client
+function buildDefaultReturnUrls(): { return_url: string; error_url: string } {
   const origin =
-    typeof window !== 'undefined' && window.location?.origin
+    Platform.OS === 'web' && typeof window !== 'undefined' && window.location?.origin?.startsWith('https://')
       ? window.location.origin
-      : 'https://cauzon.app';
+      : 'https://app.cauzon.ci';
+  return {
+    return_url: `${origin}/paiement-retour`,
+    error_url: `${origin}/paiement-echec`,
+  };
+}
 
-  const defaultReturnUrl = `${origin}/paiement-succes?ref=${transId}`;
-  const defaultErrorUrl = `${origin}/paiement-annule?ref=${transId}`;
-
-  const params = new URLSearchParams({
-    token: publicKey,
-    id: shopId,
-    shop_id: shopId,
-    shop: shopId,
-    amount: payload.amount.toString(),
-    custom_id: customId,
-    callback_info: customId,
-    description: payload.description,
-    mode: FEEXPAY_MODE,
-  });
-
-  if (payload.customer) {
-    if (payload.customer.firstname) params.append('firstname', payload.customer.firstname);
-    if (payload.customer.lastname) params.append('lastname', payload.customer.lastname);
-    if (payload.customer.email) params.append('email', payload.customer.email);
-    if (payload.customer.phone) params.append('phone', formatPhoneFeexPay(payload.customer.phone));
+export async function initierPaiementFeexPay(
+  params: InitPaiementParams
+): Promise<InitPaiementResult> {
+  const enLigne = await estReseauDisponible();
+  if (!enLigne) {
+    return {
+      success: false,
+      code: 'NETWORK_OFFLINE',
+      message: 'Connexion insuffisante pour démarrer le paiement. Vérifiez votre réseau et réessayez.',
+    };
   }
 
-  // 🔔 Confirmation serveur à serveur obligatoire (Edge Function Supabase)
-  params.append('callback_url', payload.callbackUrl || FEEXPAY_WEBHOOK_URL);
-  
-  // 🔄 Redirection client du navigateur après paiement
-  params.append('return_url', defaultReturnUrl);
-  params.append('error_url', payload.errorUrl || defaultErrorUrl);
+  try {
+    const { data: sessionData } = await supabase.auth.getSession();
+    if (!sessionData?.session?.access_token) {
+      return {
+        success: false,
+        code: 'UNAUTHENTICATED',
+        message: 'Connectez-vous avec votre compte Google pour effectuer ce paiement.',
+      };
+    }
 
-  const baseUrl =
-    FEEXPAY_MODE === 'sandbox'
-      ? 'https://sandbox.feexpay.me/pay'
-      : 'https://api.feexpay.me/pay';
+    const defaults = buildDefaultReturnUrls();
+    const { data, error } = await supabase.functions.invoke('feexpay-init-payment', {
+      body: {
+        type_operation: params.type_operation,
+        document_id: params.document_id ?? null,
+        document_ids: params.document_ids ?? undefined,
+        operateur: params.operateur || 'WEB',
+        phone: params.phone ? formatPhoneFeexPay(params.phone) : '',
+        return_url: params.return_url || defaults.return_url,
+        error_url: params.error_url || defaults.error_url,
+      },
+    });
 
-  return `${baseUrl}?${params.toString()}`;
-};
+    if (error) {
+      let errPayload: any = null;
+      try {
+        const ctx: any = (error as any).context;
+        if (ctx && typeof ctx.json === 'function') {
+          errPayload = await ctx.json();
+        }
+      } catch (_) {}
 
+      const estReseau =
+        !errPayload &&
+        (String(error.message || '').toLowerCase().includes('fetch') ||
+          String(error.message || '').toLowerCase().includes('network') ||
+          !(await estReseauDisponible()));
+
+      return {
+        success: false,
+        code: estReseau ? 'NETWORK_OFFLINE' : errPayload?.code || 'INIT_FAILED',
+        message: estReseau
+          ? 'Connexion insuffisante pour finaliser le paiement. Vérifiez votre réseau et réessayez.'
+          : errPayload?.message || 'Impossible de lancer le paiement pour le moment. Réessayez.',
+        propose_extension: Boolean(errPayload?.propose_extension),
+        available_slots: errPayload?.available_slots,
+        requested_slots: errPayload?.requested_slots,
+        library_count: errPayload?.library_count,
+        library_quota_limit: errPayload?.library_quota_limit,
+      };
+    }
+
+    if (!data?.success || !data?.intent_id) {
+      return {
+        success: false,
+        code: data?.code || 'INIT_REJECTED',
+        message: data?.message || "Le paiement n'a pas pu être lancé.",
+        propose_extension: Boolean(data?.propose_extension),
+        available_slots: data?.available_slots,
+        requested_slots: data?.requested_slots,
+        library_count: data?.library_count,
+        library_quota_limit: data?.library_quota_limit,
+      };
+    }
+
+    return data as InitPaiementResult;
+  } catch (_) {
+    return {
+      success: false,
+      code: 'NETWORK_OFFLINE',
+      message: 'Connexion insuffisante pour finaliser le paiement. Vérifiez votre réseau et réessayez.',
+    };
+  }
+}
+
+export async function verifierStatutPaiementIntent(
+  intentId: string
+): Promise<StatutPaiementResult> {
+  if (!intentId) {
+    return { confirmed: false, statut: 'failed', message: 'Paiement introuvable.' };
+  }
+
+  const enLigne = await estReseauDisponible();
+  if (!enLigne) {
+    return {
+      confirmed: false,
+      statut: 'network_error',
+      message: 'Connexion insuffisante pour finaliser le paiement. Vérifiez votre réseau et réessayez.',
+    };
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('payment_intents')
+      .select('statut')
+      .eq('id', intentId)
+      .maybeSingle();
+
+    if (error) {
+      return {
+        confirmed: false,
+        statut: 'network_error',
+        message: 'Connexion instable pendant la vérification du paiement.',
+      };
+    }
+
+    if (!data) {
+      return {
+        confirmed: false,
+        statut: 'pending',
+        message: 'En attente de confirmation de votre paiement…',
+      };
+    }
+
+    if (data.statut === 'succeeded') {
+      return { confirmed: true, statut: 'succeeded', message: 'Paiement confirmé avec succès !' };
+    }
+    if (data.statut === 'failed') {
+      return { confirmed: false, statut: 'failed', message: "Le paiement n'a pas abouti." };
+    }
+    if (data.statut === 'cancelled') {
+      return { confirmed: false, statut: 'cancelled', message: 'Le paiement a été annulé.' };
+    }
+
+    return {
+      confirmed: false,
+      statut: 'pending',
+      message: 'En attente de validation Mobile Money…',
+    };
+  } catch (_) {
+    return {
+      confirmed: false,
+      statut: 'network_error',
+      message: 'Connexion insuffisante pour finaliser le paiement. Vérifiez votre réseau et réessayez.',
+    };
+  }
+}
 
 /**
- * Génère le code HTML complet pour afficher le guichet FeexPay dans une WebView React Native.
- * Intègre le widget JS FeexPay ainsi que le mode Sandbox interactif pour mobile.
+ * Écoute la confirmation réelle du paiement avec détection immédiate des coupures réseau.
  */
-export const generateFeexPayHtml = (
-  payload: FeexPayPaymentPayload,
-  publicKey: string = FEEXPAY_PUBLIC_KEY,
-  shopId: string = FEEXPAY_SHOP_ID,
-  isSandbox: boolean = FEEXPAY_MODE === 'sandbox'
-): string => {
-  const transId = payload.transId || generateFeexPayTransactionId();
-  const customId = encoderCustomIdFeexPay(transId, payload.metadata);
-  const customerJson = JSON.stringify(payload.customer || {});
-  const amount = payload.amount;
-  const description = payload.description;
+export function attendreConfirmationPaiement(
+  intentId: string,
+  options?: {
+    timeoutMs?: number;
+    onStatutChange?: (statut: 'pending' | 'succeeded' | 'failed' | 'cancelled' | 'network_error') => void;
+  }
+): { promise: Promise<StatutPaiementResult>; cancel: () => void } {
+  const timeoutMs = options?.timeoutMs ?? 180_000;
+  let settled = false;
+  let consecutiveNetErrors = 0;
+  let pollTimer: ReturnType<typeof setInterval> | null = null;
+  let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+  let channel: ReturnType<typeof supabase.channel> | null = null;
+  let unsubNet: (() => void) | null = null;
+  let webOfflineHandler: (() => void) | null = null;
+  let resolveOuter: ((val: StatutPaiementResult) => void) | null = null;
 
-  return `
-    <!DOCTYPE html>
-    <html lang="fr">
-    <head>
-      <meta charset="utf-8">
-      <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-      <title>Guichet FeexPay — cauZon</title>
-      <style>
-        * { box-sizing: border-box; margin: 0; padding: 0; }
-        body {
-          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-          background-color: #F8FAF9;
-          color: #1F2937;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          min-height: 100vh;
-          padding: 16px;
-        }
-        .card {
-          background: #FFFFFF;
-          border-radius: 20px;
-          padding: 24px;
-          width: 100%;
-          max-width: 360px;
-          box-shadow: 0 10px 25px rgba(0, 0, 0, 0.08);
-          border: 1px solid #E5E7EB;
-          text-align: center;
-        }
-        .brand-badge {
-          display: inline-flex;
-          align-items: center;
-          gap: 6px;
-          background: #FEF2F2;
-          color: #7F011F;
-          padding: 6px 14px;
-          border-radius: 20px;
-          font-weight: 800;
-          font-size: 13px;
-          margin-bottom: 12px;
-          border: 1px solid rgba(127, 1, 31, 0.15);
-        }
-        .badge-sandbox {
-          background: #FEF3C7;
-          color: #92400E;
-          border-color: #FCD34D;
-          font-size: 11px;
-          padding: 2px 8px;
-          border-radius: 10px;
-          font-weight: 700;
-          display: inline-block;
-          margin-bottom: 8px;
-        }
-        .title {
-          font-size: 18px;
-          font-weight: 800;
-          color: #111827;
-          margin-bottom: 4px;
-        }
-        .desc {
-          font-size: 13px;
-          color: #6B7280;
-          margin-bottom: 16px;
-        }
-        .price-box {
-          background: #F9FAFB;
-          border-radius: 12px;
-          padding: 14px;
-          margin-bottom: 18px;
-          border: 1px dashed #D1D5DB;
-        }
-        .price-label {
-          font-size: 11px;
-          text-transform: uppercase;
-          letter-spacing: 0.5px;
-          color: #9CA3AF;
-          font-weight: 700;
-        }
-        .price-val {
-          font-size: 24px;
-          font-weight: 900;
-          color: #7F011F;
-          margin-top: 2px;
-        }
-        .btn {
-          width: 100%;
-          padding: 14px;
-          border-radius: 12px;
-          border: none;
-          font-size: 14px;
-          font-weight: 700;
-          cursor: pointer;
-          transition: all 0.2s ease;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          gap: 8px;
-          margin-bottom: 10px;
-        }
-        .btn-pay {
-          background: #7F011F;
-          color: #FFFFFF;
-          box-shadow: 0 4px 12px rgba(127, 1, 31, 0.25);
-        }
-        .btn-cancel {
-          background: #F3F4F6;
-          color: #6B7280;
-        }
-        .secure-footer {
-          margin-top: 14px;
-          font-size: 11px;
-          color: #9CA3AF;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          gap: 4px;
-        }
-        .spinner {
-          display: none;
-          width: 20px;
-          height: 20px;
-          border: 2px solid rgba(255, 255, 255, 0.3);
-          border-radius: 50%;
-          border-top-color: #FFFFFF;
-          animation: spin 0.8s linear infinite;
-        }
-        @keyframes spin {
-          to { transform: rotate(360deg); }
-        }
-      </style>
-    </head>
-    <body>
-      <div class="card">
-        <div class="brand-badge">⚡ FeexPay Mobile</div>
-        ${isSandbox ? '<div class="badge-sandbox">🧪 MODE TEST (SANDBOX)</div>' : ''}
-        <h2 class="title">Validation du Paiement</h2>
-        <p class="desc">${description}</p>
+  const cleanup = () => {
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    if (timeoutTimer) {
+      clearTimeout(timeoutTimer);
+      timeoutTimer = null;
+    }
+    if (channel) {
+      supabase.removeChannel(channel);
+      channel = null;
+    }
+    if (unsubNet) {
+      unsubNet();
+      unsubNet = null;
+    }
+    if (webOfflineHandler && Platform.OS === 'web' && typeof window !== 'undefined') {
+      window.removeEventListener('offline', webOfflineHandler);
+      webOfflineHandler = null;
+    }
+  };
 
-        <div class="price-box">
-          <div class="price-label">Montant à régler</div>
-          <div class="price-val">${amount} FCFA</div>
-        </div>
+  const finish = (res: StatutPaiementResult) => {
+    if (settled) return;
+    settled = true;
+    cleanup();
+    resolveOuter?.(res);
+  };
 
-        <button id="btnPay" class="btn btn-pay" onclick="validerPaiement()">
-          <span class="spinner" id="spin"></span>
-          <span id="btnText">Confirmer le paiement (${amount} FCFA)</span>
-        </button>
+  const triggerNetworkDrop = () => {
+    options?.onStatutChange?.('network_error');
+    finish({
+      confirmed: false,
+      statut: 'network_error',
+      message:
+        'Connexion insuffisante pour finaliser le paiement. Aucun accès n’est validé sans confirmation réelle. Réessayez dès que votre réseau sera stable.',
+    });
+  };
 
-        <button class="btn btn-cancel" onclick="annulerPaiement()">
-          Annuler
-        </button>
+  const handleStatut = (statut: string | undefined) => {
+    if (!statut) return;
+    if (statut === 'succeeded') {
+      options?.onStatutChange?.('succeeded');
+      finish({ confirmed: true, statut: 'succeeded', message: 'Paiement validé avec succès !' });
+    } else if (statut === 'failed') {
+      options?.onStatutChange?.('failed');
+      finish({ confirmed: false, statut: 'failed', message: 'Le paiement a été refusé par votre opérateur.' });
+    } else if (statut === 'cancelled') {
+      options?.onStatutChange?.('cancelled');
+      finish({ confirmed: false, statut: 'cancelled', message: 'Paiement annulé.' });
+    }
+  };
 
-        <div class="secure-footer">
-          🔒 Passerelle sécurisée FeexPay · PCI-DSS
-        </div>
-      </div>
+  const promise = new Promise<StatutPaiementResult>((resolve) => {
+    resolveOuter = resolve;
 
-      <script>
-        const transId = '${transId}';
-        const customId = '${customId}';
-        const amount = ${amount};
-        const customer = ${customerJson};
-        const token = '${publicKey}';
-        const shopId = '${shopId}';
-        const webhookUrl = '${FEEXPAY_WEBHOOK_URL}';
-
-        function notifierApp(data) {
-          const jsonString = typeof data === 'string' ? data : JSON.stringify(data);
-
-          // 1. React Native WebView (Android / iOS)
-          if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
-            window.ReactNativeWebView.postMessage(jsonString);
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      webOfflineHandler = () => triggerNetworkDrop();
+      window.addEventListener('offline', webOfflineHandler);
+    } else {
+      try {
+        unsubNet = NetInfo.addEventListener((state) => {
+          if (state.isConnected === false || state.isInternetReachable === false) {
+            triggerNetworkDrop();
           }
+        });
+      } catch (_) {}
+    }
 
-          // 2. Web Iframe (Navigateur Desktop / Web)
-          if (window.parent && window.parent !== window) {
-            window.parent.postMessage(jsonString, '*');
+    verifierStatutPaiementIntent(intentId)
+      .then((res) => {
+        if (res.statut === 'network_error') {
+          triggerNetworkDrop();
+        } else if (res.statut !== 'pending') {
+          handleStatut(res.statut);
+        }
+      })
+      .catch(() => {});
+
+    channel = supabase
+      .channel(`payment-intent-${intentId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'payment_intents',
+          filter: `id=eq.${intentId}`,
+        },
+        (payload: any) => {
+          handleStatut(payload?.new?.statut);
+        }
+      )
+      .subscribe();
+
+    pollTimer = setInterval(async () => {
+      try {
+        const res = await verifierStatutPaiementIntent(intentId);
+        if (res.statut === 'network_error') {
+          consecutiveNetErrors += 1;
+          if (consecutiveNetErrors >= 2) {
+            triggerNetworkDrop();
           }
-
-          // 3. Web Popup / Fenêtre fille
-          if (window.opener) {
-            window.opener.postMessage(jsonString, '*');
+        } else {
+          consecutiveNetErrors = 0;
+          if (res.statut !== 'pending') {
+            handleStatut(res.statut);
           }
-
-          // 4. Événement local custom
-          window.dispatchEvent(new CustomEvent('feexpay_message', { detail: data }));
         }
-
-        function validerPaiement() {
-          const btn = document.getElementById('btnPay');
-          const spin = document.getElementById('spin');
-          const text = document.getElementById('btnText');
-
-          btn.disabled = true;
-          spin.style.display = 'inline-block';
-          text.textContent = 'Validation en cours...';
-
-          // Déclenchement automatique du Webhook Supabase en arrière-plan pour synchronisation BDD & Realtime
-          try {
-            fetch(webhookUrl, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                status: 'SUCCESS',
-                reference: 'FP-SANDBOX-' + Date.now(),
-                amount: amount,
-                custom_id: customId,
-                operator: 'MOBILE_MONEY',
-                customer: customer
-              })
-            }).catch(function(err) {
-              console.warn('⚠️ Note webhook sandbox local :', err);
-            });
-          } catch (_) {}
-
-          setTimeout(() => {
-            notifierApp({
-              status: 'SUCCESS',
-              reference: 'FP-SANDBOX-' + Date.now(),
-              transId: transId,
-              amount: amount,
-              message: 'Paiement FeexPay validé avec succès.'
-            });
-          }, 1200);
+      } catch (_) {
+        consecutiveNetErrors += 1;
+        if (consecutiveNetErrors >= 2) {
+          triggerNetworkDrop();
         }
+      }
+    }, 3000);
 
-        function annulerPaiement() {
-          notifierApp({
-            status: 'CANCELLED',
-            transId: transId,
-            message: 'Transaction annulée par l\\'utilisateur.'
-          });
-        }
-      </script>
-    </body>
-    </html>
-  `;
-};
+    timeoutTimer = setTimeout(() => {
+      finish({
+        confirmed: false,
+        statut: 'pending',
+        message:
+          "La confirmation prend plus de temps que prévu. Si vous avez validé sur votre téléphone, vos droits apparaîtront automatiquement dès confirmation.",
+      });
+    }, timeoutMs);
+  });
+
+  const cancel = () => {
+    finish({ confirmed: false, statut: 'cancelled', message: 'Suivi de paiement interrompu.' });
+  };
+
+  return { promise, cancel };
+}
+
+/**
+ * Interroge le serveur pour savoir si le mode test virtuel (CAUZON_PAYMENT_MODE=virtual_test) est actif.
+ * Ne se fie jamais à une variable client.
+ */
+export async function obtenirModePaiementServeur(): Promise<ModePaiementServeurResult> {
+  try {
+    const { data, error } = await supabase.functions.invoke('feexpay-init-payment', {
+      body: { action: 'get_payment_mode' },
+    });
+    if (!error && data?.success) {
+      const mode =
+        data.mode === 'virtual_test' || data.mode === 'sandbox' ? data.mode : 'live';
+      return {
+        mode,
+        testToolsEnabled: mode === 'virtual_test',
+      };
+    }
+  } catch (_) {}
+  return { mode: 'live', testToolsEnabled: false };
+}
+
+/**
+ * Confirme un paiement en mode test virtuel côté serveur (HTTP 403 hors virtual_test).
+ * Exécute la même transaction serveur que les paiements réels.
+ */
+export async function confirmerPaiementVirtuel(intentId: string): Promise<ActionVirtuelleResult> {
+  const enLigne = await estReseauDisponible();
+  if (!enLigne) {
+    return {
+      success: false,
+      statut: 'network_error',
+      message: 'Connexion insuffisante pour finaliser le paiement. Vérifiez votre réseau et réessayez.',
+    };
+  }
+  try {
+    const { data, error } = await supabase.functions.invoke('feexpay-init-payment', {
+      body: { action: 'confirm_virtual', intent_id: intentId },
+    });
+    if (error) {
+      let errPayload: any = null;
+      try {
+        const ctx: any = (error as any).context;
+        if (ctx?.json) errPayload = await ctx.json();
+      } catch (_) {}
+      return {
+        success: false,
+        message: errPayload?.message || 'Impossible de confirmer le paiement virtuel.',
+      };
+    }
+    return {
+      success: Boolean(data?.success),
+      confirmed: Boolean(data?.confirmed),
+      reference: data?.reference,
+      message: data?.message || 'Paiement virtuel confirmé !',
+    };
+  } catch (_) {
+    return {
+      success: false,
+      statut: 'network_error',
+      message: 'Connexion insuffisante pour finaliser le paiement.',
+    };
+  }
+}
+
+/**
+ * Simule un refus / échec de paiement en mode test virtuel côté serveur (HTTP 403 hors virtual_test).
+ */
+export async function refuserPaiementVirtuel(intentId: string): Promise<ActionVirtuelleResult> {
+  try {
+    const { data, error } = await supabase.functions.invoke('feexpay-init-payment', {
+      body: { action: 'reject_virtual', intent_id: intentId },
+    });
+    if (error) {
+      return {
+        success: false,
+        statut: 'failed',
+        message: "Paiement refusé (simulation test). Aucun accès n'a été activé.",
+      };
+    }
+    return {
+      success: Boolean(data?.success),
+      statut: data?.statut || 'failed',
+      message: data?.message || "Paiement refusé (simulation test). Aucun accès n'a été activé.",
+    };
+  } catch (_) {
+    return {
+      success: false,
+      statut: 'failed',
+      message: "Paiement annulé. Aucun accès n'a été activé.",
+    };
+  }
+}
+
+/**
+ * Outils dédiés au mode test virtuel (inactifs et refusés en HTTP 403 en mode live) :
+ * - 'test_expire_vip' : expire immédiatement le Pass VIP actif et verrouille les documents VIP
+ * - 'test_credit_poster_balance' : crédite +5 000 FCFA virtuels sur le solde posteur
+ */
+export async function executerOutilTestVirtuel(
+  action: 'test_expire_vip' | 'test_credit_poster_balance',
+  amount = 5000
+): Promise<ActionVirtuelleResult> {
+  try {
+    const { data, error } = await supabase.functions.invoke('feexpay-init-payment', {
+      body: action === 'test_credit_poster_balance' ? { action, amount } : { action },
+    });
+    if (error) {
+      let errPayload: any = null;
+      try {
+        const ctx: any = (error as any).context;
+        if (ctx?.json) errPayload = await ctx.json();
+      } catch (_) {}
+      return {
+        success: false,
+        message: errPayload?.message || 'Outil de test indisponible.',
+      };
+    }
+    return {
+      success: Boolean(data?.success),
+      nouveau_solde: data?.nouveau_solde,
+      montant_credite: data?.montant_credite,
+      message: data?.message || 'Opération de test exécutée.',
+    };
+  } catch (_) {
+    return {
+      success: false,
+      message: 'Connexion insuffisante pour exécuter cet outil de test.',
+    };
+  }
+}

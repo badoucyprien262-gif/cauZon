@@ -20,11 +20,12 @@ import { Accelerometer } from 'expo-sensors';
 import { useApp } from '../store/ContexteApp';
 
 import { RootStackParamList } from '../navigation/NavigateurApp';
-import { getDocumentPdfUrl, verifierFichierLocalExiste, telechargerFichierVersDossierPersistant, DOSSIER_DOCS_PERSISTANTS, normaliserCheminFichier, retrouverFichierDansSandbox, resoudreSourcePdf, sourceCacheMemoire } from '../services/serviceDocument';
+import { getDocumentPdfUrl, verifierFichierLocalExiste, telechargerFichierVersDossierPersistant, DOSSIER_DOCS_PERSISTANTS, normaliserCheminFichier, retrouverFichierDansSandbox, resoudreSourcePdf, sourceCacheMemoire, getCleCacheDocument, supprimerCopieLocaleDocument } from '../services/serviceDocument';
 import { recupererUrlBlobPdf, telechargerEtMettreEnCachePdf } from '../services/gestionnaireCachePdf';
 
 import ModaleAchat from '../components/ModaleAchat';
 import ModaleVip from '../components/ModaleVip';
+import ModaleStockage from '../components/ModaleStockage';
 import ModaleConnexionRequise from '../components/ModaleConnexionRequise';
 import TransitionPage from '../components/TransitionPage';
 import { verifierEligibiliteAchat } from '../services/servicePaiement';
@@ -36,7 +37,22 @@ export default function EcranLecteurDocument() {
   const navigation = useNavigation();
   const route = useRoute<DocumentViewerRouteProp>();
   const { document, onUnlock } = route.params;
-  const { docsDebloquesIds, debloquerDocument, couleurs, estAbonneVIP, creditsAbonnementRestants, actualiserAbonnement, afficherToast, acquisitions, utilisateur, estConnecteGoogle, estEnLigne } = useApp();
+  const {
+    docsDebloquesIds,
+    permanentDocIds,
+    vipActiveDocIds,
+    debloquerDocument,
+    couleurs,
+    estAbonneVIP,
+    creditsAbonnementRestants,
+    actualiserAbonnement,
+    rafraichirDroitsUtilisateur,
+    afficherToast,
+    acquisitions,
+    utilisateur,
+    estConnecteGoogle,
+    estEnLigne,
+  } = useApp();
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   const styles = getStyles(couleurs);
 
@@ -73,12 +89,14 @@ export default function EcranLecteurDocument() {
 
   const cheminBrut = estWeb ? (cloudPathNettoye || (document as any).file_path || '') : (cheminLocalPhysique || cloudPathNettoye || (document as any).file_path || '');
 
-  // Détection stricte d'un document personnel importé (Stockage local ou sauvegarde Cloud utilisateur)
+  // Détection stricte d'un document personnel importé (Stockage local ou sauvegarde Cloud privée R2)
   const estDocumentImporte = Boolean(
     (document as any).est_importe ||
     (document as any).estImporte ||
+    (document as any).source_type === 'personal_import' ||
     docParams.est_importe ||
     docParams.estImporte ||
+    docParams.source_type === 'personal_import' ||
     document.id?.startsWith('imported_') ||
     docParams.id?.startsWith('imported_') ||
     cheminBrut.startsWith('file:') ||
@@ -87,9 +105,7 @@ export default function EcranLecteurDocument() {
     cheminBrut.startsWith('content:') ||
     cheminBrut.startsWith('/data/') ||
     cheminBrut.startsWith('/storage/') ||
-    (document as any).cloud_path ||
-    (document as any).bucket === 'documents_utilisateurs' ||
-    docParams.bucket === 'documents_utilisateurs'
+    (document as any).cloud_path
   );
 
   // Détection si le document est ouvert ou acquis au titre de la formule VIP
@@ -111,39 +127,59 @@ export default function EcranLecteurDocument() {
     (route.params as any)?.depuisBibliotheque
   );
 
-  // Règle d'étanchéité stricte :
-  // 1. Achat définitif (200 FCFA ou offre bienvenue) ou document importé : TOUJOURS 100% débloqué à vie (abonné VIP ou non).
-  // 2. Mode Hors-Ligne : Si présent dans la bibliothèque ou déjà débloqué, accès direct sans appel réseau.
-  // 3. Document au titre du VIP : l'accès est subordonné au statut VIP actif (revérrouillé si expiré).
-  // 4. Document non acheté : débloqué si le Pass VIP est actif, sinon verrouillé.
-  const estAcheteDefinitivement = docsDebloquesIds.includes(document.id) || docsDebloquesIds.includes(docParams.id);
-  const docAcquisEnLigne = acquisitions?.find((a: any) => a.id === document.id || a.document_id === document.id);
+  // Propre publication du posteur : lecture complète libre sans modale d'achat ni possibilité d'auto-achat
+  const authorIdDoc = (document as any).author_id || docParams.author_id || null;
+  const estAuteurDuDocument = Boolean(utilisateur?.id && authorIdDoc && utilisateur.id === authorIdDoc);
 
-  // Document réellement acquis dans la bibliothèque (achat unitaire 200 F, import perso, ou déjà acquis sous abonnement)
+  // Règle d'étanchéité stricte (séparation nette permanent vs VIP actif vs VIP expiré) :
+  const estAcheteDefinitivement =
+    permanentDocIds.includes(document.id) || permanentDocIds.includes(docParams.id);
+  const estVipActifEnBiblio =
+    vipActiveDocIds.includes(document.id) || vipActiveDocIds.includes(docParams.id);
+  const expiresAtDoc = (document as any).expires_at || docParams.expires_at || acqDoc?.expires_at || null;
+  const estVipExpire =
+    !estAuteurDuDocument &&
+    !estAcheteDefinitivement &&
+    !estDocumentImporte &&
+    estAuTitreVip &&
+    !estAbonneVIP &&
+    (!expiresAtDoc || new Date(expiresAtDoc).getTime() <= Date.now());
+
+  // Document réellement acquis & actif (propre publication, import perso, achat permanent, ou VIP actif)
   const estDejaAcquis = Boolean(
+    estAuteurDuDocument ||
     estDocumentImporte ||
     estAcheteDefinitivement ||
-    (estAuTitreVip && estAbonneVIP) ||
-    (docAcquisEnLigne && (!docAcquisEnLigne.is_vip_consultation || estAbonneVIP))
+    estVipActifEnBiblio ||
+    (estAuTitreVip && estAbonneVIP)
   );
 
-  // Règle de feuilletage complet pour l'abonné actif :
-  // Tant que l'utilisateur a un abonnement actif (estAbonneVIP), TOUS les documents du catalogue
-  // sont 100% feuilletables/scrollables du début à la fin sans blocage ni bannière de fermeture post-page.
-  // Seul un utilisateur non abonné ET n'ayant pas acheté le document subit le verrouillage paywall de lecture.
-  const estVerrouille = !estDocumentImporte && (document.prix > 0 && !estDejaAcquis && !estAbonneVIP);
-  const afficherBanniereAcquisition = !estDejaAcquis;
+  // Tant que le Pass VIP est actif (ou que c'est sa propre publication), le défilement est 100 % libre sans coupure
+  const estVerrouille =
+    !estAuteurDuDocument &&
+    !estDocumentImporte &&
+    (estVipExpire || (document.prix > 0 && !estDejaAcquis && !estAbonneVIP));
+  const afficherBanniereAcquisition = !estDejaAcquis && !estAuteurDuDocument;
 
-  // ⚡ Détection synchrone ultra-rapide (< 1 ms) si la source est déjà en mémoire RAM (Cache L1)
-  const idDocumentCourant = document.id || docParams.id || cloudPathNettoye || cheminBrut;
-  const sourceInitialeCache = sourceCacheMemoire.get(idDocumentCourant);
+  const idDocumentCourant = getCleCacheDocument({
+    id: document.id || docParams.id,
+    library_item_id: (document as any).library_item_id || docParams.library_item_id,
+    file_key: (document as any).file_key || docParams.file_key,
+    file_path: cloudPathNettoye || (document as any).file_path || docParams.file_path,
+    est_importe: estDocumentImporte,
+    source_type: (document as any).source_type || docParams.source_type,
+  });
+  const sourceInitialeCache = !estVipExpire ? sourceCacheMemoire.get(idDocumentCourant) : undefined;
   const sourcePreteEnCache = Boolean(sourceInitialeCache?.source && (Date.now() - sourceInitialeCache.timestamp < 3600000));
 
   const [modaleAchatVisible, setModaleAchatVisible] = useState(false);
+  const [forcerAchatPermanent, setForcerAchatPermanent] = useState(false);
   const [modaleVipVisible, setModaleVipVisible] = useState(false);
+  const [modaleStockageVisible, setModaleStockageVisible] = useState(false);
   const [modaleConnexionVisible, setModaleConnexionVisible] = useState(false);
   const [motifConnexion, setMotifConnexion] = useState<'achat' | 'vip'>('achat');
   const [acquisitionEnCours, setAcquisitionEnCours] = useState(false);
+  const [erreurCode, setErreurCode] = useState<string>('');
 
   // 🎯 Action d'Acquisition via abonnement étudiant (10 cours / 30 jours)
   const gererAcquisitionAbonnement = async () => {
@@ -162,22 +198,26 @@ export default function EcranLecteurDocument() {
           await actualiserAbonnement();
         }
         afficherToast(
-          res.message || 'Ce cours a été ajouté avec succès à votre bibliothèque !',
+          res.message || 'Document ajouté à votre bibliothèque VIP. Consultable avec ou sans connexion.',
           'Acquisition Réussie ✨',
           'succes'
         );
       } else {
-        afficherToast(res.message || "Échec de l'acquisition.", 'Attention ⚠️', 'erreur');
+        afficherToast(res.message || "Impossible d'acquérir ce document.", 'Information', 'erreur');
+        if (res.proposeExtension) {
+          setModaleStockageVisible(true);
+        }
       }
     } catch (err: any) {
-      afficherToast(err?.message || "Impossible d'acquérir ce cours.", 'Erreur ⚠️', 'erreur');
+      afficherToast("Connexion insuffisante pour acquérir ce document. Réessayez.", 'Erreur ⚠️', 'erreur');
     } finally {
       setAcquisitionEnCours(false);
     }
   };
 
   // 🛡️ Gardes universelles d'achat de document et pass VIP
-  const ouvrirModaleAchatSecurisee = async () => {
+  const ouvrirModaleAchatSecurisee = async (forcerPermanent = false) => {
+    if (estAuteurDuDocument) return;
     const eligible = await verifierEligibiliteAchat({
       utilisateur,
       estConnecteGoogle,
@@ -189,6 +229,7 @@ export default function EcranLecteurDocument() {
       motif: 'achat',
     });
     if (eligible) {
+      setForcerAchatPermanent(forcerPermanent);
       setModaleAchatVisible(true);
     }
   };
@@ -259,11 +300,24 @@ export default function EcranLecteurDocument() {
         setHasError(false);
         setFichierIntrouvable(false);
         setMessageErreurPersonnalise('');
+        setErreurCode('');
 
-        const idDoc = document.id || docParams.id || '';
+        // Bloque immédiatement un document VIP expiré (même hors-ligne)
+        if (estVipExpire) {
+          if (estMonte) {
+            setErreurCode('VIP_EXPIRED');
+            setMessageErreurPersonnalise(
+              "Votre Pass VIP a expiré. Renouvelez votre Pass VIP (1 000 FCFA / mois) ou achetez ce document à l'acte (200 FCFA) pour continuer la lecture."
+            );
+            setFichierIntrouvable(true);
+            setChargementLocal(false);
+          }
+          return;
+        }
 
-        // ⚡ 1. COURT-CIRCUIT HORS-LIGNE & WEB PWA PRIORITAIRE :
-        // Recherche immédiate dans le stockage binaire persistant local (IndexedDB / Cache API)
+        const idDoc = idDocumentCourant;
+
+        // 1. Espace privé Web (IndexedDB) : lecture instantanée sans re-télécharger
         if (Platform.OS === 'web' && idDoc) {
           const blobUrlLocal = await recupererUrlBlobPdf(idDoc);
           if (blobUrlLocal) {
@@ -274,10 +328,12 @@ export default function EcranLecteurDocument() {
             return;
           }
 
-          // Si on est hors-ligne sur Web et qu'aucun blob local n'a été trouvé
           if (estHorsLigne) {
             if (estMonte) {
-              setMessageErreurPersonnalise("Ce document n'a pas encore été synchronisé pour la lecture hors-ligne sur cet appareil.");
+              setErreurCode('OFFLINE');
+              setMessageErreurPersonnalise(
+                'Ce document nécessite une première ouverture avec connexion pour être disponible hors-ligne.'
+              );
               setFichierIntrouvable(true);
               setChargementLocal(false);
             }
@@ -285,30 +341,39 @@ export default function EcranLecteurDocument() {
           }
         }
 
-        // 🎯 2. Résolution unifiée résiliente (Local Vault / Docs Persistants vs URLs signées Supabase)
+        // 2. Résolution transparente de la source sécurisée
         const resolution = await resoudreSourcePdf({
           id: document.id || docParams.id,
+          library_item_id: (document as any).library_item_id || docParams.library_item_id,
+          source_type: (document as any).source_type || docParams.source_type,
+          library_type: (document as any).library_type || docParams.library_type || (estAuTitreVip ? 'vip' : undefined),
+          expires_at: expiresAtDoc,
+          hasActiveVip: estAbonneVIP,
+          author_id: authorIdDoc,
+          currentUserId: utilisateur?.id || null,
+          est_importe: estDocumentImporte,
           titre: document.titre || docParams.titre,
+          file_key: (document as any).file_key || docParams.file_key,
+          storage_provider: (document as any).storage_provider || docParams.storage_provider,
           file_path: cloudPathNettoye || (document as any).file_path || docParams.file_path,
           cheminLocal: cheminLocalPhysique,
           local_uri: estWeb ? '' : ((document as any).local_uri || docParams.local_uri),
           cloud_path: cloudPathNettoye || (document as any).cloud_path || docParams.cloud_path,
-          bucket: (document as any).bucket || docParams.bucket || 'documents_utilisateurs',
-          pdf_url: (document as any).pdf_url || docParams.pdf_url,
-          url: (document as any).url || docParams.url,
         });
 
         if (!resolution.uri) {
           if (estMonte) {
-            setMessageErreurPersonnalise(resolution.messageErreur || '');
+            setErreurCode(resolution.codeErreur || 'NETWORK_ERROR');
+            setMessageErreurPersonnalise(
+              resolution.messageErreur ||
+                'Connexion insuffisante pour charger ce document. Réessayez dès que votre réseau sera stable.'
+            );
             setFichierIntrouvable(true);
             setChargementLocal(false);
           }
           return;
         }
 
-        // Transmission directe de l'URI native (file://...) ou Web (http/blob) sans passer par Base64
-        // Évite la saturation de la mémoire vive (OOM) sur mobile et exploite le streaming disque natif
         if (estMonte) {
           const uriFinale = (resolution.isLocal && Platform.OS !== 'web' && !resolution.uri.startsWith('file://'))
             ? `file://${resolution.uri}`
@@ -316,15 +381,15 @@ export default function EcranLecteurDocument() {
           setSourcePdfData(uriFinale);
           setChargementLocal(false);
 
-          // 💾 3. Mise en cache persistant en arrière-plan (Web PWA) pour les futures lectures hors-ligne
-          if (Platform.OS === 'web' && idDoc && uriFinale && !uriFinale.startsWith('blob:')) {
-            telechargerEtMettreEnCachePdf(idDoc, uriFinale, document.titre || docParams.titre).catch((err) => {
-              if (__DEV__) console.warn('Mise en cache IndexedDB différée échouée :', err);
-            });
+          // Téléchargement unique silencieux dans l'espace privé si le document appartient à l'utilisateur
+          if (Platform.OS === 'web' && idDoc && uriFinale && !uriFinale.startsWith('blob:') && estDejaAcquis) {
+            telechargerEtMettreEnCachePdf(idDoc, uriFinale, document.titre || docParams.titre).catch(() => {});
           }
         }
       } catch (err) {
-        if (__DEV__) console.error('Erreur chargement source PDF :', err);
+        if (idDocumentCourant) {
+          supprimerCopieLocaleDocument(idDocumentCourant).catch(() => {});
+        }
         if (estMonte) {
           setHasError(true);
           setChargementLocal(false);
@@ -334,7 +399,7 @@ export default function EcranLecteurDocument() {
 
     preparerSource();
     return () => { estMonte = false; };
-  }, [cheminBrut, estDocumentImporte, cleRechargement, estHorsLigne]);
+  }, [cheminBrut, estDocumentImporte, cleRechargement, estHorsLigne, estVipExpire, estAbonneVIP]);
 
   // Synchronisation du nombre réel de pages et réceptions des messages sur Web
   useEffect(() => {
@@ -353,9 +418,9 @@ export default function EcranLecteurDocument() {
                 });
               }
             } else if (data.type === 'buy') {
-              setModaleAchatVisible(true);
+              ouvrirModaleAchatSecurisee(estAbonneVIP);
             } else if (data.type === 'vip') {
-              setModaleVipVisible(true);
+              ouvrirModaleVipSecurisee();
             }
           } catch (e) {
             // Message non JSON, ignorer
@@ -450,8 +515,10 @@ export default function EcranLecteurDocument() {
     return () => sub.remove();
   }, [modaleAchatVisible, modaleVipVisible, navigation]);
 
-  const handleUnlockSuccess = () => {
+  const handleUnlockSuccess = async () => {
     debloquerDocument(document.id);
+    await rafraichirDroitsUtilisateur();
+    setCleRechargement((prev) => prev + 1);
     if (onUnlock) {
       onUnlock(document.id);
     }
@@ -531,26 +598,57 @@ export default function EcranLecteurDocument() {
         {chargementLocal ? (
           <View style={styles.emptyContainer}>
             <ActivityIndicator size="large" color={couleurs.primaire} />
-            <Text style={[styles.emptyText, { marginTop: 12 }]}>Préparation sécurisée du document...</Text>
+            <Text style={[styles.emptyText, { marginTop: 12 }]}>Ouverture du document…</Text>
           </View>
         ) : fichierIntrouvable ? (
           <View style={styles.emptyContainer}>
-            <Ionicons name="cloud-offline-outline" size={54} color="#E74C3C" />
-            <Text style={[styles.emptyText, { color: '#E74C3C', fontWeight: 'bold', fontSize: 16, marginTop: 12 }]}>
-              Document Non Accessible
+            <Ionicons
+              name={erreurCode === 'VIP_EXPIRED' ? 'lock-closed-outline' : 'cloud-offline-outline'}
+              size={54}
+              color={erreurCode === 'VIP_EXPIRED' ? '#D97706' : '#E74C3C'}
+            />
+            <Text
+              style={[
+                styles.emptyText,
+                {
+                  color: erreurCode === 'VIP_EXPIRED' ? '#D97706' : '#E74C3C',
+                  fontWeight: 'bold',
+                  fontSize: 16,
+                  marginTop: 12,
+                },
+              ]}
+            >
+              {erreurCode === 'VIP_EXPIRED' ? 'Pass VIP expiré' : 'Chargement interrompu'}
             </Text>
             <Text style={[styles.emptyText, { fontSize: 13, marginTop: 6, paddingHorizontal: 24, textAlign: 'center' }]}>
-              {messageErreurPersonnalise || "Le fichier n'a pas pu être chargé localement ni synchronisé depuis votre Cloud Supabase sécurisé."}
+              {messageErreurPersonnalise || 'Connexion insuffisante pour ouvrir ce document. Réessayez dès que votre réseau sera stable.'}
             </Text>
-            <View style={{ flexDirection: 'row', gap: 10, marginTop: 16 }}>
-              <TouchableOpacity 
-                style={[styles.buyBtn, { paddingHorizontal: 16, backgroundColor: couleurs.primaire }]} 
-                onPress={() => setCleRechargement(prev => prev + 1)}
-              >
-                <Text style={styles.buyBtnText}>🔄 Réessayer</Text>
-              </TouchableOpacity>
-              <TouchableOpacity 
-                style={[styles.buyBtn, { paddingHorizontal: 16, backgroundColor: couleurs.fondCarte }]} 
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 10, marginTop: 16 }}>
+              {erreurCode === 'VIP_EXPIRED' ? (
+                <>
+                  <TouchableOpacity
+                    style={[styles.buyBtn, { paddingHorizontal: 16, backgroundColor: '#10B981' }]}
+                    onPress={() => ouvrirModaleAchatSecurisee(true)}
+                  >
+                    <Text style={styles.buyBtnText}>Acheter à vie (200 F)</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.buyBtn, { paddingHorizontal: 16, backgroundColor: couleurs.primaire }]}
+                    onPress={ouvrirModaleVipSecurisee}
+                  >
+                    <Text style={styles.buyBtnText}>Renouveler Pass VIP (1 000 F)</Text>
+                  </TouchableOpacity>
+                </>
+              ) : (
+                <TouchableOpacity
+                  style={[styles.buyBtn, { paddingHorizontal: 16, backgroundColor: couleurs.primaire }]}
+                  onPress={() => setCleRechargement((prev) => prev + 1)}
+                >
+                  <Text style={styles.buyBtnText}>🔄 Réessayer</Text>
+                </TouchableOpacity>
+              )}
+              <TouchableOpacity
+                style={[styles.buyBtn, { paddingHorizontal: 16, backgroundColor: couleurs.fondCarte }]}
                 onPress={handleBack}
               >
                 <Text style={[styles.buyBtnText, { color: couleurs.texte }]}>Retour</Text>
@@ -575,7 +673,7 @@ export default function EcranLecteurDocument() {
               estAbonneVIP={estAbonneVIP}
               creditsAbonnementRestants={creditsAbonnementRestants}
               onAcquerir={gererAcquisitionAbonnement}
-              onAcheter={ouvrirModaleAchatSecurisee}
+              onAcheter={() => ouvrirModaleAchatSecurisee(estAbonneVIP)}
               onVip={ouvrirModaleVipSecurisee}
               onFermer={handleBack}
               onPageChange={(current, total) => {
@@ -588,8 +686,11 @@ export default function EcranLecteurDocument() {
                 setChargementLocal(false);
                 setHasError(false);
               }}
-              onError={(err) => {
-                console.error('[EcranLecteurDocument] Erreur lecteur PDF :', err);
+              onError={() => {
+                // Nettoyer toute copie partielle en cas de coupure réseau en cours de chargement
+                if (idDocumentCourant && !sourcePdfData.startsWith('blob:') && !sourcePdfData.startsWith('file://')) {
+                  supprimerCopieLocaleDocument(idDocumentCourant).catch(() => {});
+                }
                 setHasError(true);
                 setChargementLocal(false);
               }}
@@ -709,7 +810,7 @@ export default function EcranLecteurDocument() {
 
                   <TouchableOpacity
                     style={[styles.vipBtn, { borderColor: couleurs.primaire }]}
-                    onPress={ouvrirModaleAchatSecurisee}
+                    onPress={() => ouvrirModaleAchatSecurisee(true)}
                     activeOpacity={0.85}
                   >
                     <Ionicons name="cart" size={14} color={couleurs.primaire} />
@@ -720,7 +821,7 @@ export default function EcranLecteurDocument() {
                 <>
                   <TouchableOpacity
                     style={styles.buyBtn}
-                    onPress={ouvrirModaleAchatSecurisee}
+                    onPress={() => ouvrirModaleAchatSecurisee(true)}
                   >
                     <Ionicons name="cart" size={14} color={couleurs.blanc} />
                     <Text style={styles.buyBtnText}>Acheter ({document.prix ?? 200} F)</Text>
@@ -738,7 +839,7 @@ export default function EcranLecteurDocument() {
                 <>
                   <TouchableOpacity
                     style={styles.buyBtn}
-                    onPress={ouvrirModaleAchatSecurisee}
+                    onPress={() => ouvrirModaleAchatSecurisee(false)}
                   >
                     <Ionicons name="cart" size={14} color={couleurs.blanc} />
                     <Text style={styles.buyBtnText}>Acheter ({document.prix ?? 200} F)</Text>
@@ -749,7 +850,7 @@ export default function EcranLecteurDocument() {
                     onPress={ouvrirModaleVipSecurisee}
                   >
                     <Ionicons name="gift" size={14} color={couleurs.primaire} />
-                    <Text style={styles.vipBtnText}>Abonnement (1 000 F)</Text>
+                    <Text style={styles.vipBtnText}>Pass VIP (1 000 F)</Text>
                   </TouchableOpacity>
                 </>
               )}
@@ -761,12 +862,26 @@ export default function EcranLecteurDocument() {
       {/* Modales de paiement */}
       <ModaleAchat
         visible={modaleAchatVisible}
-        onClose={() => setModaleAchatVisible(false)}
+        onClose={() => {
+          setModaleAchatVisible(false);
+          setForcerAchatPermanent(false);
+        }}
         onSuccess={handleUnlockSuccess}
         documentTitle={document.titre}
         documentId={document.id}
         documentPrix={document.prix ?? 200}
         documentAuthorId={(document as any).author_id}
+        forcerAchatPermanent={forcerAchatPermanent}
+        onOuvrirExtensionStockage={() => setModaleStockageVisible(true)}
+      />
+
+      <ModaleStockage
+        visible={modaleStockageVisible}
+        onClose={() => setModaleStockageVisible(false)}
+        onSuccess={() => {
+          setModaleStockageVisible(false);
+          rafraichirDroitsUtilisateur();
+        }}
       />
 
 

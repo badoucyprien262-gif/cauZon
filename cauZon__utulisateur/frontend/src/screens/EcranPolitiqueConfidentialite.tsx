@@ -210,7 +210,7 @@ export default function EcranPolitiqueConfidentialite() {
                 <Text style={[styles.dataItemTitle, { color: couleurs.texte }]}>Identifiants Techniques Anonymisés :</Text>
               </View>
               <Text style={[styles.dataItemDesc, { color: couleurs.texteSecondaire }]}>
-                Identifiant unique d'appareil matériel (Device ID anonymisé) strictement nécessaire à la gestion du cache de lecture hors-ligne, au respect des quotas de stockage et à la protection contre la fraude de l'offre de bienvenue (un cours gratuit par appareil).
+                Identifiant unique d'appareil matériel (Device ID anonymisé) strictement nécessaire à la gestion du cache de lecture hors-ligne, au respect des quotas de stockage et à la sécurité du compte (limite stricte de 2 appareils synchronisés simultanément).
               </Text>
             </View>
           </View>
@@ -237,7 +237,7 @@ export default function EcranPolitiqueConfidentialite() {
               </View>
             </View>
             <Text style={[styles.paragraph, { color: couleurs.texte, marginTop: 12 }]}>
-              Toutes les transactions financières (achats de cours individuels ou abonnements Pass VIP) sont déléguées et traitées directement par des passerelles de paiement partenaires agréées et certifiées (notamment <Text style={styles.bold}>FeexPay</Text>), conformes aux exigences strictes de sécurité bancaire et de chiffrement PCI-DSS.
+              Toutes les transactions financières (achats de cours individuels, extensions ou abonnements Pass VIP) sont déléguées et traitées directement par nos <Text style={styles.bold}>partenaires de paiement agréés et certifiés PCI-DSS</Text>, conformes aux exigences strictes de sécurité bancaire et de chiffrement.
             </Text>
           </View>
 
@@ -363,10 +363,10 @@ export default function EcranPolitiqueConfidentialite() {
               </View>
               <View style={{ flex: 1 }}>
                 <Text style={[styles.thirdPartyTitle, { color: couleurs.texte }]}>
-                  FeexPay (Passerelle de Paiement Sécurisée)
+                  Partenaires de Paiement Agréés et Certifiés PCI-DSS
                 </Text>
                 <Text style={[styles.thirdPartyDesc, { color: couleurs.texteSecondaire }]}>
-                  Traitement direct et chiffré des paiements électroniques Mobile Money conformément aux normes financières.
+                  Traitement direct et chiffré des paiements électroniques Mobile Money et cartes bancaires conformément aux normes financières internationales.
                 </Text>
               </View>
             </View>

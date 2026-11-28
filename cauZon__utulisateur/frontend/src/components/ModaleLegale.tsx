@@ -118,9 +118,9 @@ export default function ModaleLegale({
 
                 <Text style={styles.subTitle}>3. Modèle d'Acquisition et Tarification</Text>
                 <Text style={styles.paragraph}>
-                  - Achat à l'acte : L'acquisition d'un cours confère un droit d'accès illimité et permanent sur l'appareil associé.`n
-                  - Pass VIP : Donne un accès complet à tous les documents pendant la durée de validité souscrite (30 jours).`n
-                  - Offre de bienvenue : Le premier cours gratuit est strictement limité à un unique déblocage par appareil matériel (Device ID).
+                  - Achat Unique (200 FCFA) : L'acquisition d'un cours confère un droit d'accès permanent et à vie dans votre bibliothèque (synchronisé sur 2 appareils maximum).{'\n'}
+                  - Abonnement VIP (1 000 FCFA / 30 jours) : Consultation illimitée du catalogue, jusqu'à 10 documents temporaires en bibliothèque VIP et import de PDF personnels.{'\n'}
+                  - Extensions de capacité (1 500 FCFA) : +21 documents en bibliothèque ou +400 Mo d'espace de publication posteur.
                 </Text>
 
                 <Text style={styles.subTitle}>4. Propriété Intellectuelle</Text>
@@ -152,17 +152,17 @@ export default function ModaleLegale({
                 <View style={styles.bulletList}>
                   <Text style={styles.bulletItem}>• <Text style={styles.bold}>Données de Compte :</Text> Nom, prénom et e-mail (via Google OAuth) pour identifier votre profil et synchroniser vos cours.</Text>
                   <Text style={styles.bulletItem}>• <Text style={styles.bold}>Données d'Utilisation :</Text> Cours consultés, favoris, historique de lecture et achats pour assurer la continuité pédagogique.</Text>
-                  <Text style={styles.bulletItem}>• <Text style={styles.bold}>Identifiant Appareil (Device ID) :</Text> Empreinte technique anonymisée indispensable à la gestion du cache hors-ligne et à la protection contre la fraude de l'offre de bienvenue (un cours gratuit par appareil).</Text>
+                  <Text style={styles.bulletItem}>• <Text style={styles.bold}>Identifiant Appareil (Device ID) :</Text> Empreinte technique anonymisée indispensable à la gestion du cache hors-ligne et à la sécurité du compte (limite stricte de 2 appareils synchronisés simultanément).</Text>
                 </View>
 
                 <Text style={styles.subTitle}>3. Transactions et Paiements Sécurisés</Text>
                 <Text style={styles.paragraph}>
-                  <Text style={styles.bold}>cauZon ne stocke, ne traite ni n'a accès à aucune donnée bancaire</Text> (numéro de carte bancaire, mot de passe ou code secret Mobile Money). Toutes les transactions sont déléguées et traitées de manière chiffrée par nos partenaires certifiés PCI-DSS (<Text style={styles.bold}>FeexPay</Text> et passerelles de paiement sécurisées).
+                  <Text style={styles.bold}>cauZon ne stocke, ne traite ni n'a accès à aucune donnée bancaire</Text> (numéro de carte bancaire, mot de passe ou code secret Mobile Money). Toutes les transactions sont déléguées et traitées de manière chiffrée par nos <Text style={styles.bold}>partenaires de paiement agréés et certifiés PCI-DSS</Text>.
                 </Text>
 
                 <Text style={styles.subTitle}>4. Stockage et Sécurité des Données</Text>
                 <Text style={styles.paragraph}>
-                  Vos informations sont hébergées sur une infrastructure cloud moderne et hautement sécurisée (<Text style={styles.bold}>Supabase</Text>). Toutes les transmissions sont chiffrées de bout en bout via SSL/TLS (HTTPS forcé), et les données sont protégées par des politiques d'isolation strictes (Row-Level Security - RLS).
+                  Vos informations sont hébergées sur une infrastructure cloud moderne et hautement sécurisée. Toutes les transmissions sont chiffrées de bout en bout via SSL/TLS (HTTPS forcé), et les données sont protégées par des politiques d'isolation strictes.
                 </Text>
 
                 <Text style={styles.subTitle}>5. Vos Droits et Suppression de Compte</Text>
@@ -176,7 +176,7 @@ export default function ModaleLegale({
 
                 <Text style={styles.subTitle}>6. Services Tiers et Sous-traitants</Text>
                 <Text style={styles.paragraph}>
-                  cauZon fait appel à des prestataires de confiance : <Text style={styles.bold}>Google Play Services & Google Identity</Text> (authentification sécurisée et distribution de l'application), <Text style={styles.bold}>Firebase FCM</Text> (notifications administratives et sécurité), et <Text style={styles.bold}>FeexPay</Text> (passerelle de paiement sécurisée).
+                  cauZon fait appel à des prestataires de confiance : <Text style={styles.bold}>Google Play Services & Google Identity</Text> (authentification sécurisée et distribution de l'application), <Text style={styles.bold}>services de notifications mobiles</Text> (alertes relatives à votre compte), et nos <Text style={styles.bold}>partenaires de paiement agréés et certifiés PCI-DSS</Text> (traitement sécurisé Mobile Money et cartes bancaires).
                 </Text>
               </View>
             )}

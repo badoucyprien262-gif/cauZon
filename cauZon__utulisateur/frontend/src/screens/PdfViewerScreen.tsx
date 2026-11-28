@@ -104,6 +104,7 @@ export default function PdfViewerScreen({ route, navigation }: PdfViewerProps) {
     params.est_importe ||
     docObj.estImporte ||
     docObj.est_importe ||
+    docObj.source_type === 'personal_import' ||
     docObj.id?.startsWith('imported_') ||
     filePath.startsWith('file:') ||
     filePath.startsWith('blob:') ||
@@ -111,11 +112,10 @@ export default function PdfViewerScreen({ route, navigation }: PdfViewerProps) {
     filePath.startsWith('content:') ||
     filePath.startsWith('/data/') ||
     filePath.startsWith('/storage/') ||
-    docObj.cloud_path ||
-    docObj.bucket === 'documents_utilisateurs'
+    docObj.cloud_path
   );
 
-  // Préparation de la source PDF (Conversion Base64 sécurisée sur Mobile)
+  // Préparation de la source PDF (URL signée privée R2 ou fichier local)
   useEffect(() => {
     let estMonte = true;
     async function preparerSource() {
@@ -126,17 +126,19 @@ export default function PdfViewerScreen({ route, navigation }: PdfViewerProps) {
         setMessageErreurPersonnalise('');
         console.log('[Lecteur] Source brute :', filePath, '| Mode Web :', estWeb);
 
-        // 🎯 Résolution unifiée résiliente (Local Vault / Docs Persistants vs URLs signées Supabase)
+        // 🎯 Résolution unifiée résiliente (Local Vault / Docs Persistants vs URLs signées privées R2)
         const resolution = await resoudreSourcePdf({
           id: docObj.id || docObj.documentId,
+          library_item_id: docObj.library_item_id || params.library_item_id,
+          source_type: docObj.source_type || params.source_type,
+          est_importe: estLocalOuImporte,
           titre: titre,
+          file_key: docObj.file_key || params.file_key,
+          storage_provider: docObj.storage_provider || params.storage_provider,
           file_path: cloudPathNettoye || docObj.file_path || params.filePath,
           cheminLocal: cheminLocalPhysique,
           local_uri: estWeb ? '' : (docObj.local_uri || params.local_uri),
           cloud_path: cloudPathNettoye || docObj.cloud_path || params.cloud_path,
-          bucket: docObj.bucket || params.bucket || 'documents_utilisateurs',
-          pdf_url: docObj.pdf_url || params.pdf_url,
-          url: docObj.url || params.url,
         });
 
         console.log('[Lecteur] Résolution obtenue :', resolution);

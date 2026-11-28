@@ -95,17 +95,19 @@ export async function synchroniserDocumentUnique(
   }
 
   try {
-    // 3. Résoudre la source PDF (URL signée / URL publique / fichier)
+    // 3. Résoudre la source PDF (URL signée privée R2 / fichier local)
     const resolution = await resoudreSourcePdf({
       id: doc.id,
+      library_item_id: (doc as any).library_item_id,
+      source_type: (doc as any).source_type,
+      est_importe: Boolean((doc as any).estImporte || (doc as any).est_importe || (doc as any).source_type === 'personal_import'),
       titre: doc.titre,
+      file_key: (doc as any).file_key,
+      storage_provider: (doc as any).storage_provider,
       file_path: (doc as any).file_path,
       cheminLocal: (doc as any).cheminLocal,
       local_uri: (doc as any).local_uri,
       cloud_path: (doc as any).cloud_path,
-      bucket: (doc as any).bucket || 'documents_utilisateurs',
-      pdf_url: (doc as any).pdf_url,
-      url: (doc as any).url,
     });
 
     if (!resolution.uri) {

@@ -29,6 +29,9 @@ import BoutonThemeAnime from './BoutonThemeAnime';
 import ToastNotification from './ToastNotification';
 import { supabase } from '../lib/supabase';
 import { getDeviceId } from '../services/serviceDocument';
+import { listerAppareilsUtilisateur } from '../services/serviceAuth';
+import { obtenirModePaiementServeur, executerOutilTestVirtuel } from '../services/payment/feexpay';
+import type { UserDevice } from '../types';
 import {
   verifierStatutPermissionsNotifications,
   aDejaReponduInviteNotification,
@@ -67,7 +70,6 @@ export default function ModaleParametres({ visible, onClose }: SettingsModalProp
     nomUtilisateur, 
     setNomUtilisateur,
     emailUtilisateur,
-    telephoneFacturation, 
     photoProfil,
     estConnecteGoogle,
     connexionGoogle,
@@ -80,9 +82,7 @@ export default function ModaleParametres({ visible, onClose }: SettingsModalProp
     basculerTheme,
     afficherToast: afficherToastGlobal,
     estVip,
-    setEstVip,
     estAbonneVIP,
-    setEstAbonneVIP,
     docsDebloquesIds,
     setDocsDebloquesIds,
     acquisitions,
@@ -90,13 +90,14 @@ export default function ModaleParametres({ visible, onClose }: SettingsModalProp
     utilisateur,
     setUtilisateur,
     aReponseNonLue,
-    marquerCommentairesCommeLus
+    marquerCommentairesCommeLus,
+    dissocierAppareil,
+    rafraichirDroitsUtilisateur,
   } = useApp();
   const styles = getStyles(couleurs);
   const navigation = useNavigation<any>();
 
   const [nomLocal, setNomLocal] = useState(nomUtilisateur);
-  const [telephoneLocal, setTelephoneLocal] = useState(telephoneFacturation);
   const [photoLocal, setPhotoLocal] = useState(photoProfil);
   const [vipVisible, setVipVisible] = useState(false);
   const [chargementGoogle, setChargementGoogle] = useState(false);
@@ -115,6 +116,12 @@ export default function ModaleParametres({ visible, onClose }: SettingsModalProp
   const [chargementCommentaire, setChargementCommentaire] = useState(false);
   const [suppressionEnCours, setSuppressionEnCours] = useState(false);
   const [historiqueFeedbacks, setHistoriqueFeedbacks] = useState<any[]>([]);
+  const [listeAppareils, setListeAppareils] = useState<UserDevice[]>([]);
+  const [empreinteCourante, setEmpreinteCourante] = useState<string>('');
+  const [dissociationEnCoursId, setDissociationEnCoursId] = useState<string | null>(null);
+  const [cooldownAppareilMsg, setCooldownAppareilMsg] = useState<string | null>(null);
+  const [modeTestVirtuel, setModeTestVirtuel] = useState<boolean>(false);
+  const [actionTestEnCours, setActionTestEnCours] = useState<boolean>(false);
 
   const afficherToast = (message: string, titre?: string, type: 'success' | 'info' | 'error' | 'succes' | 'erreur' = 'success') => {
     afficherToastGlobal({
@@ -124,16 +131,41 @@ export default function ModaleParametres({ visible, onClose }: SettingsModalProp
     });
   };
 
+  const chargerAppareils = async () => {
+    if (!estConnecteGoogle && !utilisateur?.id) {
+      setListeAppareils([]);
+      return;
+    }
+    try {
+      const res = await listerAppareilsUtilisateur();
+      setEmpreinteCourante(res.currentFingerprint || '');
+      setListeAppareils(res.devices || []);
+      if (!res.canRevokeNow && res.nextRevocationAvailableAt) {
+        const dateDispo = new Date(res.nextRevocationAvailableAt).toLocaleDateString('fr-FR');
+        setCooldownAppareilMsg(`Prochaine dissociation possible à partir du ${dateDispo} (délai anti-abus de 7 jours).`);
+      }
+    } catch (e) {
+      console.warn('Info chargement appareils :', e);
+    }
+  };
+
   const chargerHistoriqueFeedbacks = async () => {
     try {
-      const deviceId = await getDeviceId();
-      const { data, error } = await supabase
+      const { data: { user } } = await supabase.auth.getUser();
+      let query = supabase
         .from('feedbacks')
         .select('id, message, reponse, repondu_a, created_at, statut')
-        .eq('device_id', deviceId)
         .order('created_at', { ascending: false })
         .limit(5);
 
+      if (user?.id) {
+        query = query.eq('user_id', user.id);
+      } else {
+        const deviceId = await getDeviceId();
+        query = query.eq('device_id', deviceId);
+      }
+
+      const { data, error } = await query;
       if (!error && data) {
         setHistoriqueFeedbacks(data);
       }
@@ -146,10 +178,14 @@ export default function ModaleParametres({ visible, onClose }: SettingsModalProp
   useEffect(() => {
     if (visible) {
       setNomLocal(nomUtilisateur);
-      setTelephoneLocal(telephoneFacturation);
       setPhotoLocal(photoProfil);
       setAfficherChoixAvatar(false);
+      setCooldownAppareilMsg(null);
       chargerHistoriqueFeedbacks();
+      chargerAppareils();
+      obtenirModePaiementServeur()
+        .then((res) => setModeTestVirtuel(res.testToolsEnabled))
+        .catch(() => setModeTestVirtuel(false));
 
       // Vérification discrète du statut des notifications
       verifierStatutPermissionsNotifications().then(async ({ granted }) => {
@@ -164,20 +200,43 @@ export default function ModaleParametres({ visible, onClose }: SettingsModalProp
         }
       });
     }
-  }, [visible, nomUtilisateur, telephoneFacturation, photoProfil]);
+  }, [visible, nomUtilisateur, photoProfil, estConnecteGoogle]);
 
 
   const handleSave = () => {
-    if (telephoneLocal.trim() === '') {
-      afficherToast('Veuillez saisir votre numéro mobile pour les paiements.', 'Numéro Requis ⚠️', 'error');
-      return;
-    }
-
-    mettreAJourProfil(nomLocal.trim(), telephoneLocal.trim(), photoLocal);
-    afficherToast('Votre numéro et vos préférences ont été enregistrés.', 'Profil Mis à Jour 💾', 'success');
+    mettreAJourProfil(nomLocal.trim(), photoLocal);
+    afficherToast('Vos préférences ont été enregistrées.', 'Profil Mis à Jour 💾', 'success');
     setTimeout(() => {
       onClose();
     }, 400);
+  };
+
+  const handleDemanderDissociation = (device: UserDevice) => {
+    confirmationUniverselle(
+      'Dissocier cet appareil ? 📱',
+      `Voulez-vous dissocier "${device.device_name || 'Appareil'}" de votre compte cauZon ? Un délai de sécurité de 7 jours s'applique entre deux dissociations.`,
+      async () => {
+        setDissociationEnCoursId(device.id);
+        setCooldownAppareilMsg(null);
+        try {
+          const res = await dissocierAppareil(device.id);
+          if (res.success) {
+            afficherToast(res.message || 'Appareil dissocié avec succès.', 'Appareil dissocié ✅', 'success');
+            await chargerAppareils();
+          } else {
+            const msg = res.message || 'Impossible de dissocier cet appareil pour le moment.';
+            setCooldownAppareilMsg(msg);
+            afficherToast(msg, 'Délai de sécurité ⏳', 'error');
+          }
+        } finally {
+          setDissociationEnCoursId(null);
+        }
+      },
+      'Oui, dissocier',
+      'Annuler',
+      true,
+      'phone-portrait-outline'
+    );
   };
 
   // État pour la boîte de dialogue de confirmation CauZon
@@ -314,39 +373,37 @@ export default function ModaleParametres({ visible, onClose }: SettingsModalProp
         }
       }
 
-      // Lancement du sélecteur d'images
+      // Lancement du sélecteur d'images avec validation sécurisée
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ImagePicker.MediaTypeOptions.Images,
         allowsEditing: true,
         aspect: [1, 1],
         quality: 0.8,
+        base64: Platform.OS !== 'web',
       });
 
       if (!result.canceled && result.assets && result.assets.length > 0) {
-        const uriChoisie = result.assets[0].uri;
-        setPhotoLocal(uriChoisie);
-        mettreAJourProfil(nomLocal, telephoneLocal, uriChoisie);
+        const asset = result.assets[0];
+        const { televerserAvatarSecurise } = await import('../services/serviceAvatar');
+        const upRes = await televerserAvatarSecurise({
+          uri: asset.uri,
+          base64: asset.base64,
+          fileSize: asset.fileSize,
+          webFile: (asset as any).file ?? null,
+        });
 
-        // Persistance Supabase si connecté
-        try {
-          const { data: { user } } = await supabase.auth.getUser();
-          if (user) {
-            await supabase.from('profiles').update({ avatar_url: uriChoisie }).eq('id', user.id);
-          }
-        } catch (dbErr) {
-          console.warn('Note enregistrement avatar Supabase :', dbErr);
+        if (!upRes.success || !upRes.avatarUrl) {
+          afficherToast(upRes.message, 'Image refusée ⚠️', 'erreur');
+          return;
         }
 
-        if (Platform.OS === 'web') {
-          afficherToast('Votre photo de profil a été mise à jour !', 'Photo Enregistrée 📸', 'success');
-        } else {
-          afficherToast('Votre photo de profil a été mise à jour !', 'Photo Enregistrée 📸', 'success');
-        }
+        setPhotoLocal(upRes.avatarUrl);
+        mettreAJourProfil(nomLocal, upRes.avatarUrl);
+        afficherToast('Votre photo de profil a été enregistrée !', 'Photo Enregistrée 📸', 'success');
       }
     } catch (err: any) {
       console.error('Erreur galerie :', err);
-      const msg = err.message || 'Impossible d\'ouvrir le sélecteur d\'images.';
-      afficherToast(msg, 'Erreur Galerie ⚠️', 'error');
+      afficherToast("Impossible d'ouvrir le sélecteur d'images.", 'Erreur Galerie ⚠️', 'error');
     } finally {
       setChargementPhoto(false);
     }
@@ -362,7 +419,7 @@ export default function ModaleParametres({ visible, onClose }: SettingsModalProp
       if (Platform.OS !== 'web') {
         const { status } = await ImagePicker.requestCameraPermissionsAsync();
         if (status !== 'granted') {
-          afficherToast('Veuillez autoriser l\'accès à l\'appareil photo dans les paramètres.', 'Permission Requise ⚠️', 'error');
+          afficherToast("Veuillez autoriser l'accès à l'appareil photo dans les paramètres.", 'Permission Requise ⚠️', 'error');
           setChargementPhoto(false);
           return;
         }
@@ -372,28 +429,31 @@ export default function ModaleParametres({ visible, onClose }: SettingsModalProp
         allowsEditing: true,
         aspect: [1, 1],
         quality: 0.8,
+        base64: Platform.OS !== 'web',
       });
 
       if (!result.canceled && result.assets && result.assets.length > 0) {
-        const uriChoisie = result.assets[0].uri;
-        setPhotoLocal(uriChoisie);
-        mettreAJourProfil(nomLocal, telephoneLocal, uriChoisie);
+        const asset = result.assets[0];
+        const { televerserAvatarSecurise } = await import('../services/serviceAvatar');
+        const upRes = await televerserAvatarSecurise({
+          uri: asset.uri,
+          base64: asset.base64,
+          fileSize: asset.fileSize,
+          webFile: (asset as any).file ?? null,
+        });
 
-        try {
-          const { data: { user } } = await supabase.auth.getUser();
-          if (user) {
-            await supabase.from('profiles').update({ avatar_url: uriChoisie }).eq('id', user.id);
-          }
-        } catch (dbErr) {
-          console.warn('Note enregistrement avatar Supabase :', dbErr);
+        if (!upRes.success || !upRes.avatarUrl) {
+          afficherToast(upRes.message, 'Image refusée ⚠️', 'erreur');
+          return;
         }
 
-        afficherToast('Votre photo a été prise et définie comme avatar.', 'Photo Enregistrée 📸', 'success');
+        setPhotoLocal(upRes.avatarUrl);
+        mettreAJourProfil(nomLocal, upRes.avatarUrl);
+        afficherToast('Votre photo a été prise et enregistrée.', 'Photo Enregistrée 📸', 'success');
       }
     } catch (err: any) {
       console.error('Erreur caméra :', err);
-      const msg = err.message || 'Impossible d\'accéder à la caméra.';
-      afficherToast(msg, 'Erreur Caméra ⚠️', 'error');
+      afficherToast("Impossible d'accéder à la caméra.", 'Erreur Caméra ⚠️', 'error');
     } finally {
       setChargementPhoto(false);
     }
@@ -424,15 +484,12 @@ export default function ModaleParametres({ visible, onClose }: SettingsModalProp
    * Exécution de la désactivation (Soft Delete) : mise à jour profil (est_actif: false), purge locale et déconnexion propre
    */
   const executerSuppressionCompte = async () => {
-    // 1. Mets à jour IMMÉDIATEMENT tous les states React en mémoire en un seul bloc synchrone
-    setEstVip(false);
-    setEstAbonneVIP(false);
+    // 1. Mets à jour IMMÉDIATEMENT les states React locaux
     setDocsDebloquesIds([]);
     setAcquisitions([]);
     setUtilisateur(null);
     setNomUtilisateur('Étudiant cauZon');
     setNomLocal('Étudiant cauZon');
-    setTelephoneLocal('');
     setPhotoLocal('avatar-1');
 
     // 4. Force la fermeture immédiate de la modale des paramètres
@@ -484,7 +541,6 @@ export default function ModaleParametres({ visible, onClose }: SettingsModalProp
         user_id: user?.id || null,
         username: nomLocal || nomUtilisateur || 'Étudiant cauZon',
         email: emailUtilisateur || user?.email || null,
-        telephone: telephoneLocal || telephoneFacturation || null,
         message: commentaireTexte.trim(),
         fichier_joint: fichierJoint.trim() || null,
         statut: 'nouveau'
@@ -584,9 +640,16 @@ export default function ModaleParametres({ visible, onClose }: SettingsModalProp
                             styles.avatarItem,
                             photoLocal === item.id && styles.avatarItemSelectionne
                           ]}
-                          onPress={() => {
+                          onPress={async () => {
                             setPhotoLocal(item.id);
-                            mettreAJourProfil(nomLocal, telephoneLocal, item.id);
+                            mettreAJourProfil(nomLocal, item.id);
+                            if (estConnecteGoogle) {
+                              const { enregistrerAvatarPredefini } = await import('../services/serviceAvatar');
+                              const res = await enregistrerAvatarPredefini(item.id);
+                              if (res.success) {
+                                afficherToast('Avatar mis à jour.', 'Profil ✨', 'success');
+                              }
+                            }
                           }}
                         >
                           <Text style={styles.emojiAvatarMini}>{item.emoji}</Text>
@@ -661,27 +724,22 @@ export default function ModaleParametres({ visible, onClose }: SettingsModalProp
                   </Text>
                 </View>
 
-                {/* Champ Numéro Mobile de Facturation (MODIFIABLE À TOUT MOMENT) */}
-                <View style={styles.inputGroup}>
-                  <Text style={styles.label}>Numéro Mobile de Facturation (Mobile Money)</Text>
-                  <View style={styles.inputContainer}>
-                    <Ionicons name="call-outline" size={18} color={couleurs.primaire} style={styles.inputIcon} />
-                    <TextInput
-                      style={styles.input}
-                      value={telephoneLocal}
-                      onChangeText={setTelephoneLocal}
-                      keyboardType="phone-pad"
-                      placeholder="+225 07 01 02 03 04"
-                      placeholderTextColor="#94A3B8"
-                      autoCorrect={false}
-                      autoCapitalize="none"
-                    />
-                  </View>
-                  <Text style={styles.helpText}>
-                    Ce numéro sera pré-rempli lors de vos paiements FeexPay (Orange Money, Wave, MTN, Moov).
+                {/* Mention confidentialité Mobile Money (aucun stockage en base) */}
+                <View style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 8,
+                  padding: 11,
+                  borderRadius: 12,
+                  backgroundColor: couleurs.estSombre ? 'rgba(16, 185, 129, 0.08)' : '#ECFDF5',
+                  borderWidth: 1,
+                  borderColor: 'rgba(16, 185, 129, 0.25)',
+                }}>
+                  <Ionicons name="shield-checkmark" size={18} color="#059669" />
+                  <Text style={{ flex: 1, fontSize: 11.5, color: couleurs.texte, lineHeight: 16 }}>
+                    Par sécurité, vos numéros Mobile Money ne sont jamais stockés dans votre profil : ils sont saisis ponctuellement lors de chaque paiement ou retrait Mobile Money.
                   </Text>
                 </View>
-
 
                 {/* 🚀 Connexion Rapide Google OAuth */}
                 <View style={{
@@ -696,7 +754,7 @@ export default function ModaleParametres({ visible, onClose }: SettingsModalProp
                     Compte & Authentification Google
                   </Text>
                   <Text style={{ fontSize: 11.5, color: couleurs.texteSecondaire, marginBottom: 12 }}>
-                    Synchronise vos cours et pré-remplit automatiquement vos paiements FeexPay.
+                    Synchronise votre bibliothèque et vos droits sur jusqu'à 2 appareils maximum.
                   </Text>
 
                   {estConnecteGoogle ? (
@@ -842,6 +900,200 @@ export default function ModaleParametres({ visible, onClose }: SettingsModalProp
                     </View>
                   )}
                 </View>
+
+                {/* 📱 Gestion des appareils synchronisés (limite stricte 2 max + cooldown 7j) */}
+                {estConnecteGoogle && (
+                  <View style={{
+                    marginTop: 12,
+                    padding: 14,
+                    borderRadius: 14,
+                    backgroundColor: couleurs.estSombre ? 'rgba(255,255,255,0.05)' : '#F8FAFC',
+                    borderWidth: 1,
+                    borderColor: couleurs.estSombre ? 'rgba(255,255,255,0.1)' : '#E2E8F0',
+                    gap: 10,
+                  }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        <Ionicons name="phone-portrait-outline" size={17} color={couleurs.primaire} />
+                        <Text style={{ fontSize: 13, fontWeight: '700', color: couleurs.texte }}>
+                          Mes appareils synchronisés
+                        </Text>
+                      </View>
+                      <View style={{
+                        paddingHorizontal: 8,
+                        paddingVertical: 3,
+                        borderRadius: 12,
+                        backgroundColor: listeAppareils.length >= 2 ? 'rgba(217, 119, 6, 0.14)' : 'rgba(16, 185, 129, 0.12)',
+                      }}>
+                        <Text style={{
+                          fontSize: 11,
+                          fontWeight: '800',
+                          color: listeAppareils.length >= 2 ? '#B45309' : '#047857',
+                        }}>
+                          {listeAppareils.length} / 2 max
+                        </Text>
+                      </View>
+                    </View>
+
+                    <Text style={{ fontSize: 11.5, color: couleurs.texteSecondaire, lineHeight: 16 }}>
+                      Votre compte cauZon est limité à 2 appareils synchronisés simultanément. La dissociation d'un appareil est soumise à un délai anti-abus de 7 jours.
+                    </Text>
+
+                    {cooldownAppareilMsg && (
+                      <View style={{
+                        padding: 9,
+                        borderRadius: 10,
+                        backgroundColor: 'rgba(239, 68, 68, 0.1)',
+                        borderWidth: 1,
+                        borderColor: 'rgba(239, 68, 68, 0.3)',
+                      }}>
+                        <Text style={{ fontSize: 11.5, color: '#DC2626', fontWeight: '600' }}>
+                          ⏳ {cooldownAppareilMsg}
+                        </Text>
+                      </View>
+                    )}
+
+                    {listeAppareils.length === 0 ? (
+                      <Text style={{ fontSize: 12, color: couleurs.texteSecondaire, fontStyle: 'italic' }}>
+                        Aucun autre appareil enregistré.
+                      </Text>
+                    ) : (
+                      listeAppareils.map((dev) => {
+                        const estCourant = Boolean(empreinteCourante && dev.device_fingerprint === empreinteCourante);
+                        const enCours = dissociationEnCoursId === dev.id;
+                        return (
+                          <View
+                            key={dev.id}
+                            style={{
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              padding: 10,
+                              borderRadius: 10,
+                              backgroundColor: couleurs.estSombre ? '#18181B' : '#FFFFFF',
+                              borderWidth: 1,
+                              borderColor: estCourant ? couleurs.primaire : couleurs.bordure,
+                              gap: 8,
+                            }}
+                          >
+                            <View style={{ flex: 1 }}>
+                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                <Text style={{ fontSize: 12.5, fontWeight: '700', color: couleurs.texte }} numberOfLines={1}>
+                                  {dev.device_name || 'Appareil'}
+                                </Text>
+                                {estCourant && (
+                                  <View style={{ backgroundColor: 'rgba(107, 17, 36, 0.12)', paddingHorizontal: 6, paddingVertical: 1, borderRadius: 6 }}>
+                                    <Text style={{ fontSize: 10, fontWeight: '800', color: couleurs.primaire }}>Actuel</Text>
+                                  </View>
+                                )}
+                              </View>
+                              <Text style={{ fontSize: 11, color: couleurs.texteSecondaire, marginTop: 2 }}>
+                                {dev.platform || 'Appareil'} • Vu le {dev.last_seen_at ? new Date(dev.last_seen_at).toLocaleDateString('fr-FR') : 'récemment'}
+                              </Text>
+                            </View>
+
+                            {estCourant ? (
+                              <View
+                                style={{
+                                  paddingHorizontal: 10,
+                                  paddingVertical: 6,
+                                  borderRadius: 8,
+                                  backgroundColor: 'rgba(16, 185, 129, 0.12)',
+                                  borderWidth: 1,
+                                  borderColor: 'rgba(16, 185, 129, 0.3)',
+                                }}
+                              >
+                                <Text style={{ fontSize: 11, fontWeight: '700', color: '#047857' }}>Cet appareil</Text>
+                              </View>
+                            ) : (
+                              <TouchableOpacity
+                                onPress={() => handleDemanderDissociation(dev)}
+                                disabled={enCours}
+                                style={{
+                                  paddingHorizontal: 10,
+                                  paddingVertical: 6,
+                                  borderRadius: 8,
+                                  backgroundColor: 'rgba(220, 38, 38, 0.1)',
+                                  borderWidth: 1,
+                                  borderColor: 'rgba(220, 38, 38, 0.3)',
+                                }}
+                              >
+                                {enCours ? (
+                                  <ActivityIndicator size="small" color="#DC2626" />
+                                ) : (
+                                  <Text style={{ fontSize: 11, fontWeight: '700', color: '#DC2626' }}>Dissocier</Text>
+                                )}
+                              </TouchableOpacity>
+                            )}
+                          </View>
+                        );
+                      })
+                    )}
+                  </View>
+                )}
+
+                {/* 🧪 Outils de test (visibles UNIQUEMENT lorsque le serveur est en mode virtual_test) */}
+                {estConnecteGoogle && modeTestVirtuel && (
+                  <View
+                    style={{
+                      marginTop: 12,
+                      padding: 14,
+                      borderRadius: 14,
+                      backgroundColor: 'rgba(245, 158, 11, 0.1)',
+                      borderWidth: 1.2,
+                      borderColor: 'rgba(217, 119, 6, 0.45)',
+                      gap: 10,
+                    }}
+                  >
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <Ionicons name="flask-outline" size={17} color="#B45309" />
+                      <Text style={{ fontSize: 13, fontWeight: '800', color: '#B45309' }}>
+                        Outils de test (Mode Virtuel)
+                      </Text>
+                    </View>
+                    <Text style={{ fontSize: 11.5, color: couleurs.texteSecondaire, lineHeight: 16 }}>
+                      Actif uniquement en environnement de test virtuel. Permet de vérifier le verrouillage des documents VIP à l'expiration sans attendre 30 jours.
+                    </Text>
+                    <TouchableOpacity
+                      disabled={actionTestEnCours}
+                      onPress={async () => {
+                        if (actionTestEnCours) return;
+                        setActionTestEnCours(true);
+                        const res = await executerOutilTestVirtuel('test_expire_vip');
+                        if (res.success) {
+                          await rafraichirDroitsUtilisateur();
+                        }
+                        setActionTestEnCours(false);
+                        afficherToast(
+                          res.message,
+                          res.success ? 'Simulation VIP expiré 🧪' : 'Erreur',
+                          res.success ? 'succes' : 'erreur'
+                        );
+                      }}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: 8,
+                        paddingVertical: 10,
+                        paddingHorizontal: 14,
+                        borderRadius: 10,
+                        backgroundColor: '#D97706',
+                      }}
+                    >
+                      {actionTestEnCours ? (
+                        <ActivityIndicator size="small" color="#FFFFFF" />
+                      ) : (
+                        <>
+                          <Ionicons name="time-outline" size={16} color="#FFFFFF" />
+                          <Text style={{ color: '#FFFFFF', fontSize: 12.5, fontWeight: '800' }}>
+                            Simuler l'expiration de mon Pass VIP
+                          </Text>
+                        </>
+                      )}
+                    </TouchableOpacity>
+                  </View>
+                )}
               </View>
 
 
@@ -913,11 +1165,11 @@ export default function ModaleParametres({ visible, onClose }: SettingsModalProp
                   </View>
                 </View>
 
-                {/* Option Location du Catalogue */}
+                {/* Option Pass VIP */}
                 <View style={styles.settingRow}>
                   <View style={styles.settingLabelRow}>
                     <Ionicons name="ribbon" size={20} color={couleurs.primaire} />
-                    <Text style={styles.settingLabel}>Abonnement Mensuel (1 000F / 10 docs)</Text>
+                    <Text style={styles.settingLabel}>Pass VIP (1 000 F / 30 j · 10 docs)</Text>
                   </View>
                   {estVip ? (
                     <View style={styles.activeBadge}>
@@ -932,7 +1184,7 @@ export default function ModaleParametres({ visible, onClose }: SettingsModalProp
                           estConnecteGoogle,
                           afficherToast: (msg, titre, type) => afficherToast(msg, titre, type),
                           onDeclencherAuth: () => {
-                            afficherToast('Veuillez vous connecter avec votre compte étudiant pour louer le catalogue.', 'Connexion Requise', 'info');
+                            afficherToast('Connectez-vous avec votre compte Google pour activer le Pass VIP.', 'Connexion Requise', 'info');
                           },
                           motif: 'vip',
                         });
@@ -942,7 +1194,7 @@ export default function ModaleParametres({ visible, onClose }: SettingsModalProp
                       }}
                       activeOpacity={0.7}
                     >
-                      <Text style={styles.actionBtnMiniText}>Louer</Text>
+                      <Text style={styles.actionBtnMiniText}>Pass VIP</Text>
                     </TouchableOpacity>
                   )}
                 </View>
@@ -1174,7 +1426,9 @@ export default function ModaleParametres({ visible, onClose }: SettingsModalProp
       <ModaleVip
         visible={vipVisible}
         onClose={() => setVipVisible(false)}
-        onSuccess={() => {}}
+        onSuccess={() => {
+          rafraichirDroitsUtilisateur();
+        }}
       />
 
       {/* Modale Juridique (CGU & Politique de Confidentialité) */}

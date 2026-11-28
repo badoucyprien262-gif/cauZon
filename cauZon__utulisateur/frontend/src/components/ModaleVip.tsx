@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   StyleSheet,
   Text,
@@ -9,734 +9,456 @@ import {
   ScrollView,
   Platform,
   TextInput,
+  Linking,
 } from 'react-native';
 import { Ionicons } from './AppIcon';
 import { WebView } from 'react-native-webview';
 import { useApp } from '../store/ContexteApp';
 import ModaleConnexionRequise from './ModaleConnexionRequise';
 import {
-  generateFeexPayHtml,
-  generateFeexPayTransactionId,
-  FEEXPAY_PUBLIC_KEY,
-  CustomerFeexPay,
-  buildFeexPayCheckoutUrl,
-  formatPhoneFeexPay,
+  initierPaiementFeexPay,
+  attendreConfirmationPaiement,
+  verifierStatutPaiementIntent,
+  confirmerPaiementVirtuel,
+  refuserPaiementVirtuel,
+  TARIFS_OFFICIELS_FCFA,
   FeexPayOperateur,
 } from '../services/payment/feexpay';
-import { activerPassVIP } from '../services/serviceDocument';
 import { verifierEligibiliteAchat } from '../services/servicePaiement';
 
 interface VipModalProps {
   visible: boolean;
   onClose: () => void;
   onSuccess: () => void;
+  motifOuverture?: 'general' | 'import';
 }
 
-export default function ModaleVip({ visible, onClose, onSuccess }: VipModalProps) {
+const OPERATEURS: { id: FeexPayOperateur; label: string; emoji: string; couleur: string }[] = [
+  { id: 'WAVE_CI', label: 'Wave CI', emoji: '🌊', couleur: '#1DC3EB' },
+  { id: 'MTN_CI', label: 'MTN CI', emoji: '💛', couleur: '#D97706' },
+  { id: 'ORANGE_CI', label: 'Orange CI', emoji: '🟠', couleur: '#EA580C' },
+  { id: 'MOOV_CI', label: 'Moov CI', emoji: '🔵', couleur: '#0284C7' },
+];
+
+export default function ModaleVip({ visible, onClose, onSuccess, motifOuverture = 'general' }: VipModalProps) {
   const {
     couleurs,
     estAbonneVIP,
     dateExpirationAbonnement,
-    actualiserAbonnement,
-    sAbonnerVIPCinetPay,
-    nomUtilisateur,
-    telephoneFacturation,
+    creditsAbonnementRestants,
+    rafraichirDroitsUtilisateur,
     utilisateur,
     estConnecteGoogle,
     afficherToast,
   } = useApp();
   const styles = getStyles(couleurs);
 
-  const [chargementEnCours, setChargementEnCours] = useState<boolean>(false);
-  const [emailUtilisateur, setEmailUtilisateur] = useState<string>('');
-  const [modaleGatingVisible, setModaleGatingVisible] = useState<boolean>(false);
+  const [etape, setEtape] = useState<'offre' | 'operateur' | 'checkout' | 'virtual_checkout' | 'erreur_reseau'>('offre');
+  const [messageErreurReseau, setMessageErreurReseau] = useState('');
+  const [dernierOperateur, setDernierOperateur] = useState<FeexPayOperateur>('WEB');
+  const [telephone, setTelephone] = useState('');
+  const [chargement, setChargement] = useState(false);
+  const [checkoutUrl, setCheckoutUrl] = useState<string | null>(null);
+  const [intentId, setIntentId] = useState<string | null>(null);
+  const [modaleGatingVisible, setModaleGatingVisible] = useState(false);
+  const cancelWaitRef = useRef<(() => void) | null>(null);
 
-  // FeexPay states
-  const [showFeexPay, setShowFeexPay] = useState<boolean>(false);
-  const [showOperateurSelector, setShowOperateurSelector] = useState<boolean>(false);
-  const [operateurSelectionne, setOperateurSelectionne] = useState<FeexPayOperateur | undefined>(
-    undefined
-  );
-  const [transId, setTransId] = useState<string>('');
-  const [telephonePaiement, setTelephonePaiement] = useState<string>(telephoneFacturation || '');
-
-  // Récupérer l'email Supabase au montage / ouverture
   useEffect(() => {
-    if (!visible) return;
-    setShowFeexPay(false);
-    setShowOperateurSelector(false);
-    setOperateurSelectionne(undefined);
-    setTelephonePaiement(telephoneFacturation || '');
-    (async () => {
-      try {
-        const { supabase } = await import('../lib/supabase');
-        const {
-          data: { user },
-        } = await supabase.auth.getUser();
-        if (user?.email) setEmailUtilisateur(user.email);
-      } catch (_) {}
-    })();
-  }, [visible, telephoneFacturation]);
-
-  // Écouteur global de messages pour le mode Web (Iframe / postMessage)
-  useEffect(() => {
-    if (Platform.OS !== 'web' || !visible) return;
-
-    const handleWebMessage = (event: MessageEvent) => {
-      try {
-        if (!event.data) return;
-        const data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
-        if (
-          data &&
-          (data.status === 'SUCCESS' ||
-            data.status === 'success' ||
-            data.status === 'CANCELLED' ||
-            data.status === 'FAILED')
-        ) {
-          traiterResultatPaiement(data);
-        }
-      } catch (_) {}
-    };
-
-    window.addEventListener('message', handleWebMessage);
-    return () => {
-      window.removeEventListener('message', handleWebMessage);
-    };
+    if (!visible) {
+      cancelWaitRef.current?.();
+      cancelWaitRef.current = null;
+      setEtape('offre');
+      setTelephone('');
+      setCheckoutUrl(null);
+      setIntentId(null);
+      setChargement(false);
+      setMessageErreurReseau('');
+    }
   }, [visible]);
 
-  /** Construit le CustomerFeexPay depuis les données disponibles (100% pré-rempli & éditable) */
-  const buildCustomer = (): CustomerFeexPay => {
-    const parts = (nomUtilisateur || 'Étudiant cauZon').trim().split(' ');
-    const prenom = parts[0] || 'Étudiant';
-    const nom = parts.slice(1).join(' ') || 'cauZon';
-    const email = emailUtilisateur || `${prenom.toLowerCase()}@cauzon.app`;
-    return {
-      firstname: prenom,
-      lastname: nom,
-      email: email,
-      phone: formatPhoneFeexPay(telephonePaiement || telephoneFacturation || '0701020304'),
-      country: 'ci',
-    };
+  const fermer = () => {
+    cancelWaitRef.current?.();
+    cancelWaitRef.current = null;
+    setTelephone('');
+    onClose();
   };
 
-  /** Étape 1 : afficher le sélecteur d'opérateur */
-  const demarrerPaiementVIP = async () => {
-    // 🛡️ Garde universelle : vérifie connectivité Internet et authentification
+  const ouvrirOperateurs = async () => {
     const eligible = await verifierEligibiliteAchat({
       utilisateur,
       estConnecteGoogle,
       afficherToast,
-      onDeclencherAuth: () => {
-        setModaleGatingVisible(true);
-      },
+      onDeclencherAuth: () => setModaleGatingVisible(true),
       motif: 'vip',
     });
-    if (!eligible) return;
-
-    const newTransId = generateFeexPayTransactionId();
-    setTransId(newTransId);
-    setShowOperateurSelector(true);
+    if (eligible) setEtape('operateur');
   };
 
-  /** Étape 2 : opérateur choisi → ouvre le guichet FeexPay interactif (Web & Mobile) */
-  const choisirOperateur = async (operateur?: FeexPayOperateur) => {
-    // 🛡️ Double verrouillage : interdire formellement l'ouverture du guichet de paiement si hors-ligne
-    const eligible = await verifierEligibiliteAchat({
-      utilisateur,
-      estConnecteGoogle,
-      afficherToast,
-      onDeclencherAuth: () => {
-        setModaleGatingVisible(true);
-      },
-      motif: 'vip',
+  const lancerCheckoutVip = async (operateur: FeexPayOperateur) => {
+    if (chargement) return;
+    setDernierOperateur(operateur);
+    setChargement(true);
+    const res = await initierPaiementFeexPay({
+      type_operation: 'abonnement_vip',
+      operateur,
+      phone: telephone,
     });
-    if (!eligible) {
-      setShowOperateurSelector(false);
+    setTelephone('');
+
+    const estModeVirtuel = res.mode === 'virtual_test';
+
+    if (!res.success || !res.intent_id || (!estModeVirtuel && !res.checkout_url)) {
+      setChargement(false);
+      if (res.code === 'NETWORK_OFFLINE') {
+        setMessageErreurReseau(res.message || 'Connexion insuffisante pour finaliser le paiement.');
+        setEtape('erreur_reseau');
+        return;
+      }
+      afficherToast(res.message || "Impossible de lancer l'abonnement VIP.", 'Erreur', 'erreur');
       return;
     }
 
-    setOperateurSelectionne(operateur);
-    setShowOperateurSelector(false);
-    setShowFeexPay(true);
-  };
+    setIntentId(res.intent_id);
 
-  /** Traitement unifié du résultat de paiement VIP */
-  const traiterResultatPaiement = async (data: any) => {
-    console.log('📌 Résultat VIP FeexPay reçu :', data);
-    setShowFeexPay(false);
+    if (estModeVirtuel) {
+      setCheckoutUrl(null);
+      setEtape('virtual_checkout');
+      setChargement(false);
+      return;
+    }
 
-    const isSuccess =
-      data.status === 'SUCCESS' ||
-      data.status === 'success' ||
-      data.status === 'approved';
+    setCheckoutUrl(res.checkout_url || null);
+    setEtape('checkout');
+    setChargement(false);
 
-    if (isSuccess) {
-      setChargementEnCours(true);
-      // Persister l'abonnement dans Supabase (abonnements_etudiants + profiles + ledger via RPC)
-      const vipResult = await activerPassVIP(30, transId, operateurSelectionne);
-      // Actualiser immédiatement l'état global du contexte (abonnements_etudiants, profil et droits)
-      await actualiserAbonnement();
-      setChargementEnCours(false);
+    if (Platform.OS === 'web' && res.checkout_url) {
+      Linking.openURL(res.checkout_url).catch(() => {});
+    }
 
+    cancelWaitRef.current?.();
+    const { promise, cancel } = attendreConfirmationPaiement(res.intent_id);
+    cancelWaitRef.current = cancel;
+
+    const statut = await promise;
+    if (statut.confirmed) {
+      await rafraichirDroitsUtilisateur();
       afficherToast(
-        `Félicitations ! Votre abonnement est actif jusqu'au ${vipResult.dateAffichage}. Vous disposez de 10 crédits de cours pour ce mois.`,
-        'Abonnement Activé 🎓',
+        'Votre Pass VIP (30 jours · 10 acquisitions + consultation libre) est actif !',
+        'Bienvenue en VIP 👑',
         'succes'
       );
       onSuccess();
-      onClose();
-    } else {
-      afficherToast(
-        data.message || 'La transaction FeexPay a été annulée ou a échoué.',
-        'Annulé ❌',
-        'erreur'
-      );
+      fermer();
+    } else if (statut.statut === 'network_error') {
+      setMessageErreurReseau(statut.message);
+      setEtape('erreur_reseau');
+    } else if (statut.statut === 'failed') {
+      afficherToast(statut.message, 'Paiement non validé', 'erreur');
+      setEtape('operateur');
     }
   };
 
-  const handleWebViewMessage = async (event: any) => {
-    try {
-      const data = JSON.parse(event.nativeEvent.data);
-      await traiterResultatPaiement(data);
-    } catch (err) {
-      console.error('Erreur traitement message WebView VIP :', err);
-      setChargementEnCours(false);
-      setShowFeexPay(false);
+  const validerVirtuel = async () => {
+    if (!intentId || chargement) return;
+    setChargement(true);
+    const res = await confirmerPaiementVirtuel(intentId);
+    setChargement(false);
+
+    if (res.success && res.confirmed) {
+      await rafraichirDroitsUtilisateur();
+      afficherToast(
+        'Votre Pass VIP (30 jours · 10 acquisitions + consultation libre) est actif !',
+        'Bienvenue en VIP 👑',
+        'succes'
+      );
+      onSuccess();
+      fermer();
+    } else if (res.statut === 'network_error') {
+      setMessageErreurReseau(res.message);
+      setEtape('erreur_reseau');
+    } else {
+      afficherToast(res.message, 'Paiement non validé', 'erreur');
+    }
+  };
+
+  const simulerRefus = async () => {
+    if (!intentId || chargement) return;
+    setChargement(true);
+    const res = await refuserPaiementVirtuel(intentId);
+    setChargement(false);
+    setIntentId(null);
+    afficherToast(res.message, 'Paiement refusé', 'erreur');
+    setEtape('operateur');
+  };
+
+  const verifierManuellement = async () => {
+    if (!intentId) return;
+    setChargement(true);
+    const res = await verifierStatutPaiementIntent(intentId);
+    setChargement(false);
+    if (res.confirmed) {
+      cancelWaitRef.current?.();
+      await rafraichirDroitsUtilisateur();
+      afficherToast('Pass VIP activé avec succès !', 'Succès 👑', 'succes');
+      onSuccess();
+      fermer();
+    } else if (res.statut === 'network_error') {
+      setMessageErreurReseau(res.message);
+      setEtape('erreur_reseau');
+    } else {
+      afficherToast(res.message, 'Statut du paiement', res.statut === 'failed' ? 'erreur' : 'info');
     }
   };
 
   const avantages = [
     {
       icon: 'library-outline',
-      title: 'Accès Intégral au Catalogue',
-      description: 'Consultez en illimité l\'ensemble des annales, corrigés et cours universitaires.',
+      title: 'Consultation libre pendant 30 jours',
+      desc: 'Parcourez et feuilletez les documents du catalogue sans interruption avant de choisir ceux à acquérir.',
+    },
+    {
+      icon: 'bookmark-outline',
+      title: '10 acquisitions incluses par cycle',
+      desc: 'Ajoutez jusqu’à 10 documents à votre bibliothèque VIP sans payer 200 FCFA, lisibles avec ou sans connexion.',
     },
     {
       icon: 'cloud-upload-outline',
-      title: 'Import & Stockage Cloud Personnel',
-      description: 'Importez et conservez jusqu\'à 75 documents PDF personnels dans votre espace sécurisé.',
-    },
-    {
-      icon: 'cloud-offline-outline',
-      title: 'Lecture Hors-Ligne Illimitée',
-      description: 'Révisez tous vos documents débloqués à tout moment, sans connexion Internet.',
+      title: 'Import de vos PDF personnels',
+      desc: 'Importez vos propres PDF dans votre bibliothèque permanente sécurisée (dans la limite de votre capacité).',
     },
   ];
 
   return (
     <>
-    <Modal
-      animationType="slide"
-      transparent={true}
-      visible={visible}
-      onRequestClose={onClose}
-    >
-      <View style={styles.overlay}>
-        <View style={styles.modalContainer}>
-          {/* Bouton de fermeture */}
-          <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
-            <Ionicons name="close" size={24} color="#FFFFFF" />
-          </TouchableOpacity>
+      <Modal visible={visible} transparent animationType="slide" onRequestClose={fermer}>
+        <View style={styles.overlay}>
+          <View style={styles.card}>
+            <View style={styles.header}>
+              <Text style={styles.title}>
+                {etape === 'erreur_reseau'
+                  ? 'Connexion insuffisante'
+                  : etape === 'virtual_checkout'
+                  ? 'Validation virtuelle (Test)'
+                  : etape === 'checkout'
+                  ? 'Validation du paiement'
+                  : etape === 'operateur'
+                  ? 'Paiement VIP (1 000 F)'
+                  : 'Pass VIP cauZon'}
+              </Text>
+              <TouchableOpacity onPress={etape === 'operateur' ? () => setEtape('offre') : fermer} style={{ padding: 6 }}>
+                <Ionicons name={etape === 'operateur' ? 'arrow-back' : 'close'} size={22} color={couleurs.texte} />
+              </TouchableOpacity>
+            </View>
 
-          <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
-            {showFeexPay ? (
-              /* Guichet FeexPay WebView Location (Mobile) ou Iframe Interactif (Web/PC) */
-              <View style={styles.webviewContainer}>
-                <Text style={styles.webviewHeader}>Guichet de Paiement FeexPay</Text>
-                <View style={styles.webviewWrapper}>
-                  {Platform.OS === 'web' ? (
-                    <iframe
-                      srcDoc={generateFeexPayHtml(
-                        {
-                          amount: 1000,
-                          description: 'Abonnement Mensuel 10 Documents cauZon',
-                          transId: transId,
-                          customer: buildCustomer(),
-                          operator: operateurSelectionne,
-                          metadata: {
-                            userId: utilisateur?.id || null,
-                            typeAchat: 'vip',
-                            documentId: null,
-                            deviceId: null,
-                          },
-                        },
-                        FEEXPAY_PUBLIC_KEY
-                      )}
-                      style={{
-                        width: '100%',
-                        height: '100%',
-                        border: 'none',
-                        backgroundColor: '#FFFFFF',
-                      }}
-                      title="Guichet FeexPay Location"
-                    />
-                  ) : (
-                    <WebView
-                      originWhitelist={['*']}
-                      source={{
-                        html: generateFeexPayHtml(
-                          {
-                            amount: 1000,
-                            description: 'Abonnement Mensuel 10 Documents cauZon',
-                            transId: transId,
-                            customer: buildCustomer(),
-                            operator: operateurSelectionne,
-                            metadata: {
-                              userId: utilisateur?.id || null,
-                              typeAchat: 'vip',
-                              documentId: null,
-                              deviceId: null,
-                            },
-                          },
-                          FEEXPAY_PUBLIC_KEY
-                        ),
-                      }}
-                      onMessage={handleWebViewMessage}
-                      style={styles.webview}
-                      javaScriptEnabled={true}
-                      domStorageEnabled={true}
-                    />
-                  )}
-                </View>
-              </View>
-            ) : showOperateurSelector ? (
-              /* Sélection rapide de l'opérateur Mobile Money */
-              <View style={{ paddingVertical: 20 }}>
-                <TouchableOpacity
-                  onPress={() => setShowOperateurSelector(false)}
-                  style={{ position: 'absolute', top: 0, left: 0, padding: 8, zIndex: 10 }}
-                >
-                  <Ionicons
-                    name="arrow-back"
-                    size={24}
-                    color={couleurs.estSombre ? '#FFFFFF' : '#FAF6EB'}
-                  />
-                </TouchableOpacity>
-                <Text
-                  style={[
-                    styles.vipTitle,
-                    { fontSize: 18, marginTop: 32, marginBottom: 12, textAlign: 'center' },
-                  ]}
-                >
-                  Abonnement Étudiant (1 000 FCFA / mois)
-                </Text>
-
-                {/* Saisie / Confirmation Numéro Mobile */}
-                <View style={{
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  backgroundColor: 'rgba(0,0,0,0.25)',
-                  borderWidth: 1.5,
-                  borderColor: 'rgba(255,255,255,0.2)',
-                  borderRadius: 14,
-                  paddingHorizontal: 12,
-                  paddingVertical: Platform.OS === 'ios' ? 12 : 6,
-                  marginBottom: 16,
-                  gap: 8,
-                }}>
-                  <Ionicons name="phone-portrait-outline" size={18} color="#10B981" />
-                  <TextInput
-                    style={{ flex: 1, fontSize: 14, fontWeight: '700', color: '#FFFFFF', padding: 0 }}
-                    value={telephonePaiement}
-                    onChangeText={setTelephonePaiement}
-                    placeholder="Ex: 0701020304"
-                    placeholderTextColor="rgba(255,255,255,0.5)"
-                    keyboardType="phone-pad"
-                  />
-                  {telephonePaiement.length > 0 && (
-                    <TouchableOpacity onPress={() => setTelephonePaiement('')} style={{ padding: 2 }}>
-                      <Ionicons name="close-circle" size={16} color="rgba(255,255,255,0.6)" />
-                    </TouchableOpacity>
-                  )}
-                </View>
-
-                <Text style={{ fontSize: 12, fontWeight: '700', color: 'rgba(255,255,255,0.85)', marginBottom: 10, textAlign: 'center' }}>
-                  Sélectionnez votre moyen de paiement :
-                </Text>
-                <View
-                  style={{
-                    flexDirection: 'row',
-                    flexWrap: 'wrap',
-                    gap: 12,
-                    justifyContent: 'center',
-                  }}
-                >
-                  {[
-                    {
-                      id: 'WAVE_CI' as FeexPayOperateur,
-                      label: 'Wave CI',
-                      emoji: '🌊',
-                      couleur: '#1B75BB',
-                    },
-                    {
-                      id: 'MTN_CI' as FeexPayOperateur,
-                      label: 'MTN CI',
-                      emoji: '💛',
-                      couleur: '#FFCC00',
-                    },
-                    {
-                      id: 'ORANGE_CI' as FeexPayOperateur,
-                      label: 'Orange CI',
-                      emoji: '🟠',
-                      couleur: '#FF6600',
-                    },
-                    {
-                      id: 'MOOV_CI' as FeexPayOperateur,
-                      label: 'Moov CI',
-                      emoji: '🔵',
-                      couleur: '#0057A8',
-                    },
-                  ].map((op) => (
-                    <TouchableOpacity
-                      key={op.id}
-                      style={{
-                        width: '44%',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        paddingVertical: 20,
-                        borderRadius: 18,
-                        borderWidth: 2.5,
-                        borderColor: op.couleur,
-                        backgroundColor: couleurs.estSombre
-                          ? 'rgba(255,255,255,0.06)'
-                          : '#FFFFFF',
-                        shadowColor: '#000',
-                        shadowOffset: { width: 0, height: 3 },
-                        shadowOpacity: 0.1,
-                        shadowRadius: 8,
-                        elevation: 4,
-                      }}
-                      onPress={() => choisirOperateur(op.id)}
-                      activeOpacity={0.7}
-                    >
-                      <Text style={{ fontSize: 36, marginBottom: 6 }}>{op.emoji}</Text>
-                      <Text style={{ fontSize: 15, fontWeight: '800', color: op.couleur }}>
-                        {op.label}
-                      </Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
-                <TouchableOpacity
-                  style={{
-                    marginTop: 24,
-                    paddingVertical: 14,
-                    borderRadius: 12,
-                    backgroundColor: 'rgba(255,255,255,0.12)',
-                    alignItems: 'center',
-                  }}
-                  onPress={() => choisirOperateur(undefined)}
-                >
-                  <Text
-                    style={{
-                      fontSize: 13,
-                      color: '#FAF6EB',
-                      fontWeight: '700',
-                    }}
+            <ScrollView contentContainerStyle={{ gap: 12, paddingBottom: 10 }}>
+              {etape === 'erreur_reseau' ? (
+                <View style={styles.waitBox}>
+                  <Ionicons name="cloud-offline-outline" size={38} color="#EF4444" />
+                  <Text style={styles.waitTitle}>Connexion interrompue</Text>
+                  <Text style={styles.waitDesc}>
+                    {messageErreurReseau ||
+                      "Connexion insuffisante pour finaliser le paiement. Aucun abonnement n'a été activé sans confirmation réelle."}
+                  </Text>
+                  <TouchableOpacity
+                    style={[styles.btn, { width: '100%' }]}
+                    onPress={intentId ? verifierManuellement : () => lancerCheckoutVip(dernierOperateur)}
+                    disabled={chargement}
                   >
-                    Payer via le guichet standard FeexPay (Web & CB)
+                    {chargement ? <ActivityIndicator color="#FFFFFF" /> : <Text style={styles.btnTxt}>Réessayer</Text>}
+                  </TouchableOpacity>
+                </View>
+              ) : etape === 'virtual_checkout' ? (
+                <View style={styles.waitBox}>
+                  <View style={styles.virtualBadge}>
+                    <Ionicons name="flask-outline" size={14} color="#B45309" />
+                    <Text style={styles.virtualBadgeTxt}>MODE TEST VIRTUEL · AUCUN DÉBIT RÉEL</Text>
+                  </View>
+                  <Text style={styles.virtualAmount}>1 000 FCFA</Text>
+                  <Text style={styles.waitDesc}>
+                    Pass VIP cauZon (30 jours · 10 acquisitions) · Opérateur : {dernierOperateur}
                   </Text>
-                </TouchableOpacity>
-              </View>
-            ) : (
-              <>
-                <View style={styles.vipHeader}>
-                  <View style={styles.crownBadge}>
-                    <Ionicons name="sparkles" size={30} color="#10B981" />
-                  </View>
-                  <Text style={styles.vipTitle}>Abonnement Étudiant</Text>
-                  <Text style={styles.vipSubtitle}>
-                    Débloquez 10 documents par mois dans votre bibliothèque et profitez de la lecture hors-ligne
-                  </Text>
+                  <TouchableOpacity
+                    style={[styles.btn, { width: '100%', backgroundColor: '#10B981' }]}
+                    onPress={validerVirtuel}
+                    disabled={chargement}
+                  >
+                    {chargement ? (
+                      <ActivityIndicator color="#FFFFFF" />
+                    ) : (
+                      <>
+                        <Ionicons name="checkmark-circle" size={18} color="#FFFFFF" />
+                        <Text style={styles.btnTxt}>Confirmer le paiement virtuel</Text>
+                      </>
+                    )}
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.dangerBtn, { width: '100%' }]}
+                    onPress={simulerRefus}
+                    disabled={chargement}
+                  >
+                    <Ionicons name="close-circle-outline" size={18} color="#DC2626" />
+                    <Text style={styles.dangerBtnTxt}>Simuler un refus / échec</Text>
+                  </TouchableOpacity>
                 </View>
-
-                {/* Prix Card */}
-                <View style={styles.priceCard}>
-                  <View style={styles.priceHeader}>
-                    <Text style={styles.priceLabel}>Formule Location Mensuelle</Text>
-                    <View style={styles.promoBadge}>
-                      <Text style={styles.promoText}>PRIX NET</Text>
-                    </View>
-                  </View>
-                  <View style={styles.priceRow}>
-                    <Text style={styles.priceCurrency}>FCFA</Text>
-                    <Text style={styles.priceAmount}>1 000</Text>
-                    <Text style={styles.pricePeriod}>/ 30 jours (10 cours)</Text>
-                  </View>
-                  <Text style={styles.priceSubtext}>Frais d'opérateur inclus · Zéro surcoût</Text>
-                </View>
-
-                {/* Avantages */}
-                <View style={styles.benefitsContainer}>
-                  {avantages.map((item, index) => (
-                    <View key={index} style={styles.benefitRow}>
-                      <View style={styles.benefitIcon}>
-                        <Ionicons name={item.icon as any} size={20} color="#10B981" />
-                      </View>
-                      <View style={styles.benefitText}>
-                        <Text style={styles.benefitTitle}>{item.title}</Text>
-                        <Text style={styles.benefitDescription}>{item.description}</Text>
-                      </View>
-                    </View>
-                  ))}
-                </View>
-
-                {/* CTA Button */}
-                {estAbonneVIP ? (
-                  <View style={styles.vipActiveBox}>
-                    <Ionicons name="checkmark-circle" size={20} color="#10B981" style={{ marginRight: 6 }} />
-                    <Text style={styles.vipActiveText}>Votre formule de location est active</Text>
+              ) : etape === 'checkout' && checkoutUrl ? (
+                Platform.OS === 'web' ? (
+                  <View style={styles.waitBox}>
+                    <ActivityIndicator size="large" color={couleurs.primaire} />
+                    <Text style={styles.waitTitle}>Validation du paiement en cours…</Text>
+                    <Text style={styles.waitDesc}>
+                      Finalisez votre paiement de 1 000 FCFA. Votre Pass VIP s'activera automatiquement dès confirmation.
+                    </Text>
+                    <TouchableOpacity style={styles.secBtn} onPress={() => Linking.openURL(checkoutUrl)}>
+                      <Text style={styles.secBtnTxt}>Rouvrir la fenêtre de paiement</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity style={styles.btn} onPress={verifierManuellement} disabled={chargement}>
+                      {chargement ? <ActivityIndicator color="#FFFFFF" /> : <Text style={styles.btnTxt}>Vérifier mon paiement</Text>}
+                    </TouchableOpacity>
                   </View>
                 ) : (
-                  <TouchableOpacity style={styles.subscribeBtn} onPress={demarrerPaiementVIP}>
-                    <Text style={styles.subscribeText}>S'abonner (1 000 FCFA / 10 cours)</Text>
-                    <Ionicons
-                      name="arrow-forward"
-                      size={18}
-                      color="#FFFFFF"
+                  <View style={{ height: 470, borderRadius: 14, overflow: 'hidden' }}>
+                    <WebView source={{ uri: checkoutUrl }} javaScriptEnabled domStorageEnabled startInLoadingState />
+                    <TouchableOpacity style={[styles.btn, { marginTop: 10 }]} onPress={verifierManuellement}>
+                      <Text style={styles.btnTxt}>Vérifier mon paiement</Text>
+                    </TouchableOpacity>
+                  </View>
+                )
+              ) : etape === 'operateur' ? (
+                <>
+                  <Text style={styles.smallLabel}>Numéro Mobile Money (utilisé uniquement pour cette transaction)</Text>
+                  <View style={styles.inputRow}>
+                    <Ionicons name="phone-portrait-outline" size={18} color={couleurs.primaire} />
+                    <TextInput
+                      style={styles.input}
+                      value={telephone}
+                      onChangeText={setTelephone}
+                      placeholder="Ex: 0701020304 (optionnel)"
+                      placeholderTextColor={couleurs.texteSecondaire}
+                      keyboardType="phone-pad"
+                      autoComplete="off"
                     />
+                  </View>
+                  <View style={styles.grid}>
+                    {OPERATEURS.map((op) => (
+                      <TouchableOpacity
+                        key={op.id}
+                        style={[styles.opBtn, { borderColor: op.couleur }]}
+                        onPress={() => lancerCheckoutVip(op.id)}
+                        disabled={chargement}
+                      >
+                        <Text style={{ fontSize: 20 }}>{op.emoji}</Text>
+                        <Text style={[styles.opTxt, { color: op.couleur }]}>{op.label}</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                  <TouchableOpacity style={styles.secBtn} onPress={() => lancerCheckoutVip('WEB')} disabled={chargement}>
+                    {chargement ? <ActivityIndicator color={couleurs.primaire} /> : <Text style={styles.secBtnTxt}>🌐 Paiement Web & Carte Bancaire</Text>}
                   </TouchableOpacity>
-                )}
+                </>
+              ) : (
+                <>
+                  {motifOuverture === 'import' && !estAbonneVIP && (
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'flex-start',
+                        gap: 8,
+                        padding: 12,
+                        borderRadius: 12,
+                        backgroundColor: 'rgba(217, 119, 6, 0.12)',
+                        borderWidth: 1,
+                        borderColor: 'rgba(217, 119, 6, 0.35)',
+                      }}
+                    >
+                      <Ionicons name="lock-closed" size={16} color="#D97706" style={{ marginTop: 1 }} />
+                      <Text style={{ flex: 1, fontSize: 12, fontWeight: '700', color: couleurs.texte, lineHeight: 17 }}>
+                        L'import de PDF personnels est réservé aux abonnés VIP actifs (1 000 FCFA / mois). Activez votre Pass VIP ci-dessous pour débloquer cette fonctionnalité.
+                      </Text>
+                    </View>
+                  )}
 
-                <Text style={styles.cancelMention}>
-                  Paiement sécurisé par FeexPay (Wave, Orange, MTN, Moov). Zéro engagement.
-                </Text>
-              </>
-            )}
-          </ScrollView>
+                  <View style={styles.heroBox}>
+                    <Text style={styles.heroPrice}>{TARIFS_OFFICIELS_FCFA.abonnement_vip.toLocaleString('fr-FR')} FCFA</Text>
+                    <Text style={styles.heroPeriod}>pour 30 jours · sans prélèvement automatique</Text>
+                    {estAbonneVIP && (
+                      <View style={styles.activePill}>
+                        <Text style={styles.activePillTxt}>
+                          ✓ VIP actif jusqu'au {dateExpirationAbonnement || '—'} · {creditsAbonnementRestants}/10 acquisitions restantes
+                        </Text>
+                      </View>
+                    )}
+                  </View>
+
+                  {avantages.map((av) => (
+                    <View key={av.title} style={styles.perkRow}>
+                      <View style={styles.perkIcon}>
+                        <Ionicons name={av.icon as any} size={20} color={couleurs.primaire} />
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.perkTitle}>{av.title}</Text>
+                        <Text style={styles.perkDesc}>{av.desc}</Text>
+                      </View>
+                    </View>
+                  ))}
+
+                  <TouchableOpacity style={styles.btn} onPress={ouvrirOperateurs}>
+                    <Ionicons name="sparkles" size={18} color="#FFFFFF" />
+                    <Text style={styles.btnTxt}>
+                      {estAbonneVIP ? 'Prolonger (+30 jours cumulés · 1 000 F)' : 'Souscrire au Pass VIP (1 000 FCFA)'}
+                    </Text>
+                  </TouchableOpacity>
+                  <Text style={styles.note}>
+                    🔒 Paiement Mobile Money sécurisé. En cas de renouvellement anticipé, vos jours restants et vos documents VIP sont prolongés.
+                  </Text>
+                </>
+              )}
+            </ScrollView>
+          </View>
         </View>
-      </View>
-    </Modal>
+      </Modal>
 
-    {/* Pop-up de verrouillage (Gating) pour le Pass VIP */}
-    <ModaleConnexionRequise
-      visible={modaleGatingVisible}
-      onClose={() => setModaleGatingVisible(false)}
-      motif="vip"
-      onConnexionReussie={() => {
-        setModaleGatingVisible(false);
-        demarrerPaiementVIP();
-      }}
-    />
+      <ModaleConnexionRequise
+        visible={modaleGatingVisible}
+        motif="vip"
+        onClose={() => setModaleGatingVisible(false)}
+        onAuthSuccess={() => setModaleGatingVisible(false)}
+      />
     </>
   );
 }
 
-const getStyles = (couleurs: any) =>
+const getStyles = (c: any) =>
   StyleSheet.create({
-    overlay: {
-      flex: 1,
-      backgroundColor: 'rgba(0, 0, 0, 0.85)',
-      justifyContent: 'center',
-      alignItems: 'center',
-      paddingHorizontal: 20,
-      paddingVertical: 40,
-    },
-    modalContainer: {
-      width: '100%',
-      maxWidth: 460,
-      backgroundColor: couleurs.primaire,
-      borderRadius: 24,
-      padding: 24,
-      shadowColor: '#000',
-      shadowOffset: { width: 0, height: 10 },
-      shadowOpacity: 0.4,
-      shadowRadius: 20,
-      elevation: 12,
-      position: 'relative',
-    },
-    closeBtn: {
-      position: 'absolute',
-      right: 20,
-      top: 20,
-      zIndex: 100,
-      width: 36,
-      height: 36,
-      borderRadius: 18,
-      backgroundColor: 'rgba(0, 0, 0, 0.25)',
-      justifyContent: 'center',
-      alignItems: 'center',
-    },
-    scrollContent: {
-      paddingBottom: 10,
-    },
-    vipHeader: {
-      alignItems: 'center',
-      marginBottom: 20,
-      marginTop: 10,
-    },
-    crownBadge: {
-      width: 64,
-      height: 64,
-      borderRadius: 32,
-      backgroundColor: 'rgba(16, 185, 129, 0.15)',
-      justifyContent: 'center',
-      alignItems: 'center',
-      marginBottom: 12,
-      borderWidth: 1.5,
-      borderColor: '#10B981',
-    },
-    crownEmoji: {
-      fontSize: 32,
-    },
-    vipTitle: {
-      fontSize: 22,
-      fontWeight: 'bold',
-      color: '#FFFFFF',
-      letterSpacing: 0.5,
-    },
-    vipSubtitle: {
-      fontSize: 13,
-      color: 'rgba(255, 255, 255, 0.8)',
-      textAlign: 'center',
-      marginTop: 6,
-      paddingHorizontal: 10,
-    },
-    priceCard: {
-      backgroundColor: 'rgba(0, 0, 0, 0.25)',
-      borderRadius: 16,
-      padding: 16,
-      marginBottom: 20,
-      borderWidth: 1,
-      borderColor: 'rgba(16, 185, 129, 0.4)',
-    },
-    priceHeader: {
-      flexDirection: 'row',
-      justifyContent: 'space-between',
-      alignItems: 'center',
-      marginBottom: 8,
-    },
-    priceLabel: {
-      fontSize: 13,
-      color: 'rgba(255, 255, 255, 0.8)',
-      fontWeight: '600',
-    },
-    promoBadge: {
-      backgroundColor: '#10B981',
-      paddingHorizontal: 8,
-      paddingVertical: 3,
-      borderRadius: 6,
-    },
-    promoText: {
-      fontSize: 10,
-      fontWeight: 'bold',
-      color: '#FFFFFF',
-    },
-    priceRow: {
-      flexDirection: 'row',
-      alignItems: 'baseline',
-      marginBottom: 4,
-    },
-    priceCurrency: {
-      fontSize: 16,
-      fontWeight: 'bold',
-      color: '#10B981',
-      marginRight: 4,
-    },
-    priceAmount: {
-      fontSize: 36,
-      fontWeight: '900',
-      color: '#FFFFFF',
-      letterSpacing: -1,
-    },
-    pricePeriod: {
-      fontSize: 13,
-      color: 'rgba(255, 255, 255, 0.7)',
-      marginLeft: 4,
-    },
-    priceSubtext: {
-      fontSize: 11,
-      color: 'rgba(255, 255, 255, 0.6)',
-    },
-    benefitsContainer: {
-      marginBottom: 24,
-    },
-    benefitRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      marginBottom: 14,
-    },
-    benefitIcon: {
-      width: 36,
-      height: 36,
-      borderRadius: 18,
-      backgroundColor: 'rgba(0, 0, 0, 0.2)',
-      justifyContent: 'center',
-      alignItems: 'center',
-      marginRight: 12,
-    },
-    benefitText: {
-      flex: 1,
-    },
-    benefitTitle: {
-      fontSize: 14,
-      fontWeight: 'bold',
-      color: '#FFFFFF',
-    },
-    benefitDescription: {
-      fontSize: 11.5,
-      color: 'rgba(255, 255, 255, 0.75)',
-      marginTop: 2,
-    },
-    subscribeBtn: {
-      backgroundColor: '#10B981',
-      flexDirection: 'row',
-      justifyContent: 'center',
-      alignItems: 'center',
-      paddingVertical: 16,
-      borderRadius: 14,
-      shadowColor: '#10B981',
-      shadowOffset: { width: 0, height: 4 },
-      shadowOpacity: 0.3,
-      shadowRadius: 8,
-      elevation: 6,
-      marginBottom: 12,
-    },
-    subscribeText: {
-      color: '#FFFFFF',
-      fontSize: 14.5,
-      fontWeight: 'bold',
-      marginRight: 6,
-    },
-    vipActiveBox: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      backgroundColor: 'rgba(46, 204, 113, 0.2)',
-      paddingVertical: 14,
-      borderRadius: 14,
-      borderWidth: 1,
-      borderColor: '#2ECC71',
-      marginBottom: 12,
-    },
-    vipActiveText: {
-      color: '#2ECC71',
-      fontSize: 13.5,
-      fontWeight: 'bold',
-    },
-    cancelMention: {
-      fontSize: 11,
-      color: 'rgba(255, 255, 255, 0.6)',
-      textAlign: 'center',
-    },
-    webviewContainer: {
-      paddingVertical: 10,
-    },
-    webviewHeader: {
-      fontSize: 16,
-      fontWeight: 'bold',
-      color: '#FFFFFF',
-      textAlign: 'center',
-      marginBottom: 12,
-    },
-    webviewWrapper: {
-      height: 480,
-      width: '100%',
-      borderRadius: 16,
-      overflow: 'hidden',
-      backgroundColor: '#FFFFFF',
-    },
-    webview: {
-      flex: 1,
-      backgroundColor: 'transparent',
-    },
+    overlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.65)', justifyContent: 'flex-end' },
+    card: { backgroundColor: c.fondCarte, borderTopLeftRadius: 26, borderTopRightRadius: 26, padding: 20, maxHeight: '92%', borderWidth: 1, borderColor: c.bordure },
+    header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 },
+    title: { fontSize: 18, fontWeight: '900', color: c.texte },
+    heroBox: { backgroundColor: '#6B1124', borderRadius: 18, padding: 18, alignItems: 'center', gap: 4 },
+    heroPrice: { fontSize: 28, fontWeight: '900', color: '#FAF6EB' },
+    heroPeriod: { fontSize: 12, color: 'rgba(250,246,235,0.85)', fontWeight: '600' },
+    activePill: { marginTop: 8, backgroundColor: 'rgba(16,185,129,0.22)', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 12 },
+    activePillTxt: { fontSize: 11.5, color: '#D1FAE5', fontWeight: '700', textAlign: 'center' },
+    perkRow: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12, borderRadius: 14, backgroundColor: c.fond, borderWidth: 1, borderColor: c.bordure },
+    perkIcon: { width: 38, height: 38, borderRadius: 12, backgroundColor: 'rgba(127,1,31,0.1)', alignItems: 'center', justifyContent: 'center' },
+    perkTitle: { fontSize: 13.5, fontWeight: '800', color: c.texte },
+    perkDesc: { fontSize: 12, color: c.texteSecondaire, marginTop: 2, lineHeight: 16 },
+    smallLabel: { fontSize: 11.5, color: c.texteSecondaire },
+    inputRow: { flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1.5, borderColor: c.bordure, borderRadius: 14, paddingHorizontal: 12, paddingVertical: Platform.OS === 'ios' ? 12 : 8, backgroundColor: c.fond },
+    input: { flex: 1, fontSize: 14, fontWeight: '700', color: c.texte, padding: 0 },
+    grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, justifyContent: 'space-between' },
+    opBtn: { width: '48%', borderWidth: 1.8, borderRadius: 14, paddingVertical: 12, alignItems: 'center', gap: 4 },
+    opTxt: { fontSize: 13, fontWeight: '800' },
+    btn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: c.primaire, paddingVertical: 14, borderRadius: 14 },
+    btnTxt: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' },
+    secBtn: { alignItems: 'center', justifyContent: 'center', paddingVertical: 12, borderRadius: 14, borderWidth: 1.5, borderColor: c.bordure },
+    secBtnTxt: { color: c.texte, fontSize: 13, fontWeight: '700' },
+    dangerBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 12, borderRadius: 14, borderWidth: 1.5, borderColor: 'rgba(220,38,38,0.45)', backgroundColor: 'rgba(220,38,38,0.08)' },
+    dangerBtnTxt: { color: '#DC2626', fontSize: 13.5, fontWeight: '800' },
+    virtualBadge: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 5, borderRadius: 20, backgroundColor: 'rgba(245,158,11,0.16)', borderWidth: 1, borderColor: 'rgba(245,158,11,0.45)' },
+    virtualBadgeTxt: { fontSize: 11, fontWeight: '800', color: '#B45309', letterSpacing: 0.3 },
+    virtualAmount: { fontSize: 28, fontWeight: '900', color: c.texte },
+    note: { fontSize: 11, color: c.texteSecondaire, textAlign: 'center', lineHeight: 16 },
+    waitBox: { alignItems: 'center', paddingVertical: 20, gap: 12 },
+    waitTitle: { fontSize: 15, fontWeight: '800', color: c.texte },
+    waitDesc: { fontSize: 12.5, color: c.texteSecondaire, textAlign: 'center', lineHeight: 18 },
   });

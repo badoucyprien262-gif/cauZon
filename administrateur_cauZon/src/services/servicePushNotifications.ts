@@ -51,33 +51,21 @@ export const fetchRegisteredPushTokens = async (
   const tokenMap = new Map<string, { isVip: boolean; userId: string | null }>();
   const vipUserIds = new Set<string>();
 
-  // 1. Récupération des profils et statuts VIP
+  // 1. Récupération des abonnements VIP actifs (`abonnements_etudiants`)
   try {
-    const { data: pfs, error: errPfs } = await supabase
-      .from('profiles')
-      .select('id, has_vip_pass, vip_expiration_date, push_token');
+    const { data: abos, error: errAbos } = await supabase
+      .from('abonnements_etudiants')
+      .select('user_id')
+      .eq('statut', 'actif')
+      .gt('date_fin', new Date().toISOString());
 
-    if (!errPfs && pfs) {
-      const now = new Date();
-      pfs.forEach((p: any) => {
-        const isVip =
-          p.has_vip_pass === true ||
-          (p.vip_expiration_date && new Date(p.vip_expiration_date) > now);
-
-        if (isVip && p.id) {
-          vipUserIds.add(p.id);
-        }
-
-        const t = (p.push_token || '').trim();
-        if (isValidExpoPushToken(t)) {
-          tokenMap.set(t, { isVip: !!isVip, userId: p.id || null });
-        }
+    if (!errAbos && abos) {
+      abos.forEach((a: { user_id?: string | null }) => {
+        if (a.user_id) vipUserIds.add(a.user_id);
       });
-    } else if (errPfs) {
-      console.log('ℹ️ [PushAdmin] Profiles fetch note :', errPfs.message);
     }
   } catch (err) {
-    console.warn('Note lecture profiles :', err);
+    console.warn('Note lecture abonnements_etudiants :', err);
   }
 
   // 2. Table dédiée push_tokens (si créée)

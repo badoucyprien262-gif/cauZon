@@ -1,4 +1,6 @@
-// cauZon Admin — Types centralisés
+// cauZon Admin — Types centralisés (alignés schéma consolidé)
+
+export type NaturePublication = 'commercial' | 'benevole';
 
 export interface DocumentRow {
   id: string;
@@ -10,15 +12,25 @@ export interface DocumentRow {
   est_certifie: boolean | null;
   est_verrouille: boolean | null;
   nombre_pages: number | null;
+  pages_gratuites?: number | null;
   limite_apercu_pages: number | null;
   limite_apercu_type: string | null;
   limite_apercu_valeur: number | null;
   taille_mo: number | null;
+  file_size_bytes?: number | null;
   file_path: string | null;
+  file_key?: string | null;
+  storage_provider?: 'r2' | 'supabase' | string | null;
   cover_url: string | null;
   scheduled_at: string | null;
   importance_level: string | null;
   status: string | null;
+  author_id?: string | null;
+  author_pseudo?: string | null;
+  author_avatar_url?: string | null;
+  nature_publication?: NaturePublication | null;
+  downloads_count?: number | null;
+  deleted_at?: string | null;
   created_at?: string | null;
 }
 
@@ -27,10 +39,10 @@ export interface ProfileRow {
   username: string | null;
   nom_complet?: string | null;
   email?: string | null;
-  phone_number?: string | null;
   avatar_url: string | null;
-  has_extended_storage: boolean | null;
-  storage_limit?: number | null;
+  role?: 'lambda' | 'admin' | string;
+  library_quota_limit?: number | null;
+  active_devices_count?: number;
   is_banned?: boolean | null;
   banned_until?: string | null;
   ban_reason?: string | null;
@@ -74,21 +86,40 @@ export interface TransactionRow {
   userName: string;
   userAvatar?: string | null;
   userEmail?: string | null;
-  userPhone?: string | null;
   doc: string;
   price: string;
+  partPosteur?: number;
+  partCauzon?: number;
   method: string;
   status: string;
+  typeOperation?: string;
+}
+
+export interface VueComptableCauzon {
+  ca_brut_total: number;
+  ca_propre_net_cauzon: number;
+  ca_achats_acte: number;
+  ca_abonnements_vip: number;
+  ca_extensions_lambda: number;
+  ca_extensions_posteur: number;
+  total_parts_posteurs_dues: number;
+  total_retraits_verses: number;
+  solde_restant_du_aux_posteurs: number;
+  total_frais_passerelle: number;
 }
 
 export interface AdminGlobalStats {
   totalProfiles: number;
   totalRevenue: number;
+  netCauzon: number;
   activeVipSubscribers: number;
   totalTransactions: number;
   revenueCours: number;
   revenueVip: number;
   revenueStockage: number;
+  revenuePosteur: number;
+  partsPosteursDues: number;
+  soldeDuPosteurs: number;
 }
 
 export interface AdminTransactionDetail {
@@ -97,16 +128,16 @@ export interface AdminTransactionDetail {
   created_at: string;
   type_achat: string;
   montant: number;
+  part_posteur?: number;
+  part_cauzon?: number;
   devise: string;
   operateur: string;
   statut: string;
   user_id: string | null;
-  device_id: string | null;
   document_id: string | null;
   document_titre: string | null;
   nom_client: string | null;
   email_client: string | null;
-  telephone_client: string | null;
   user_avatar: string | null;
 }
 
@@ -120,18 +151,24 @@ export interface PaginatedTransactionsResult {
 
 export interface FinancialStats {
   revenue: number;
+  netCauzon: number;
   count: number;
   revenueCours: number;
   revenueVip: number;
   revenueStockage: number;
+  revenuePosteur: number;
+  partsPosteursDues: number;
+  retraitsVerses: number;
+  soldeDuPosteurs: number;
+  fraisPasserelle: number;
   countCours: number;
   countVip: number;
   countStockage: number;
+  countPosteur: number;
   transactions: TransactionRow[];
 }
 
 export interface GlobalConfig {
-  welcomeOfferActive: boolean;
   defaultPrice: number;
   vipPrice: number;
   storageExtensionPrice: number;

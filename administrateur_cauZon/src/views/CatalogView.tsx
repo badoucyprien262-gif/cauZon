@@ -17,7 +17,7 @@ import type { DocumentRow } from '../types';
 import { DocumentCard } from '../components/DocumentCard';
 import { PdfPreviewIframe } from '../components/PdfPreviewIframe';
 import { ModalAjoutDocument } from '../components/ModalAjoutDocument';
-import { getDocumentPublicUrl, toggleDocumentCertified, toggleDocumentStatus, fetchAcquisitionsCount } from '../services/serviceDocuments';
+import { getDocumentPreviewUrl, toggleDocumentCertified, toggleDocumentStatus, deleteDocument } from '../services/serviceDocuments';
 import { supabase } from '../lib/supabase';
 
 interface CatalogViewProps {
@@ -41,7 +41,7 @@ export function CatalogView({ documents, setDocuments, darkMode, onReload }: Cat
 
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<CatalogFilter>('all');
-  const [acqCounts, setAcqCounts] = useState<Record<string, number>>({});
+  const [previewPdfUrl, setPreviewPdfUrl] = useState<string>('');
 
   // Management Modal (Preview + Edit)
   const [previewDoc, setPreviewDoc] = useState<DocumentRow | null>(null);
@@ -64,15 +64,6 @@ export function CatalogView({ documents, setDocuments, darkMode, onReload }: Cat
   const border = darkMode ? '#2D1220' : '#E5E7EB';
   const inputBg = darkMode ? '#121212' : '#F9FAFB';
 
-  useEffect(() => {
-    documents.forEach(async (doc) => {
-      if (acqCounts[doc.id] === undefined) {
-        const count = await fetchAcquisitionsCount(doc.id);
-        setAcqCounts(prev => ({ ...prev, [doc.id]: count }));
-      }
-    });
-  }, [documents]);
-
   const filteredDocs = documents
     .filter(d => filter === 'all' || d.status === filter)
     .filter(d => !search || (d.titre ?? '').toLowerCase().includes(search.toLowerCase()) || (d.categorie ?? '').toLowerCase().includes(search.toLowerCase()) || (d.tags ?? '').toLowerCase().includes(search.toLowerCase()));
@@ -80,28 +71,17 @@ export function CatalogView({ documents, setDocuments, darkMode, onReload }: Cat
   const handleDelete = async (id: string) => {
     const doc = documents.find(d => d.id === id);
     if (!doc) return;
-    const acqs = acqCounts[id] ?? 0;
-    const msg = acqs > 0
-      ? `Ce cours a ${acqs} acquisition(s). Il sera DÉSACTIVÉ mais restera accessible aux acheteurs. Confirmer ?`
-      : `Aucune acquisition. Ce cours sera SUPPRIMÉ DÉFINITIVEMENT. Confirmer ?`;
+    const msg = `Retirer "${doc.titre}" du catalogue public ?\n\nConformément à la règle d'immunité (4.3), ce document disparaîtra immédiatement du fil d'accueil mais restera accessible dans la bibliothèque des utilisateurs qui l'ont déjà acquis.`;
     if (!window.confirm(msg)) return;
     try {
-      if (acqs > 0) {
-        await supabase.from('documents').update({ status: 'inactif' }).eq('id', id);
-        alert('✅ Cours désactivé.');
-      } else {
-        if (doc.file_path) await supabase.storage.from('cours-documents').remove([doc.file_path.trim()]).catch(() => {});
-        if (doc.cover_url) {
-          const coverPath = doc.cover_url.split('/cours-documents/')[1];
-          if (coverPath) await supabase.storage.from('cours-documents').remove([decodeURIComponent(coverPath)]).catch(() => {});
-        }
-        await supabase.from('documents').delete().eq('id', id);
-        alert('✅ Cours supprimé définitivement.');
-      }
+      const res = await deleteDocument(doc);
+      alert(`✅ ${res.message} (${res.active_library_holders} détenteur(s) en bibliothèque préservé(s)).`);
       setDocuments(prev => prev.filter(d => d.id !== id));
       if (previewDoc?.id === id) setPreviewDoc(null);
       onReload();
-    } catch (err: unknown) { alert('Erreur : ' + (err instanceof Error ? err.message : String(err))); }
+    } catch (err: unknown) {
+      alert('Erreur : ' + (err instanceof Error ? err.message : String(err)));
+    }
   };
 
   const handleToggleCertified = async (doc: DocumentRow) => {
@@ -115,8 +95,10 @@ export function CatalogView({ documents, setDocuments, darkMode, onReload }: Cat
     setDocuments(prev => prev.map(d => d.id === doc.id ? { ...d, status: newStatus } : d));
   };
 
-  const handleOpenPreview = (doc: DocumentRow) => {
+  const handleOpenPreview = async (doc: DocumentRow) => {
     setPreviewDoc(doc);
+    setPreviewPdfUrl('');
+    getDocumentPreviewUrl(doc).then(setPreviewPdfUrl).catch(() => setPreviewPdfUrl(''));
     const rawType = (doc.limite_apercu_type ?? 'pourcentage').trim();
     let initialType = rawType;
     let initialVal = doc.limite_apercu_valeur ?? 30;
@@ -264,7 +246,7 @@ export function CatalogView({ documents, setDocuments, darkMode, onReload }: Cat
       ) : (
         <div style={{ width: '100%', display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: '20px' }}>
           {filteredDocs.map(doc => (
-            <DocumentCard key={doc.id} doc={doc} darkMode={darkMode} acquisitionsCount={acqCounts[doc.id]} onPreview={handleOpenPreview} onDelete={handleDelete} onToggleCertified={handleToggleCertified} onToggleStatus={handleToggleStatus} />
+            <DocumentCard key={doc.id} doc={doc} darkMode={darkMode} acquisitionsCount={doc.downloads_count ?? 0} onPreview={handleOpenPreview} onDelete={handleDelete} onToggleCertified={handleToggleCertified} onToggleStatus={handleToggleStatus} />
           ))}
         </div>
       )}
@@ -332,15 +314,21 @@ export function CatalogView({ documents, setDocuments, darkMode, onReload }: Cat
                 </span>
               </div>
               <div style={{ flex: 1, borderRadius: '8px', overflow: 'hidden', border: '1px solid #27272A', backgroundColor: '#ECEFF1' }}>
-                <PdfPreviewIframe
-                  pdfUrl={getDocumentPublicUrl(previewDoc.file_path ?? '')}
-                  cutoffType={tempType}
-                  cutoffValue={tempValue}
-                  onCutoffChange={(newType, newVal) => {
-                    setTempType(newType);
-                    setTempValue(newVal);
-                  }}
-                />
+                {previewPdfUrl ? (
+                  <PdfPreviewIframe
+                    pdfUrl={previewPdfUrl}
+                    cutoffType={tempType}
+                    cutoffValue={tempValue}
+                    onCutoffChange={(newType, newVal) => {
+                      setTempType(newType);
+                      setTempValue(newVal);
+                    }}
+                  />
+                ) : (
+                  <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#4B5563', fontSize: '13px', fontWeight: 600 }}>
+                    Chargement de l'URL signée privée R2…
+                  </div>
+                )}
               </div>
             </div>
 

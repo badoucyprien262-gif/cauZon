@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { Search, Shield, ShieldOff, Crown, HardDrive, Trash2, CreditCard, Save, RefreshCw, Bell, Send, Compass, BookOpen, FileText, Zap, User } from 'lucide-react';
+import { Search, Shield, ShieldOff, CreditCard, Save, RefreshCw, Bell, Send, Zap, User } from 'lucide-react';
 import type { ProfileRow, TransactionRow, GlobalConfig, BanDuration, DocumentRow } from '../types';
-import { banUser, unbanUser, grantVip, grantStorage, deleteUser, formatErrorMessage } from '../services/serviceUsers';
+import { banUser, unbanUser, formatErrorMessage } from '../services/serviceUsers';
 import { saveConfig } from '../services/serviceSettings';
 import { sendRemotePushNotification, fetchRegisteredPushTokens } from '../services/servicePushNotifications';
 
@@ -11,9 +11,13 @@ interface SettingsViewProps {
   documents?: DocumentRow[];
   transactions: TransactionRow[];
   revenue: number;
+  netCauzon?: number;
   revenueCours?: number;
   revenueVip?: number;
   revenueStockage?: number;
+  revenuePosteur?: number;
+  partsPosteursDues?: number;
+  soldeDuPosteurs?: number;
   countCours?: number;
   countVip?: number;
   countStockage?: number;
@@ -27,7 +31,6 @@ interface SettingsViewProps {
 }
 
 const DEFAULT_CONFIG: GlobalConfig = {
-  welcomeOfferActive: true,
   defaultPrice: 200,
   vipPrice: 1000,
   storageExtensionPrice: 1500,
@@ -44,9 +47,13 @@ export function SettingsView({
   documents = [],
   transactions,
   revenue,
+  netCauzon = 0,
   revenueCours: propRevenueCours = 0,
   revenueVip: propRevenueVip = 0,
   revenueStockage: propRevenueStockage = 0,
+  revenuePosteur: propRevenuePosteur = 0,
+  partsPosteursDues: propPartsPosteursDues = 0,
+  soldeDuPosteurs: propSoldeDuPosteurs = 0,
   countCours: propCountCours = 0,
   countVip: propCountVip = 0,
   countStockage: propCountStockage = 0,
@@ -159,7 +166,6 @@ export function SettingsView({
     (p.username ?? '').toLowerCase().includes(userSearch.toLowerCase()) ||
     (p.nom_complet ?? '').toLowerCase().includes(userSearch.toLowerCase()) ||
     (p.email ?? '').toLowerCase().includes(userSearch.toLowerCase()) ||
-    (p.phone_number ?? '').includes(userSearch) ||
     p.id.toLowerCase().includes(userSearch.toLowerCase())
   );
 
@@ -170,7 +176,7 @@ export function SettingsView({
       await banUser(banTarget.id, banDuration, banReason);
       setProfiles(prev => prev.map(p => p.id === banTarget.id ? { ...p, is_banned: true, ban_reason: banReason } : p));
       setBanTarget(null); setBanReason('');
-      alert('✅ Utilisateur suspendu.');
+      alert('✅ Utilisateur suspendu via admin_set_user_ban.');
     } catch (e: unknown) { alert('Erreur : ' + formatErrorMessage(e)); }
     finally { setProcessingUser(null); }
   };
@@ -182,38 +188,6 @@ export function SettingsView({
       await unbanUser(profile.id);
       setProfiles(prev => prev.map(p => p.id === profile.id ? { ...p, is_banned: false, banned_until: null, ban_reason: null } : p));
       alert('✅ Suspension levée.');
-    } catch (e: unknown) { alert('Erreur : ' + formatErrorMessage(e)); }
-    finally { setProcessingUser(null); }
-  };
-
-  const handleGrantVip = async (profile: ProfileRow) => {
-    setProcessingUser(profile.id);
-    try {
-      await grantVip(profile.id);
-      const exp = new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString();
-      setProfiles(prev => prev.map(p => p.id === profile.id ? { ...p, has_vip_pass: true, vip_expiration_date: exp } : p));
-      alert('✅ Pass VIP 30j accordé.');
-    } catch (e: unknown) { alert('Erreur : ' + formatErrorMessage(e)); }
-    finally { setProcessingUser(null); }
-  };
-
-  const handleGrantStorage = async (profile: ProfileRow) => {
-    setProcessingUser(profile.id);
-    try {
-      await grantStorage(profile.id);
-      setProfiles(prev => prev.map(p => p.id === profile.id ? { ...p, has_extended_storage: true, storage_limit: 250 } : p));
-      alert('✅ Stockage étendu accordé.');
-    } catch (e: unknown) { alert('Erreur : ' + formatErrorMessage(e)); }
-    finally { setProcessingUser(null); }
-  };
-
-  const handleDeleteUser = async (profile: ProfileRow) => {
-    if (!window.confirm(`Supprimer DÉFINITIVEMENT l'utilisateur "${profile.username ?? profile.id}" ?`)) return;
-    setProcessingUser(profile.id);
-    try {
-      await deleteUser(profile.id);
-      setProfiles(prev => prev.filter(p => p.id !== profile.id));
-      alert('✅ Utilisateur supprimé.');
     } catch (e: unknown) { alert('Erreur : ' + formatErrorMessage(e)); }
     finally { setProcessingUser(null); }
   };
@@ -263,10 +237,6 @@ export function SettingsView({
             <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: subText, marginBottom: '6px', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Message de bannière globale</label>
             <input value={localConfig.alertBannerText} onChange={e => setLocalConfig(p => ({ ...p, alertBannerText: e.target.value }))} placeholder="Ex: Nouvelle mise à jour disponible ! 🎉"
               style={{ width: '100%', padding: '10px 14px', borderRadius: '8px', border: `1px solid ${border}`, backgroundColor: inputBg, color: textColor, fontSize: '14px', outline: 'none', boxSizing: 'border-box' }} />
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <input type="checkbox" id="welcomeOffer" checked={localConfig.welcomeOfferActive} onChange={e => setLocalConfig(p => ({ ...p, welcomeOfferActive: e.target.checked }))} style={{ width: '18px', height: '18px', accentColor: '#6B1124' }} />
-            <label htmlFor="welcomeOffer" style={{ fontSize: '14px', color: textColor, fontWeight: 600, cursor: 'pointer' }}>🎁 Offre de bienvenue active</label>
           </div>
           <button onClick={handleSaveConfig} disabled={savingConfig} style={{ alignSelf: 'flex-start', padding: '12px 24px', backgroundColor: savingConfig ? '#4B5563' : '#6B1124', color: '#FAF6EB', border: 'none', borderRadius: '8px', fontWeight: 700, cursor: savingConfig ? 'wait' : 'pointer', fontSize: '14px', display: 'flex', alignItems: 'center', gap: '8px' }}>
             <Save size={16} /> {savingConfig ? 'Sauvegarde…' : 'Sauvegarder la configuration'}
@@ -418,7 +388,7 @@ export function SettingsView({
         <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
           <div style={{ position: 'relative' }}>
             <Search size={15} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: subText }} />
-            <input value={userSearch} onChange={e => setUserSearch(e.target.value)} placeholder="Rechercher par nom, téléphone ou ID…"
+            <input value={userSearch} onChange={e => setUserSearch(e.target.value)} placeholder="Rechercher par nom, email ou ID…"
               style={{ width: '100%', padding: '10px 12px 10px 36px', borderRadius: '8px', border: `1px solid ${border}`, backgroundColor: inputBg, color: textColor, fontSize: '14px', outline: 'none', boxSizing: 'border-box' }} />
           </div>
           <div style={{ backgroundColor: cardBg, border: `1px solid ${border}`, borderRadius: '14px', overflow: 'hidden' }}>
@@ -426,7 +396,7 @@ export function SettingsView({
               <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
                 <thead>
                   <tr style={{ backgroundColor: darkMode ? '#150a0e' : '#F9FAFB' }}>
-                    {['Utilisateur & Contact', 'Identifiant', 'Pass VIP', 'Capacité Stockage', 'Statut', 'Actions'].map(h => (
+                    {['Utilisateur & Email', 'Appareils', 'Pass VIP', 'Quota Bibliothèque', 'Statut', 'Modération'].map(h => (
                       <th key={h} style={{ padding: '12px 16px', textAlign: 'left', color: subText, fontWeight: 600, fontSize: '12px', textTransform: 'uppercase', letterSpacing: '0.4px', whiteSpace: 'nowrap' }}>{h}</th>
                     ))}
                   </tr>
@@ -441,8 +411,9 @@ export function SettingsView({
                   ) : (
                     filteredProfiles.map(p => {
                       const hasAvatarImg = Boolean(p.avatar_url && (p.avatar_url.startsWith('http') || p.avatar_url.startsWith('data:')));
-                      const isPushTokenId = Boolean(p.id && (p.id.startsWith('ExponentPushToken') || p.id.startsWith('ExpoPushToken')));
-                      const nomAffiche = p.nom_complet || p.username || (p.email ? p.email.split('@')[0] : (isPushTokenId ? '📱 Appareil prêt' : `Étudiant (${p.id.substring(0, 6)})`));
+                      const nomAffiche = p.nom_complet || p.username || (p.email ? p.email.split('@')[0] : `Étudiant (${p.id.substring(0, 6)})`);
+                      const quota = p.library_quota_limit ?? 21;
+                      const devCount = p.active_devices_count ?? 0;
                       return (
                         <tr key={p.id} style={{ borderTop: `1px solid ${border}`, opacity: processingUser === p.id ? 0.5 : 1 }}>
                           <td style={{ padding: '12px 16px' }}>
@@ -463,32 +434,22 @@ export function SettingsView({
                               )}
                               <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
                                 <span style={{ fontWeight: 700, color: textColor, fontSize: '13px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                                  {nomAffiche}
+                                  {nomAffiche} {p.role === 'admin' ? '🛡️' : ''}
                                 </span>
                                 {p.email ? (
                                   <span style={{ fontSize: '11px', color: '#6B1124', fontWeight: 600 }}>
                                     ✉️ {p.email}
                                   </span>
-                                ) : p.phone_number ? (
-                                  <span style={{ fontSize: '11px', color: subText, fontWeight: 500 }}>
-                                    📞 {p.phone_number}
-                                  </span>
                                 ) : (
                                   <span style={{ fontSize: '11px', color: subText, opacity: 0.7 }}>
-                                    {isPushTokenId ? 'Terminal Mobile' : (p.id.length > 20 ? 'Compte Google' : 'Terminal Visiteur')}
+                                    {p.id.substring(0, 12)}…
                                   </span>
                                 )}
                               </div>
                             </div>
                           </td>
-                          <td style={{ padding: '12px 16px', color: subText, fontFamily: 'monospace', fontSize: '11px' }}>
-                            {isPushTokenId ? (
-                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', backgroundColor: darkMode ? 'rgba(16, 185, 129, 0.15)' : '#ECFDF5', color: '#059669', padding: '2px 8px', borderRadius: '10px', fontWeight: 700, fontFamily: 'sans-serif' }}>
-                                📱 Appareil prêt
-                              </span>
-                            ) : (
-                              p.id.length > 18 ? `${p.id.substring(0, 10)}…${p.id.substring(p.id.length - 4)}` : p.id
-                            )}
+                          <td style={{ padding: '12px 16px', fontSize: '12px', fontWeight: 700, color: devCount >= 2 ? '#D97706' : subText }}>
+                            📱 {devCount} / 2
                           </td>
                           <td style={{ padding: '12px 16px' }}>
                             {p.has_vip_pass ? (
@@ -507,8 +468,8 @@ export function SettingsView({
                             )}
                           </td>
                           <td style={{ padding: '12px 16px' }}>
-                            <span style={{ color: p.has_extended_storage ? '#10B981' : textColor, fontWeight: p.has_extended_storage ? 700 : 500, fontSize: '12px' }}>
-                              📦 {p.storage_limit || (p.has_extended_storage ? 150 : 75)} docs
+                            <span style={{ color: quota > 21 ? '#10B981' : textColor, fontWeight: quota > 21 ? 700 : 500, fontSize: '12px' }}>
+                              📦 {quota} docs
                             </span>
                           </td>
                           <td style={{ padding: '12px 16px' }}>
@@ -561,28 +522,17 @@ export function SettingsView({
                           </td>
                           <td style={{ padding: '12px 16px' }}>
                             <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                              {!p.has_vip_pass && (
-                                <button onClick={() => handleGrantVip(p)} disabled={processingUser === p.id} title="Accorder VIP" style={{ padding: '5px 10px', borderRadius: '6px', border: `1px solid ${border}`, background: 'none', color: '#6B1124', cursor: 'pointer', fontSize: '12px', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '4px' }}>
-                                   <Crown size={12} color="#6B1124" /> VIP
-                                </button>
+                              {p.role !== 'admin' && (
+                                p.is_banned ? (
+                                  <button onClick={() => handleUnban(p)} disabled={processingUser === p.id} title="Lever suspension" style={{ padding: '5px 10px', borderRadius: '6px', border: '1px solid #10B981', background: 'none', color: '#10B981', cursor: 'pointer', fontSize: '12px', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '4px' }}>
+                                    <ShieldOff size={12} /> Débannir
+                                  </button>
+                                ) : (
+                                  <button onClick={() => { setBanTarget(p); setBanDuration('3d'); setBanReason(''); }} disabled={processingUser === p.id} title="Suspendre" style={{ padding: '5px 10px', borderRadius: '6px', border: `1px solid ${border}`, background: 'none', color: '#6B1124', cursor: 'pointer', fontSize: '12px', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '4px' }}>
+                                    <Shield size={12} color="#6B1124" /> Suspendre
+                                  </button>
+                                )
                               )}
-                              {!p.has_extended_storage && (
-                                <button onClick={() => handleGrantStorage(p)} disabled={processingUser === p.id} title="Stockage+" style={{ padding: '5px 10px', borderRadius: '6px', border: `1px solid ${border}`, background: 'none', color: '#10B981', cursor: 'pointer', fontSize: '12px', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '4px' }}>
-                                   <HardDrive size={12} color="#10B981" /> Stockage
-                                </button>
-                              )}
-                              {p.is_banned ? (
-                                <button onClick={() => handleUnban(p)} disabled={processingUser === p.id} title="Lever suspension" style={{ padding: '5px 10px', borderRadius: '6px', border: '1px solid #10B981', background: 'none', color: '#10B981', cursor: 'pointer', fontSize: '12px', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '4px' }}>
-                                  <ShieldOff size={12} /> Débannir
-                                </button>
-                              ) : (
-                                <button onClick={() => { setBanTarget(p); setBanDuration('3d'); setBanReason(''); }} disabled={processingUser === p.id} title="Suspendre" style={{ padding: '5px 10px', borderRadius: '6px', border: `1px solid ${border}`, background: 'none', color: '#6B1124', cursor: 'pointer', fontSize: '12px', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '4px' }}>
-                                  <Shield size={12} color="#6B1124" /> Suspendre
-                                </button>
-                              )}
-                              <button onClick={() => handleDeleteUser(p)} disabled={processingUser === p.id} title="Supprimer" style={{ padding: '5px 10px', borderRadius: '6px', border: '1px solid #E74C3C', background: 'none', color: '#E74C3C', cursor: 'pointer', fontSize: '12px', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                                <Trash2 size={12} />
-                              </button>
                             </div>
                           </td>
                         </tr>
@@ -599,20 +549,20 @@ export function SettingsView({
       {/* Finance tab */}
       {subTab === 'finance' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '16px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '16px' }}>
             <div style={{ backgroundColor: cardBg, border: `1px solid ${border}`, borderRadius: '12px', padding: '18px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '8px' }}>
                 <CreditCard size={18} color="#10B981" />
-                <span style={{ fontSize: '11px', fontWeight: 700, color: subText, textTransform: 'uppercase', letterSpacing: '0.5px' }}>Chiffre d'Affaires Global</span>
+                <span style={{ fontSize: '11px', fontWeight: 700, color: subText, textTransform: 'uppercase', letterSpacing: '0.5px' }}>CA Brut / Net cauZon</span>
               </div>
-              <p style={{ fontSize: '24px', fontWeight: 800, color: '#10B981', margin: 0 }}>{revenue.toLocaleString('fr-FR')} FCFA</p>
-              <span style={{ fontSize: '11px', color: subText }}>{transactionsCount} transaction(s) totale(s)</span>
+              <p style={{ fontSize: '22px', fontWeight: 800, color: '#10B981', margin: 0 }}>{revenue.toLocaleString('fr-FR')} FCFA</p>
+              <span style={{ fontSize: '11px', color: subText }}>Net propre : {netCauzon.toLocaleString('fr-FR')} F · {transactionsCount} flux</span>
             </div>
 
             <div style={{ backgroundColor: cardBg, border: `1px solid ${border}`, borderRadius: '12px', padding: '18px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '8px' }}>
                 <span style={{ fontSize: '16px' }}>📚</span>
-                <span style={{ fontSize: '11px', fontWeight: 700, color: subText, textTransform: 'uppercase', letterSpacing: '0.5px' }}>Cours à l'acte (100F)</span>
+                <span style={{ fontSize: '11px', fontWeight: 700, color: subText, textTransform: 'uppercase', letterSpacing: '0.5px' }}>Cours à l'acte (200F)</span>
               </div>
               <p style={{ fontSize: '22px', fontWeight: 800, color: '#3B82F6', margin: 0 }}>{(propRevenueCours ?? 0).toLocaleString('fr-FR')} FCFA</p>
               <span style={{ fontSize: '11px', color: subText }}>{propCountCours ?? 0} document(s) acheté(s)</span>
@@ -621,19 +571,28 @@ export function SettingsView({
             <div style={{ backgroundColor: cardBg, border: `1px solid ${border}`, borderRadius: '12px', padding: '18px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '8px' }}>
                 <span style={{ fontSize: '16px' }}>👑</span>
-                <span style={{ fontSize: '11px', fontWeight: 700, color: subText, textTransform: 'uppercase', letterSpacing: '0.5px' }}>Abonnement Mensuel (1 000F)</span>
+                <span style={{ fontSize: '11px', fontWeight: 700, color: subText, textTransform: 'uppercase', letterSpacing: '0.5px' }}>Abonnement VIP (1 000F)</span>
               </div>
               <p style={{ fontSize: '22px', fontWeight: 800, color: '#6B1124', margin: 0 }}>{(propRevenueVip ?? 0).toLocaleString('fr-FR')} FCFA</p>
-              <span style={{ fontSize: '11px', color: subText }}>{propCountVip ?? 0} location(s)</span>
+              <span style={{ fontSize: '11px', color: subText }}>{propCountVip ?? 0} abonnement(s)</span>
             </div>
 
             <div style={{ backgroundColor: cardBg, border: `1px solid ${border}`, borderRadius: '12px', padding: '18px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '8px' }}>
                 <span style={{ fontSize: '16px' }}>📦</span>
-                <span style={{ fontSize: '11px', fontWeight: 700, color: subText, textTransform: 'uppercase', letterSpacing: '0.5px' }}>Stockage + (1000F)</span>
+                <span style={{ fontSize: '11px', fontWeight: 700, color: subText, textTransform: 'uppercase', letterSpacing: '0.5px' }}>Extensions (1 500F)</span>
               </div>
-              <p style={{ fontSize: '22px', fontWeight: 800, color: '#10B981', margin: 0 }}>{(propRevenueStockage ?? 0).toLocaleString('fr-FR')} FCFA</p>
-              <span style={{ fontSize: '11px', color: subText }}>{propCountStockage ?? 0} extension(s)</span>
+              <p style={{ fontSize: '22px', fontWeight: 800, color: '#10B981', margin: 0 }}>{((propRevenueStockage ?? 0) + (propRevenuePosteur ?? 0)).toLocaleString('fr-FR')} FCFA</p>
+              <span style={{ fontSize: '11px', color: subText }}>Biblio : {(propRevenueStockage ?? 0).toLocaleString('fr-FR')} F · Posteur : {(propRevenuePosteur ?? 0).toLocaleString('fr-FR')} F</span>
+            </div>
+
+            <div style={{ backgroundColor: cardBg, border: `1px solid ${border}`, borderRadius: '12px', padding: '18px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '8px' }}>
+                <span style={{ fontSize: '16px' }}>💼</span>
+                <span style={{ fontSize: '11px', fontWeight: 700, color: subText, textTransform: 'uppercase', letterSpacing: '0.5px' }}>Solde dû aux Posteurs</span>
+              </div>
+              <p style={{ fontSize: '22px', fontWeight: 800, color: '#D97706', margin: 0 }}>{(propSoldeDuPosteurs ?? 0).toLocaleString('fr-FR')} FCFA</p>
+              <span style={{ fontSize: '11px', color: subText }}>Total cumulé : {(propPartsPosteursDues ?? 0).toLocaleString('fr-FR')} F</span>
             </div>
           </div>
           <div style={{ backgroundColor: cardBg, border: `1px solid ${border}`, borderRadius: '14px', overflow: 'hidden' }}>
@@ -679,9 +638,9 @@ export function SettingsView({
                               <span style={{ fontWeight: 700, color: textColor, fontSize: '13px' }}>
                                 {tx.userName || 'Étudiant cauZon'}
                               </span>
-                              {(tx.userEmail || tx.userPhone) && (
+                              {tx.userEmail && (
                                 <span style={{ fontSize: '11px', color: subText }}>
-                                  {tx.userEmail || tx.userPhone}
+                                  {tx.userEmail}
                                 </span>
                               )}
                             </div>

@@ -1,16 +1,18 @@
 // ==============================================================================
 // 📚 cauZon — Service de Publication de Documents par les Créateurs / Posteurs
-// Gère l'optimisation PDF in-browser (pdf-lib), le contrôle du plafond 100 Mo,
-// la vérification de l'espace disponible en Mo, le téléversement chiffré vers
-// Supabase Storage ('cours-documents') et l'insertion dans la table 'documents'.
+// - Choix obligatoire : Commercial (+50 FCFA) vs Bénévole (0 FCFA, 100 % cauZon)
+// - Upload PDF 100 % privé sur Cloudflare R2 via `r2-signed-url` (purpose: poster_document)
+// - Couvertures sur bucket public dédié (`cours-documents/covers/...`)
+// - Recalcul automatique du quota stockage posteur par trigger Postgres
 // ==============================================================================
 
 import { Platform } from 'react-native';
 import * as FileSystem from 'expo-file-system';
 import { supabase } from '../lib/supabase';
-import { TAILLE_MAX_PDF_MO, GAIN_PAR_ACQUISITION_FCFA } from './serviceEspacePosteur';
+import { TAILLE_MAX_PDF_MO, type NaturePublication } from './serviceEspacePosteur';
+import { demanderUrlUploadR2, televerserBinaireVersR2 } from './serviceR2';
 
-export const BUCKET_DOCUMENTS = 'cours-documents';
+export const BUCKET_COUVERTURES = 'cours-documents';
 
 export interface ParametresPublicationPosteur {
   userId: string;
@@ -23,8 +25,9 @@ export interface ParametresPublicationPosteur {
   categorie: string;
   tags?: string;
   description: string;
+  naturePublication: NaturePublication;
   coverImageUri?: string | null;
-  pagesGratuites?: number;
+  pagesGratuites: number;
   quotaActuelMo: number;
   espaceUtiliseMo: number;
   onProgress?: (pourcentage: number, libelle: string) => void;
@@ -35,12 +38,10 @@ export interface ResultatPublicationPosteur {
   message: string;
   documentId?: string;
   tailleMo?: number;
+  nombrePages?: number;
   codeErreur?: 'FICHIER_INVALIDE' | 'TAILLE_TROP_GRANDE' | 'QUOTA_EXCEDE' | 'UPLOAD_ECHOUE' | 'DB_ECHOUE';
 }
 
-/**
- * Convertit une chaîne Base64 en Uint8Array (compatible React Native Mobile et Web)
- */
 function base64ToUint8Array(base64: string): Uint8Array {
   const binaryString = atob(base64);
   const bytes = new Uint8Array(binaryString.length);
@@ -50,14 +51,9 @@ function base64ToUint8Array(base64: string): Uint8Array {
   return bytes;
 }
 
-/**
- * Détection résiliente du nombre de pages par inspection directe des marqueurs PDF.
- * Fonctionne à 100% sans aucune dépendance externe ni import susceptible d'échouer.
- */
 function detecterNombrePagesFallback(bytes: Uint8Array): number {
   try {
     let str = '';
-    // On inspecte au maximum 2 Mo de flux pour rester ultra-rapide (< 10ms)
     const limiteScan = Math.min(bytes.length, 2 * 1024 * 1024);
     for (let i = 0; i < limiteScan; i++) {
       str += String.fromCharCode(bytes[i]);
@@ -70,15 +66,45 @@ function detecterNombrePagesFallback(bytes: Uint8Array): number {
 }
 
 /**
- * Optimisation turbo du PDF via pdf-lib avec garde-fou absolu :
- * - Analyse le nombre exact de pages
- * - Injecte les métadonnées créateur cauZon
- * - Protégé contre tout échec de transpilateur (_extends of undefined, Babel / Metro)
+ * Inspecte rapidement le nombre de pages d'un PDF sélectionné avant publication
+ * (utilisé pour borner le sélecteur `pages_gratuites` à l'étape finale).
  */
+export async function detecterNombrePagesPdf(fileUri: string): Promise<number> {
+  try {
+    let rawBytes: Uint8Array;
+    if (Platform.OS === 'web') {
+      const response = await fetch(fileUri);
+      rawBytes = new Uint8Array(await response.arrayBuffer());
+    } else {
+      const base64 = await FileSystem.readAsStringAsync(fileUri, {
+        encoding: FileSystem.EncodingType.Base64,
+      });
+      rawBytes = base64ToUint8Array(base64);
+    }
+
+    let pages = detecterNombrePagesFallback(rawBytes);
+    try {
+      const pdfLibModule = await import('pdf-lib').catch(() => null);
+      const PDFDocumentClass = pdfLibModule?.PDFDocument || (pdfLibModule as any)?.default?.PDFDocument;
+      if (PDFDocumentClass && typeof PDFDocumentClass.load === 'function') {
+        const pdfDoc = await PDFDocumentClass.load(rawBytes, {
+          ignoreEncryption: true,
+          updateMetadata: false,
+        });
+        const real = pdfDoc.getPageCount();
+        if (real > 0) pages = real;
+      }
+    } catch (_) {}
+    return Math.max(1, pages);
+  } catch (_) {
+    return 1;
+  }
+}
+
 async function optimiserPdfPosteur(
   fileUri: string,
   titre: string
-): Promise<{ bytes: Uint8Array | Blob; nombrePages: number; tailleMo: number }> {
+): Promise<{ bytes: Uint8Array | Blob; sizeBytes: number; nombrePages: number; tailleMo: number }> {
   let rawBytes: Uint8Array;
 
   if (Platform.OS === 'web') {
@@ -92,12 +118,10 @@ async function optimiserPdfPosteur(
     rawBytes = base64ToUint8Array(base64);
   }
 
-  // Détection initiale résiliente du nombre de pages
   let nombrePages = detecterNombrePagesFallback(rawBytes);
   let bytesFinaux: Uint8Array = rawBytes;
 
   try {
-    // Encapsulation totale de l'import dynamique pour éviter tout plantage Babel _extends
     const pdfLibModule = await import('pdf-lib').catch(() => null);
     const PDFDocumentClass = pdfLibModule?.PDFDocument || (pdfLibModule as any)?.default?.PDFDocument;
 
@@ -118,7 +142,6 @@ async function optimiserPdfPosteur(
         pdfDoc.setCreator('cauZon Posteur');
       } catch (_) {}
 
-      // Sérialisation turbo rapide sans recalcul d'arborescences lourdes
       const fastSaved = await pdfDoc.save({
         useObjectStreams: false,
         addDefaultPage: false,
@@ -129,16 +152,17 @@ async function optimiserPdfPosteur(
         bytesFinaux = fastSaved;
       }
     }
-  } catch (errOpt) {
-    console.warn('[pdf-lib posteur] Optimisation contournée en toute sécurité (conservation binaire) :', errOpt);
+  } catch (_) {
     bytesFinaux = rawBytes;
   }
 
-  const tailleMo = parseFloat((bytesFinaux.byteLength / (1024 * 1024)).toFixed(2));
+  const sizeBytes = bytesFinaux.byteLength;
+  const tailleMo = Math.max(0.01, parseFloat((sizeBytes / (1024 * 1024)).toFixed(2)));
 
   if (Platform.OS === 'web') {
     return {
       bytes: new Blob([bytesFinaux as any], { type: 'application/pdf' }),
+      sizeBytes,
       nombrePages,
       tailleMo,
     };
@@ -146,14 +170,12 @@ async function optimiserPdfPosteur(
 
   return {
     bytes: bytesFinaux,
+    sizeBytes,
     nombrePages,
     tailleMo,
   };
 }
 
-/**
- * Téléverse une image de couverture optionnelle
- */
 async function televerserImageCouverture(
   imageUri: string,
   userId: string,
@@ -174,37 +196,37 @@ async function televerserImageCouverture(
     }
 
     const { error } = await supabase.storage
-      .from(BUCKET_DOCUMENTS)
+      .from(BUCKET_COUVERTURES)
       .upload(coverPath, body, { contentType: 'image/jpeg', upsert: true });
 
-    if (error) {
-      console.warn('Note upload couverture :', error.message);
-      return null;
-    }
+    if (error) return null;
 
-    const { data: pubData } = supabase.storage.from(BUCKET_DOCUMENTS).getPublicUrl(coverPath);
+    const { data: pubData } = supabase.storage.from(BUCKET_COUVERTURES).getPublicUrl(coverPath);
     return pubData?.publicUrl || null;
-  } catch (err) {
-    console.warn('Exception upload couverture :', err);
+  } catch (_) {
     return null;
   }
 }
 
 /**
- * Publie un document complet par un créateur / posteur connecté.
+ * Publie un document par un posteur connecté vers Cloudflare R2 privé + table `documents`.
  */
 export async function publierDocumentPosteur(
   params: ParametresPublicationPosteur
 ): Promise<ResultatPublicationPosteur> {
   try {
-    // 1. Validation préalable du fichier
     if (!params.fileUri) {
       return { success: false, message: 'Veuillez sélectionner un fichier PDF.', codeErreur: 'FICHIER_INVALIDE' };
     }
+    if (params.naturePublication !== 'commercial' && params.naturePublication !== 'benevole') {
+      return {
+        success: false,
+        message: 'Veuillez choisir la nature du document : Commercial ou Bénévole.',
+        codeErreur: 'FICHIER_INVALIDE',
+      };
+    }
 
     const tailleEstimeeMo = params.fileSizeBytes / (1024 * 1024);
-
-    // 2. Vérification du plafond strict de 100 Mo
     if (tailleEstimeeMo > TAILLE_MAX_PDF_MO) {
       return {
         success: false,
@@ -213,116 +235,95 @@ export async function publierDocumentPosteur(
       };
     }
 
-    // 3. Vérification du quota posteur disponible en Mo
     const espaceDisponibleMo = Math.max(0, params.quotaActuelMo - params.espaceUtiliseMo);
     if (tailleEstimeeMo > espaceDisponibleMo) {
       return {
         success: false,
-        message: `Espace insuffisant (${tailleEstimeeMo.toFixed(1)} Mo requis, ${espaceDisponibleMo.toFixed(1)} Mo restants). Veuillez étendre votre espace (+400 Mo).`,
+        message: `Espace insuffisant (${tailleEstimeeMo.toFixed(1)} Mo requis, ${espaceDisponibleMo.toFixed(1)} Mo restants). Étendez votre espace (+400 Mo pour 1 500 FCFA).`,
         codeErreur: 'QUOTA_EXCEDE',
       };
     }
 
-    // 4. Étape A : Optimisation turbo et extraction pages
-    params.onProgress?.(20, 'Optimisation haute performance du PDF (pdf-lib)…');
-    const { bytes, nombrePages, tailleMo } = await optimiserPdfPosteur(params.fileUri, params.titre);
+    params.onProgress?.(18, 'Analyse et optimisation du PDF…');
+    const { bytes, sizeBytes, nombrePages, tailleMo } = await optimiserPdfPosteur(params.fileUri, params.titre);
 
-    // 5. Génération identifiant UUID conforme et chemins de stockage
-    const docId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-      ? crypto.randomUUID()
-      : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
-          const r = (Math.random() * 16) | 0;
-          return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
-        });
-    const cleanFileName = params.fileName
-      .toLowerCase()
-      .replace(/[^a-z0-9._-]/g, '_')
-      .replace(/\.pdf$/i, '');
-    const storagePath = `posteurs/${params.userId}/${Date.now()}_${cleanFileName}.pdf`;
+    // Étape 1 : Demande d'URL pré-signée PUT sur le bucket Cloudflare R2 privé
+    params.onProgress?.(40, 'Autorisation de stockage sécurisé Cloudflare R2…');
+    const presign = await demanderUrlUploadR2({
+      purpose: 'poster_document',
+      fileName: params.fileName || 'cours.pdf',
+      fileSizeBytes: sizeBytes,
+    });
 
-    // 6. Étape B : Téléversement du binaire PDF vers Supabase Storage
-    params.onProgress?.(50, 'Téléversement sécurisé vers le Cloud de distribution…');
-    const { error: uploadErr } = await supabase.storage
-      .from(BUCKET_DOCUMENTS)
-      .upload(storagePath, bytes, {
-        contentType: 'application/pdf',
-        upsert: true,
-      });
-
-    if (uploadErr) {
-      console.error('[Upload Posteur Error]', uploadErr);
+    if (!presign.success || !presign.uploadUrl || !presign.fileKey) {
       return {
         success: false,
-        message: `Échec du téléversement vers le stockage : ${uploadErr.message}`,
+        message: presign.error || "Impossible d'obtenir l'autorisation de téléversement R2.",
+        codeErreur: presign.code === 'POSTER_QUOTA_EXCEEDED' ? 'QUOTA_EXCEDE' : 'UPLOAD_ECHOUE',
+      };
+    }
+
+    // Étape 2 : Envoi direct du binaire PDF vers R2 privé
+    params.onProgress?.(60, 'Téléversement privé du PDF vers Cloudflare R2…');
+    const putRes = await televerserBinaireVersR2(presign.uploadUrl, bytes);
+    if (!putRes.success) {
+      return {
+        success: false,
+        message: putRes.error || 'Échec du téléversement du PDF vers Cloudflare R2.',
         codeErreur: 'UPLOAD_ECHOUE',
       };
     }
 
-    // 7. Étape C : Téléversement de l'image de couverture si personnalisée
-    params.onProgress?.(75, 'Préparation de la vignette et des métadonnées…');
-    let finalCoverUrl = params.coverImageUri;
+    const docId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+            const r = (Math.random() * 16) | 0;
+            return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
+          });
+
+    // Étape 3 : Couverture (accès public dédié)
+    params.onProgress?.(78, 'Préparation de la vignette de couverture…');
+    let finalCoverUrl = params.coverImageUri || null;
     if (params.coverImageUri && !params.coverImageUri.startsWith('http')) {
       const uploadedCover = await televerserImageCouverture(params.coverImageUri, params.userId, docId);
       if (uploadedCover) finalCoverUrl = uploadedCover;
     }
 
-    // 8. Étape D : Enregistrement dans la table public.documents
-    params.onProgress?.(85, 'Enregistrement dans le catalogue public cauZon…');
-
+    // Étape 4 : Insertion en base (le trigger Postgres valide prix=200, quota et recalcule espace_utilise_mo)
+    params.onProgress?.(90, 'Publication dans le catalogue cauZon…');
     const nbPagesGratuites = Math.min(Math.max(1, Number(params.pagesGratuites) || 2), nombrePages);
 
-    const nouveauDoc = {
-      id: docId,
-      titre: params.titre.trim(),
-      categorie: params.categorie.trim() || 'Général',
-      description: params.description.trim(),
-      tags: params.tags ? params.tags.trim() : null,
-      prix: 200, // Tarif standard unique à l'acte
-      est_certifie: false,
-      est_verrouille: true,
-      nombre_pages: nombrePages,
-      limite_apercu_type: 'page',
-      limite_apercu_valeur: nbPagesGratuites,
-      limite_apercu_pages: nbPagesGratuites,
-      pages_gratuites: nbPagesGratuites,
-      taille_mo: tailleMo,
-      file_path: storagePath,
-      cover_url: finalCoverUrl || null,
-      status: 'published',
-      author_id: params.userId,
-      author_pseudo: params.authorPseudo || 'Créateur',
-      author_avatar_url: params.authorAvatarUrl || null,
-    };
-
-    let { error: dbErr } = await supabase.from('documents').insert([nouveauDoc]);
-
-    // Repli de tolérance : si le cache de schéma PostgREST signale une colonne absente (created_at, updated_at, pages_gratuites, etc.)
-    if (dbErr && (dbErr.message?.includes('schema cache') || dbErr.message?.includes('column') || dbErr.code === 'PGRST204')) {
-      console.warn('[DB Insert Document] Erreur de cache PostgREST détectée, tentative d\'insertion avec charge utile allégée…', dbErr.message);
-      const docAllégé: any = {
+    const { error: dbErr } = await supabase.from('documents').insert([
+      {
         id: docId,
         titre: params.titre.trim(),
         categorie: params.categorie.trim() || 'Général',
         description: params.description.trim(),
         tags: params.tags ? params.tags.trim() : null,
         prix: 200,
+        nature_publication: params.naturePublication,
         est_certifie: false,
         est_verrouille: true,
         nombre_pages: nombrePages,
+        pages_gratuites: nbPagesGratuites,
+        limite_apercu_pages: nbPagesGratuites,
+        limite_apercu_type: 'page',
+        limite_apercu_valeur: nbPagesGratuites,
         taille_mo: tailleMo,
-        file_path: storagePath,
-        cover_url: finalCoverUrl || null,
+        file_size_bytes: sizeBytes,
+        file_path: presign.fileKey,
+        file_key: presign.fileKey,
+        storage_provider: 'r2',
+        cover_url: finalCoverUrl,
         status: 'published',
         author_id: params.userId,
-      };
-      const retryResult = await supabase.from('documents').insert([docAllégé]);
-      dbErr = retryResult.error;
-    }
+        author_pseudo: params.authorPseudo || 'Créateur',
+        author_avatar_url: params.authorAvatarUrl || null,
+      },
+    ]);
 
     if (dbErr) {
-      console.error('[DB Insert Document Error]', dbErr);
-      // Rollback du PDF téléversé en cas d'échec SQL
-      await supabase.storage.from(BUCKET_DOCUMENTS).remove([storagePath]).catch(() => {});
       return {
         success: false,
         message: `Erreur lors de l'enregistrement du document : ${dbErr.message}`,
@@ -330,29 +331,21 @@ export async function publierDocumentPosteur(
       };
     }
 
-    // 9. Étape E : Incrément de l'espace utilisé sur le portefeuille créateur
-    params.onProgress?.(95, 'Mise à jour de votre espace de stockage posteur…');
-    const nouvelEspaceMo = parseFloat((params.espaceUtiliseMo + tailleMo).toFixed(2));
-    try {
-      await supabase
-        .from('posteurs_wallets')
-        .update({
-          espace_utilise_mo: nouvelEspaceMo,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('user_id', params.userId);
-    } catch (_) {}
-
     params.onProgress?.(100, 'Publication terminée avec succès !');
+
+    const labelNature =
+      params.naturePublication === 'commercial'
+        ? 'Commercial (+50 FCFA / acquisition)'
+        : 'Bénévole (contribution solidaire)';
 
     return {
       success: true,
-      message: `Votre cours "${params.titre}" est désormais en ligne dans le catalogue et sur votre profil créateur !`,
+      message: `Votre cours "${params.titre}" (${labelNature}) est désormais en ligne !`,
       documentId: docId,
       tailleMo,
+      nombrePages,
     };
   } catch (err: any) {
-    console.error('[publierDocumentPosteur Exception]', err);
     return {
       success: false,
       message: err?.message || 'Une erreur inattendue est survenue pendant la publication.',

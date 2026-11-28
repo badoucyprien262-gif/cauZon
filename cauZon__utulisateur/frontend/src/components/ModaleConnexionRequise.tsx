@@ -13,7 +13,7 @@ import { Ionicons } from './AppIcon';
 import { useApp } from '../store/ContexteApp';
 import ModaleLegale from './ModaleLegale';
 
-export type MotifGating = 'bienvenue' | 'achat' | 'vip' | 'import' | 'general';
+export type MotifGating = 'achat' | 'vip' | 'import' | 'extension' | 'partage' | 'posteur' | 'general';
 
 interface ModaleConnexionRequiseProps {
   visible: boolean;
@@ -21,14 +21,16 @@ interface ModaleConnexionRequiseProps {
   motif?: MotifGating;
   titreDocument?: string;
   onConnexionReussie?: () => void;
+  onAuthSuccess?: () => void;
 }
 
 export default function ModaleConnexionRequise({
   visible,
   onClose,
-  motif = 'bienvenue',
+  motif = 'achat',
   titreDocument,
   onConnexionReussie,
+  onAuthSuccess,
 }: ModaleConnexionRequiseProps) {
   const { couleurs, connexionGoogle, estConnecteGoogle, afficherToast } = useApp();
   const [consentement, setConsentement] = useState<boolean>(true);
@@ -36,13 +38,16 @@ export default function ModaleConnexionRequise({
   const [modaleLegaleVisible, setModaleLegaleVisible] = useState<boolean>(false);
   const [ongletLegal, setOngletLegal] = useState<'cgu' | 'confidentialite'>('cgu');
 
+  const notifierSuccesConnexion = () => {
+    if (onConnexionReussie) onConnexionReussie();
+    if (onAuthSuccess) onAuthSuccess();
+  };
+
   // Auto-fermeture et reprise immédiate de l'action dès que la connexion Google est active
   useEffect(() => {
     if (estConnecteGoogle && visible) {
       onClose();
-      if (onConnexionReussie) {
-        onConnexionReussie();
-      }
+      notifierSuccesConnexion();
     }
   }, [estConnecteGoogle, visible]);
 
@@ -50,32 +55,19 @@ export default function ModaleConnexionRequise({
 
   const getContenuMotif = () => {
     switch (motif) {
-      case 'bienvenue':
-        return {
-          icone: 'gift' as const,
-          couleurIcone: '#D97706',
-          fondIcone: 'rgba(217, 119, 6, 0.12)',
-          titre: 'Document Offert de Bienvenue 🎁',
-          sousTitre: 'Pour activer votre cadeau de bienvenue et enregistrer définitivement ce document dans votre bibliothèque, connectez-vous avec votre compte Google.',
-          avantages: [
-            { icone: 'checkmark-circle', texte: '1er cours universitaire 100% offert' },
-            { icone: 'cloud-done', texte: 'Sauvegarde définitive dans votre bibliothèque' },
-            { icone: 'phone-portrait', texte: 'Lecture hors-ligne disponible immédiatement' },
-          ],
-        };
       case 'achat':
         return {
           icone: 'lock-closed' as const,
           couleurIcone: '#6B1124',
           fondIcone: 'rgba(107, 17, 36, 0.12)',
           titre: 'Authentification Requise 🔒',
-          sousTitre: titreDocument 
+          sousTitre: titreDocument
             ? `Pour finaliser l'acquisition de "${titreDocument}", veuillez vous connecter avec votre compte Google.`
-            : 'Pour sécuriser votre acquisition et conserver vos documents sur tous vos appareils, une authentification Google est requise.',
+            : 'Pour sécuriser votre acquisition et conserver vos documents sur jusqu\'à 2 appareils synchronisés, une authentification Google est requise.',
           avantages: [
-            { icone: 'shield-checkmark', texte: 'Achat sécurisé lié à votre compte' },
-            { icone: 'infinite', texte: 'Accès permanent et illimité sans expiration' },
-            { icone: 'sync', texte: 'Synchronisation automatique entre vos appareils' },
+            { icone: 'shield-checkmark', texte: 'Achat sécurisé lié à votre compte cauZon' },
+            { icone: 'infinite', texte: 'Accès permanent dans votre bibliothèque (à vie)' },
+            { icone: 'sync', texte: 'Synchronisation sur 2 appareils maximum' },
           ],
         };
       case 'vip':
@@ -84,11 +76,11 @@ export default function ModaleConnexionRequise({
           couleurIcone: '#F59E0B',
           fondIcone: 'rgba(245, 158, 11, 0.15)',
           titre: 'Activation du Pass VIP 👑',
-          sousTitre: 'Connectez-vous pour associer votre abonnement VIP à votre profil et débloquer tout le catalogue en illimité.',
+          sousTitre: 'Connectez-vous pour associer votre abonnement VIP (1 000 FCFA / 30 jours) à votre compte.',
           avantages: [
-            { icone: 'book', texte: 'Accès illimité à tous les cours et annales' },
-            { icone: 'folder', texte: 'Extension de stockage personnel (75+ docs)' },
-            { icone: 'star', texte: 'Badge VIP exclusif et support prioritaire' },
+            { icone: 'book', texte: 'Consultation illimitée + 10 documents VIP sur 30 jours' },
+            { icone: 'cloud-upload', texte: 'Import de vos PDF personnels dans la bibliothèque' },
+            { icone: 'star', texte: 'Badge VIP exclusif synchronisé sur 2 appareils' },
           ],
         };
       case 'import':
@@ -97,11 +89,35 @@ export default function ModaleConnexionRequise({
           couleurIcone: '#6B1124',
           fondIcone: 'rgba(107, 17, 36, 0.12)',
           titre: 'Sauvegarde Cloud Personnelle ☁️',
-          sousTitre: 'Connectez-vous avec votre compte Google pour téléverser et synchroniser vos documents PDF personnels dans le Cloud sécurisé cauZon.',
+          sousTitre: 'Connectez-vous avec votre compte Google pour importer vos documents PDF personnels (avantage Pass VIP) dans le Cloud sécurisé cauZon.',
           avantages: [
-            { icone: 'cloud-done', texte: 'Stockage Cloud permanent lié à votre compte' },
-            { icone: 'shield-checkmark', texte: 'Accès garanti même en cas de changement d\'appareil' },
-            { icone: 'lock-closed', texte: 'Documents privés et sécurisés sur vos dossiers' },
+            { icone: 'cloud-done', texte: 'Espace privé sécurisé dans votre compte' },
+            { icone: 'shield-checkmark', texte: 'Conservés dans votre bibliothèque permanente' },
+            { icone: 'lock-closed', texte: 'Strictement privés et accessibles uniquement par vous' },
+          ],
+        };
+      case 'extension':
+        return {
+          icone: 'layers' as const,
+          couleurIcone: '#6B1124',
+          fondIcone: 'rgba(107, 17, 36, 0.12)',
+          titre: 'Extension de Capacité 📦',
+          sousTitre: 'Connectez-vous avec votre compte Google pour associer cette extension (+21 documents ou +400 Mo) à votre profil.',
+          avantages: [
+            { icone: 'infinite', texte: 'Capacité cumulable de manière permanente' },
+            { icone: 'shield-checkmark', texte: 'Paiement Mobile Money sécurisé' },
+          ],
+        };
+      case 'posteur':
+        return {
+          icone: 'sparkles' as const,
+          couleurIcone: '#6B1124',
+          fondIcone: 'rgba(107, 17, 36, 0.12)',
+          titre: 'Espace Posteur cauZon 🎓',
+          sousTitre: 'Connectez-vous avec votre compte Google pour publier des documents commerciaux (+50 FCFA) ou bénévoles et suivre vos revenus.',
+          avantages: [
+            { icone: 'cash', texte: 'Suivi financier temps réel et retraits Mobile Money' },
+            { icone: 'cloud-upload', texte: '400 Mo d\'espace de publication offert' },
           ],
         };
       default:
@@ -113,7 +129,7 @@ export default function ModaleConnexionRequise({
           sousTitre: 'Identifiez-vous en un clic avec Google pour débloquer toutes les fonctionnalités de la plateforme cauZon.',
           avantages: [
             { icone: 'shield-checkmark', texte: 'Espace académique personnalisé' },
-            { icone: 'cloud', texte: 'Sauvegarde sécurisée de vos données' },
+            { icone: 'cloud', texte: 'Sauvegarde sécurisée sur 2 appareils max' },
           ],
         };
     }
@@ -139,11 +155,9 @@ export default function ModaleConnexionRequise({
       const res = await connexionGoogle(redirectWeb);
       if (res.success) {
         onClose();
-        if (onConnexionReussie) {
-          setTimeout(() => {
-            onConnexionReussie();
-          }, 400);
-        }
+        setTimeout(() => {
+          notifierSuccesConnexion();
+        }, 400);
       } else if (res.error && res.error !== 'Connexion annulée') {
         afficherToast(res.error, 'Échec de la connexion ⚠️', 'erreur');
       }
@@ -280,7 +294,7 @@ export default function ModaleConnexionRequise({
               <View style={styles.reassuranceRow}>
                 <Ionicons name="shield-checkmark-outline" size={14} color={couleurs.texteSecondaire} />
                 <Text style={styles.reassuranceTexte}>
-                  Connexion chiffrée & authentifiée par Supabase
+                  Connexion sécurisée avec votre compte Google
                 </Text>
               </View>
             </ScrollView>
