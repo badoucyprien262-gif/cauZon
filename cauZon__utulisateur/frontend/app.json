@@ -7,9 +7,6 @@
     "runtimeVersion": {
       "policy": "appVersion"
     },
-    "updates": {
-      "url": "https://u.expo.dev/335cc81a-ec34-448a-b599-5132114fceb4"
-    },
     "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
@@ -101,7 +98,7 @@
       "EXPO_PUBLIC_FEEXPAY_WEBHOOK_URL": "https://wdipnxewpmhdksrlisix.supabase.co/functions/v1/feexpay-webhook",
       "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "843173177415-rsjoi9cto15k6kfh80ko94g5uhqrghdj.apps.googleusercontent.com",
       "eas": {
-        "projectId": "335cc81a-ec34-448a-b599-5132114fceb4"
+        "projectId": "335cc81a-ec34-448a-b599-513211fcbc45"
       }
     },
     "owner": "cyprien-dev2s-team"
