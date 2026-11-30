@@ -19,6 +19,9 @@ export type RootStackParamList = {
   MainTabs: undefined;
   EspacePosteur: undefined;
   PolitiqueConfidentialite: undefined;
+  ShortShareDocument: {
+    code: string;
+  };
   ShareDocument: {
     token: string;
   };
@@ -228,6 +231,7 @@ export default function NavigateurApp() {
       <Stack.Screen name="MainTabs" component={NavigateurTabsPrincipales} />
       <Stack.Screen name="EspacePosteur" component={EcranEspacePosteur} />
       <Stack.Screen name="PolitiqueConfidentialite" component={EcranPolitiqueConfidentialite} />
+      <Stack.Screen name="ShortShareDocument" component={EcranLienPartage} />
       <Stack.Screen name="ShareDocument" component={EcranLienPartage} />
       <Stack.Screen name="DocumentViewer" component={EcranLecteurDocument} />
       <Stack.Screen name="PdfViewer" component={PdfViewerScreen} />

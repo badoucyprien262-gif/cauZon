@@ -95,6 +95,14 @@
       "destination": "/$1.css"
     },
     {
+      "source": "/c/:code",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/share/:token",
+      "destination": "/index.html"
+    },
+    {
       "source": "/(.*)",
       "destination": "/index.html"
     }

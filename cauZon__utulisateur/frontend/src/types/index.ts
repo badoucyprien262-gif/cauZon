@@ -125,6 +125,10 @@ export interface DeviceVerificationResult {
   device_id?: string;
   active_count?: number;
   max_devices?: number;
+  window_days?: number;
+  revocations_used_7d?: number;
+  revocations_limit_7d?: number;
+  revocations_remaining_7d?: number;
   can_revoke_now?: boolean;
   next_revocation_available_at?: string | null;
   active_devices?: UserDevice[];
@@ -178,6 +182,7 @@ export interface HistoriqueFinancierPosteur {
 export interface ShareLinkResult {
   success: boolean;
   code?: string;
+  short_code?: string;
   message?: string;
   token?: string;
   share_path?: string;

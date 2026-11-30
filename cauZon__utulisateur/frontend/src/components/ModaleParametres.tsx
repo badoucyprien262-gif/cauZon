@@ -120,6 +120,10 @@ export default function ModaleParametres({ visible, onClose }: SettingsModalProp
   const [empreinteCourante, setEmpreinteCourante] = useState<string>('');
   const [dissociationEnCoursId, setDissociationEnCoursId] = useState<string | null>(null);
   const [cooldownAppareilMsg, setCooldownAppareilMsg] = useState<string | null>(null);
+  const [canRevokeDeviceNow, setCanRevokeDeviceNow] = useState<boolean>(true);
+  const [revocationsRemaining7d, setRevocationsRemaining7d] = useState<number>(2);
+  const [revocationsLimit7d, setRevocationsLimit7d] = useState<number>(2);
+  const [nextRevocationDateIso, setNextRevocationDateIso] = useState<string | null>(null);
   const [modeTestVirtuel, setModeTestVirtuel] = useState<boolean>(false);
   const [actionTestEnCours, setActionTestEnCours] = useState<boolean>(false);
 
@@ -140,9 +144,21 @@ export default function ModaleParametres({ visible, onClose }: SettingsModalProp
       const res = await listerAppareilsUtilisateur();
       setEmpreinteCourante(res.currentFingerprint || '');
       setListeAppareils(res.devices || []);
+      setCanRevokeDeviceNow(res.canRevokeNow);
+      setRevocationsLimit7d(res.revocationsLimit7d ?? 2);
+      setRevocationsRemaining7d(res.revocationsRemaining7d ?? 2);
+      setNextRevocationDateIso(res.nextRevocationAvailableAt ?? null);
       if (!res.canRevokeNow && res.nextRevocationAvailableAt) {
-        const dateDispo = new Date(res.nextRevocationAvailableAt).toLocaleDateString('fr-FR');
-        setCooldownAppareilMsg(`Prochaine dissociation possible à partir du ${dateDispo} (délai anti-abus de 7 jours).`);
+        const dateDispo = new Date(res.nextRevocationAvailableAt).toLocaleDateString('fr-FR', {
+          day: '2-digit',
+          month: 'long',
+          year: 'numeric',
+        });
+        setCooldownAppareilMsg(
+          `Quota atteint (2 dissociations effectuées sur 7 jours). Prochaine dissociation disponible le ${dateDispo}.`
+        );
+      } else {
+        setCooldownAppareilMsg(null);
       }
     } catch (e) {
       console.warn('Info chargement appareils :', e);
@@ -212,31 +228,55 @@ export default function ModaleParametres({ visible, onClose }: SettingsModalProp
   };
 
   const handleDemanderDissociation = (device: UserDevice) => {
-    confirmationUniverselle(
-      'Dissocier cet appareil ? 📱',
-      `Voulez-vous dissocier "${device.device_name || 'Appareil'}" de votre compte cauZon ? Un délai de sécurité de 7 jours s'applique entre deux dissociations.`,
-      async () => {
+    if (!canRevokeDeviceNow) {
+      const dateStr = nextRevocationDateIso
+        ? new Date(nextRevocationDateIso).toLocaleDateString('fr-FR', {
+            day: '2-digit',
+            month: 'long',
+            year: 'numeric',
+          })
+        : 'quelques jours';
+      afficherToast(
+        `Vous avez utilisé vos ${revocationsLimit7d} dissociations immédiates sur les 7 derniers jours. Prochaine dissociation possible le ${dateStr}.`,
+        'Délai temporaire actif',
+        'info'
+      );
+      return;
+    }
+
+    const restantesApres = Math.max(0, revocationsRemaining7d - 1);
+    const detailQuota =
+      restantesApres > 0
+        ? `Après cette action, il vous restera ${restantesApres} dissociation immédiate sur cette période de 7 jours.`
+        : `Attention : il s'agit de votre dernière dissociation immédiate sur cette période de 7 jours. Au-delà de ${revocationsLimit7d} dissociations sur 7 jours, un blocage temporaire empêchera toute nouvelle dissociation pendant plusieurs jours pour protéger votre compte.`;
+
+    setConfigConfirmation({
+      titre: 'Confirmer la dissociation',
+      message: `Souhaitez-vous dissocier « ${device.device_name || 'Appareil'} » de votre compte cauZon ?\n\n${detailQuota}`,
+      onConfirmer: async () => {
         setDissociationEnCoursId(device.id);
         setCooldownAppareilMsg(null);
         try {
           const res = await dissocierAppareil(device.id);
           if (res.success) {
-            afficherToast(res.message || 'Appareil dissocié avec succès.', 'Appareil dissocié ✅', 'success');
+            afficherToast(res.message || 'Appareil dissocié avec succès.', 'Appareil dissocié', 'success');
             await chargerAppareils();
           } else {
             const msg = res.message || 'Impossible de dissocier cet appareil pour le moment.';
             setCooldownAppareilMsg(msg);
-            afficherToast(msg, 'Délai de sécurité ⏳', 'error');
+            afficherToast(msg, 'Protection du compte', 'info');
+            await chargerAppareils();
           }
         } finally {
           setDissociationEnCoursId(null);
         }
       },
-      'Oui, dissocier',
-      'Annuler',
-      true,
-      'phone-portrait-outline'
-    );
+      texteConfirmer: 'Confirmer la dissociation',
+      texteAnnuler: 'Annuler',
+      type: 'warning',
+      icone: 'shield-checkmark-outline',
+    });
+    setModaleConfirmationVisible(true);
   };
 
   // État pour la boîte de dialogue de confirmation CauZon
@@ -901,7 +941,7 @@ export default function ModaleParametres({ visible, onClose }: SettingsModalProp
                   )}
                 </View>
 
-                {/* 📱 Gestion des appareils synchronisés (limite stricte 2 max + cooldown 7j) */}
+                {/* 📱 Gestion des appareils synchronisés (limite 2 actifs + quota souple 2 dissociations / 7 jours) */}
                 {estConnecteGoogle && (
                   <View style={{
                     marginTop: 12,
@@ -935,23 +975,46 @@ export default function ModaleParametres({ visible, onClose }: SettingsModalProp
                       </View>
                     </View>
 
-                    <Text style={{ fontSize: 11.5, color: couleurs.texteSecondaire, lineHeight: 16 }}>
-                      Votre compte cauZon est limité à 2 appareils synchronisés simultanément. La dissociation d'un appareil est soumise à un délai anti-abus de 7 jours.
-                    </Text>
-
-                    {cooldownAppareilMsg && (
-                      <View style={{
-                        padding: 9,
-                        borderRadius: 10,
-                        backgroundColor: 'rgba(239, 68, 68, 0.1)',
-                        borderWidth: 1,
-                        borderColor: 'rgba(239, 68, 68, 0.3)',
-                      }}>
-                        <Text style={{ fontSize: 11.5, color: '#DC2626', fontWeight: '600' }}>
-                          ⏳ {cooldownAppareilMsg}
+                    {/* 🛡️ Bannière préventive bordeaux / crème / ambre doux (sans rouge agressif) */}
+                    <View style={{
+                      padding: 12,
+                      borderRadius: 12,
+                      backgroundColor: couleurs.estSombre
+                        ? (canRevokeDeviceNow ? 'rgba(107, 17, 36, 0.24)' : 'rgba(217, 119, 6, 0.16)')
+                        : (canRevokeDeviceNow ? '#FAF6EB' : '#FEF7E6'),
+                      borderWidth: 1,
+                      borderColor: couleurs.estSombre
+                        ? (canRevokeDeviceNow ? 'rgba(250, 246, 235, 0.18)' : 'rgba(245, 158, 11, 0.35)')
+                        : (canRevokeDeviceNow ? 'rgba(107, 17, 36, 0.22)' : 'rgba(217, 119, 6, 0.38)'),
+                      gap: 6,
+                    }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+                        <Ionicons
+                          name={canRevokeDeviceNow ? 'shield-checkmark-outline' : 'time-outline'}
+                          size={16}
+                          color={canRevokeDeviceNow ? (couleurs.estSombre ? '#FAF6EB' : '#6B1124') : '#B45309'}
+                        />
+                        <Text style={{
+                          flex: 1,
+                          fontSize: 12,
+                          fontWeight: '800',
+                          color: canRevokeDeviceNow ? (couleurs.estSombre ? '#FAF6EB' : '#6B1124') : (couleurs.estSombre ? '#FCD34D' : '#92400E'),
+                        }}>
+                          {canRevokeDeviceNow
+                            ? `Il vous reste ${revocationsRemaining7d} dissociation${revocationsRemaining7d > 1 ? 's' : ''} immédiate${revocationsRemaining7d > 1 ? 's' : ''} sur cette période de 7 jours`
+                            : 'Quota de dissociations atteint sur 7 jours'}
                         </Text>
                       </View>
-                    )}
+                      <Text style={{
+                        fontSize: 11.5,
+                        lineHeight: 16.5,
+                        color: couleurs.estSombre ? 'rgba(250, 246, 235, 0.85)' : '#4B3A3E',
+                      }}>
+                        {canRevokeDeviceNow
+                          ? `Votre compte autorise 2 appareils actifs simultanément et jusqu'à ${revocationsLimit7d} dissociations libres sur 7 jours glissants. Au-delà de ${revocationsLimit7d} dissociations sur 7 jours, un blocage temporaire empêche toute nouvelle dissociation pendant plusieurs jours afin de protéger votre compte contre le partage abusif et les accès non autorisés.`
+                          : cooldownAppareilMsg || `Vous avez déjà effectué ${revocationsLimit7d} dissociations sur les 7 derniers jours. Ce délai temporaire protège votre compte contre le partage abusif et les accès non autorisés.`}
+                      </Text>
+                    </View>
 
                     {listeAppareils.length === 0 ? (
                       <Text style={{ fontSize: 12, color: couleurs.texteSecondaire, fontStyle: 'italic' }}>
@@ -1008,20 +1071,23 @@ export default function ModaleParametres({ visible, onClose }: SettingsModalProp
                             ) : (
                               <TouchableOpacity
                                 onPress={() => handleDemanderDissociation(dev)}
-                                disabled={enCours}
+                                disabled={enCours || !canRevokeDeviceNow}
                                 style={{
                                   paddingHorizontal: 10,
                                   paddingVertical: 6,
                                   borderRadius: 8,
-                                  backgroundColor: 'rgba(220, 38, 38, 0.1)',
+                                  backgroundColor: couleurs.estSombre ? 'rgba(107, 17, 36, 0.35)' : '#FAF6EB',
                                   borderWidth: 1,
-                                  borderColor: 'rgba(220, 38, 38, 0.3)',
+                                  borderColor: couleurs.estSombre ? 'rgba(250, 246, 235, 0.25)' : 'rgba(107, 17, 36, 0.35)',
+                                  opacity: canRevokeDeviceNow ? 1 : 0.45,
                                 }}
                               >
                                 {enCours ? (
-                                  <ActivityIndicator size="small" color="#DC2626" />
+                                  <ActivityIndicator size="small" color={couleurs.estSombre ? '#FAF6EB' : '#6B1124'} />
                                 ) : (
-                                  <Text style={{ fontSize: 11, fontWeight: '700', color: '#DC2626' }}>Dissocier</Text>
+                                  <Text style={{ fontSize: 11, fontWeight: '700', color: couleurs.estSombre ? '#FAF6EB' : '#6B1124' }}>
+                                    Dissocier
+                                  </Text>
                                 )}
                               </TouchableOpacity>
                             )}

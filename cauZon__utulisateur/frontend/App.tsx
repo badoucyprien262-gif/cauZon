@@ -30,8 +30,10 @@ const webOrigin =
 const linkingConfig = {
   prefixes: [
     ...(webOrigin ? [webOrigin] : []),
-    'https://cauzon.app',
+    'https://cauzon.ci',
+    'https://www.cauzon.ci',
     'https://app.cauzon.ci',
+    'https://cauzon.app',
     'cauzon://',
     'exp://',
   ],
@@ -45,6 +47,7 @@ const linkingConfig = {
       },
       EspacePosteur: 'espace-posteur',
       PolitiqueConfidentialite: 'politique-de-confidentialite',
+      ShortShareDocument: 'c/:code',
       ShareDocument: 'share/:token',
       DocumentViewer: 'document',
       PdfViewer: 'pdf',

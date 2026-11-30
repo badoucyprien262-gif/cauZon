@@ -10,6 +10,7 @@ import {
 } from 'react-native';
 import { Ionicons } from './AppIcon';
 import { useApp } from '../store/ContexteApp';
+import ModaleConfirmationCauzon from './ModaleConfirmationCauzon';
 import type { UserDevice } from '../types';
 
 function iconForPlatform(platform: string): string {
@@ -52,16 +53,21 @@ export default function EcranLimiteAppareils() {
 
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [rechecking, setRechecking] = useState(false);
+  const [deviceAConfirmer, setDeviceAConfirmer] = useState<UserDevice | null>(null);
 
   if (!appareilBloque || !infoBlocageAppareil) return null;
 
   const styles = getStyles(couleurs);
   const devices: UserDevice[] = infoBlocageAppareil.active_devices || [];
-  const canRevoke = infoBlocageAppareil.can_revoke_now !== false;
+  const limit7d = infoBlocageAppareil.revocations_limit_7d ?? 2;
+  const used7d = infoBlocageAppareil.revocations_used_7d ?? (infoBlocageAppareil.can_revoke_now === false ? limit7d : 0);
+  const remaining7d = infoBlocageAppareil.revocations_remaining_7d ?? Math.max(0, limit7d - used7d);
+  const canRevoke = infoBlocageAppareil.can_revoke_now !== false && remaining7d > 0;
   const nextAvailable = infoBlocageAppareil.next_revocation_available_at;
 
-  const handleDissocier = async (device: UserDevice) => {
+  const executerDissociation = async (device: UserDevice) => {
     if (!canRevoke || revokingId) return;
+    setDeviceAConfirmer(null);
     setRevokingId(device.id);
     const res = await dissocierAppareil(device.id);
     setRevokingId(null);
@@ -69,11 +75,11 @@ export default function EcranLimiteAppareils() {
     if (res.success) {
       afficherToast(
         `"${device.device_name}" a été dissocié. Votre appareil actuel est maintenant connecté !`,
-        'Appareil remplacé ✅',
+        'Appareil remplacé',
         'succes'
       );
     } else {
-      afficherToast(res.message, 'Dissociation refusée', 'erreur');
+      afficherToast(res.message, 'Protection du compte', 'info');
       await verifierAppareil();
     }
   };
@@ -83,16 +89,18 @@ export default function EcranLimiteAppareils() {
     const res = await verifierAppareil();
     setRechecking(false);
     if (res.allowed) {
-      afficherToast('Cet appareil est autorisé sur votre compte cauZon.', 'Accès rétabli ✅', 'succes');
+      afficherToast('Cet appareil est autorisé sur votre compte cauZon.', 'Accès rétabli', 'succes');
     }
   };
+
+  const restantesApresAction = Math.max(0, remaining7d - 1);
 
   return (
     <Modal visible={appareilBloque} transparent={false} animationType="fade" onRequestClose={() => {}}>
       <View style={styles.screen}>
         <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
           <View style={styles.iconCircle}>
-            <Ionicons name="shield-outline" size={44} color="#DC2626" />
+            <Ionicons name="shield-checkmark-outline" size={42} color={couleurs.estSombre ? '#FAF6EB' : '#6B1124'} />
           </View>
 
           <Text style={styles.title}>Limite de 2 appareils atteinte</Text>
@@ -101,18 +109,28 @@ export default function EcranLimiteAppareils() {
               'Pour protéger votre compte cauZon contre le partage abusif, seuls 2 appareils différents peuvent être synchronisés en même temps.'}
           </Text>
 
-          {!canRevoke && nextAvailable && (
-            <View style={styles.cooldownBox}>
-              <Ionicons name="time-outline" size={20} color="#D97706" />
-              <View style={{ flex: 1 }}>
-                <Text style={styles.cooldownTitle}>Délai anti-abus actif (7 jours)</Text>
-                <Text style={styles.cooldownText}>
-                  Vous avez déjà dissocié un appareil récemment. Prochaine dissociation possible le{' '}
-                  <Text style={{ fontWeight: '800' }}>{formatDateFR(nextAvailable)}</Text>.
-                </Text>
-              </View>
+          {/* Bannière préventive bordeaux / crème / ambre doux */}
+          <View style={canRevoke ? styles.preventiveBox : styles.cooldownBox}>
+            <Ionicons
+              name={canRevoke ? 'shield-checkmark-outline' : 'time-outline'}
+              size={20}
+              color={canRevoke ? (couleurs.estSombre ? '#FAF6EB' : '#6B1124') : '#B45309'}
+            />
+            <View style={{ flex: 1 }}>
+              <Text style={canRevoke ? styles.preventiveTitle : styles.cooldownTitle}>
+                {canRevoke
+                  ? `Il vous reste ${remaining7d} dissociation${remaining7d > 1 ? 's' : ''} immédiate${remaining7d > 1 ? 's' : ''} sur cette période de 7 jours`
+                  : 'Délai temporaire de sécurité actif'}
+              </Text>
+              <Text style={canRevoke ? styles.preventiveText : styles.cooldownText}>
+                {canRevoke
+                  ? `Au-delà de ${limit7d} dissociations sur 7 jours glissants, un blocage temporaire empêche toute nouvelle dissociation pendant plusieurs jours afin de protéger votre compte contre le partage abusif et les accès non autorisés.`
+                  : nextAvailable
+                    ? `Vous avez déjà utilisé vos ${limit7d} dissociations immédiates sur les 7 derniers jours. Prochaine dissociation possible le ${formatDateFR(nextAvailable)}.`
+                    : `Vous avez déjà utilisé vos ${limit7d} dissociations immédiates sur les 7 derniers jours. Réessayez ultérieurement.`}
+              </Text>
             </View>
-          )}
+          </View>
 
           <Text style={styles.sectionTitle}>Appareils actuellement actifs ({devices.length} / 2)</Text>
 
@@ -129,10 +147,10 @@ export default function EcranLimiteAppareils() {
                 <TouchableOpacity
                   style={[styles.revokeBtn, (!canRevoke || revokingId !== null) && styles.revokeBtnDisabled]}
                   disabled={!canRevoke || revokingId !== null}
-                  onPress={() => handleDissocier(dev)}
+                  onPress={() => setDeviceAConfirmer(dev)}
                 >
                   {revokingId === dev.id ? (
-                    <ActivityIndicator size="small" color="#FFFFFF" />
+                    <ActivityIndicator size="small" color="#FAF6EB" />
                   ) : (
                     <Text style={styles.revokeBtnTxt}>Dissocier</Text>
                   )}
@@ -154,11 +172,34 @@ export default function EcranLimiteAppareils() {
             </TouchableOpacity>
 
             <TouchableOpacity style={styles.logoutBtn} onPress={deconnexion}>
-              <Ionicons name="log-out-outline" size={18} color="#DC2626" />
+              <Ionicons name="log-out-outline" size={18} color={couleurs.primaire} />
               <Text style={styles.logoutBtnTxt}>Se déconnecter de ce compte</Text>
             </TouchableOpacity>
           </View>
         </ScrollView>
+
+        <ModaleConfirmationCauzon
+          visible={Boolean(deviceAConfirmer)}
+          titre="Confirmer la dissociation"
+          message={
+            deviceAConfirmer
+              ? `Souhaitez-vous dissocier « ${deviceAConfirmer.device_name || 'Appareil cauZon'} » afin de connecter cet appareil ?\n\n${
+                  restantesApresAction > 0
+                    ? `Il vous restera ${restantesApresAction} dissociation immédiate sur cette période de 7 jours.`
+                    : `Attention : il s'agit de votre dernière dissociation immédiate sur 7 jours. Au-delà, un blocage temporaire empêchera toute nouvelle dissociation pendant plusieurs jours.`
+                }`
+              : ''
+          }
+          texteConfirmer="Confirmer la dissociation"
+          texteAnnuler="Annuler"
+          type="warning"
+          icone="shield-checkmark-outline"
+          chargement={revokingId !== null}
+          onConfirmer={() => {
+            if (deviceAConfirmer) executerDissociation(deviceAConfirmer);
+          }}
+          onAnnuler={() => setDeviceAConfirmer(null)}
+        />
       </View>
     </Modal>
   );
@@ -168,23 +209,26 @@ const getStyles = (c: any) =>
   StyleSheet.create({
     screen: { flex: 1, backgroundColor: c.fond },
     content: { flexGrow: 1, justifyContent: 'center', alignItems: 'center', padding: 24, maxWidth: 480, width: '100%', alignSelf: 'center', gap: 14 },
-    iconCircle: { width: 84, height: 84, borderRadius: 42, backgroundColor: 'rgba(220,38,38,0.12)', alignItems: 'center', justifyContent: 'center', marginBottom: 4 },
+    iconCircle: { width: 84, height: 84, borderRadius: 42, backgroundColor: c.estSombre ? 'rgba(107,17,36,0.35)' : '#FAF6EB', borderWidth: 1.5, borderColor: c.estSombre ? 'rgba(250,246,235,0.2)' : 'rgba(107,17,36,0.2)', alignItems: 'center', justifyContent: 'center', marginBottom: 4 },
     title: { fontSize: 22, fontWeight: '900', color: c.texte, textAlign: 'center' },
     desc: { fontSize: 13.5, color: c.texteSecondaire, textAlign: 'center', lineHeight: 20 },
-    cooldownBox: { width: '100%', flexDirection: 'row', gap: 10, padding: 14, borderRadius: 14, backgroundColor: 'rgba(217,119,6,0.12)', borderWidth: 1, borderColor: 'rgba(217,119,6,0.35)' },
-    cooldownTitle: { fontSize: 13, fontWeight: '800', color: '#D97706' },
-    cooldownText: { fontSize: 12, color: c.texte, marginTop: 2, lineHeight: 17 },
+    preventiveBox: { width: '100%', flexDirection: 'row', gap: 10, padding: 14, borderRadius: 14, backgroundColor: c.estSombre ? 'rgba(107,17,36,0.24)' : '#FAF6EB', borderWidth: 1, borderColor: c.estSombre ? 'rgba(250,246,235,0.18)' : 'rgba(107,17,36,0.24)' },
+    preventiveTitle: { fontSize: 13, fontWeight: '800', color: c.estSombre ? '#FAF6EB' : '#6B1124' },
+    preventiveText: { fontSize: 12, color: c.estSombre ? 'rgba(250,246,235,0.84)' : '#4B3A3E', marginTop: 3, lineHeight: 17.5 },
+    cooldownBox: { width: '100%', flexDirection: 'row', gap: 10, padding: 14, borderRadius: 14, backgroundColor: c.estSombre ? 'rgba(217,119,6,0.16)' : '#FEF7E6', borderWidth: 1, borderColor: 'rgba(217,119,6,0.38)' },
+    cooldownTitle: { fontSize: 13, fontWeight: '800', color: c.estSombre ? '#FCD34D' : '#92400E' },
+    cooldownText: { fontSize: 12, color: c.texte, marginTop: 3, lineHeight: 17.5 },
     sectionTitle: { alignSelf: 'flex-start', fontSize: 13, fontWeight: '800', color: c.texte, marginTop: 6 },
     deviceCard: { width: '100%', flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, borderRadius: 16, backgroundColor: c.fondCarte, borderWidth: 1, borderColor: c.bordure },
-    deviceIcon: { width: 42, height: 42, borderRadius: 12, backgroundColor: 'rgba(127,1,31,0.08)', alignItems: 'center', justifyContent: 'center' },
+    deviceIcon: { width: 42, height: 42, borderRadius: 12, backgroundColor: 'rgba(107,17,36,0.08)', alignItems: 'center', justifyContent: 'center' },
     deviceName: { fontSize: 14, fontWeight: '800', color: c.texte },
     deviceMeta: { fontSize: 11.5, color: c.texteSecondaire, marginTop: 2 },
-    revokeBtn: { backgroundColor: '#DC2626', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10 },
+    revokeBtn: { backgroundColor: '#6B1124', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10 },
     revokeBtnDisabled: { opacity: 0.4 },
-    revokeBtnTxt: { color: '#FFFFFF', fontSize: 12, fontWeight: '800' },
+    revokeBtnTxt: { color: '#FAF6EB', fontSize: 12, fontWeight: '800' },
     actions: { width: '100%', gap: 10, marginTop: 10 },
     primaryBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: c.primaire, paddingVertical: 14, borderRadius: 14 },
     primaryBtnTxt: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' },
-    logoutBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 12, borderRadius: 14, borderWidth: 1.5, borderColor: 'rgba(220,38,38,0.35)' },
-    logoutBtnTxt: { color: '#DC2626', fontSize: 13.5, fontWeight: '700' },
+    logoutBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 12, borderRadius: 14, borderWidth: 1.5, borderColor: 'rgba(107,17,36,0.32)' },
+    logoutBtnTxt: { color: c.primaire, fontSize: 13.5, fontWeight: '700' },
   });

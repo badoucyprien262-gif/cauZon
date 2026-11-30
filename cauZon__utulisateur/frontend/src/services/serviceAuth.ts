@@ -396,7 +396,7 @@ export const enregistrerOuVerifierAppareil = async (): Promise<DeviceVerificatio
 };
 
 /**
- * Dissocie l'un des 2 appareils actifs du compte (soumis au cooldown anti-abus de 7 jours).
+ * Dissocie l'un des 2 appareils actifs du compte (quota souple : 2 dissociations libres / 7 jours glissants).
  */
 export const dissocierAppareilUtilisateur = async (
   deviceId: string
@@ -404,6 +404,10 @@ export const dissocierAppareilUtilisateur = async (
   success: boolean;
   code?: string;
   message: string;
+  revocations_used_7d?: number;
+  revocations_limit_7d?: number;
+  revocations_remaining_7d?: number;
+  can_revoke_now?: boolean;
   next_revocation_available_at?: string | null;
 }> => {
   try {
@@ -419,6 +423,14 @@ export const dissocierAppareilUtilisateur = async (
       success: Boolean(data?.success),
       code: data?.code,
       message: data?.message || 'Appareil dissocié.',
+      revocations_used_7d:
+        typeof data?.revocations_used_7d === 'number' ? data.revocations_used_7d : undefined,
+      revocations_limit_7d:
+        typeof data?.revocations_limit_7d === 'number' ? data.revocations_limit_7d : 2,
+      revocations_remaining_7d:
+        typeof data?.revocations_remaining_7d === 'number' ? data.revocations_remaining_7d : undefined,
+      can_revoke_now:
+        typeof data?.can_revoke_now === 'boolean' ? data.can_revoke_now : undefined,
       next_revocation_available_at: data?.next_revocation_available_at ?? null,
     };
   } catch (err: any) {
@@ -427,22 +439,62 @@ export const dissocierAppareilUtilisateur = async (
 };
 
 /**
- * Liste les appareils actifs du compte connecté + état du cooldown de 7 jours.
+ * Liste les appareils actifs du compte connecté + état du quota souple (2 dissociations / 7 jours glissants).
  */
 export const listerAppareilsUtilisateur = async (): Promise<{
   devices: UserDevice[];
   currentFingerprint: string;
   canRevokeNow: boolean;
+  revocationsUsed7d: number;
+  revocationsLimit7d: number;
+  revocationsRemaining7d: number;
   nextRevocationAvailableAt: string | null;
 }> => {
   const { fingerprint } = await obtenirInfosAppareilCourant();
+  const defaut = {
+    devices: [] as UserDevice[],
+    currentFingerprint: fingerprint,
+    canRevokeNow: true,
+    revocationsUsed7d: 0,
+    revocationsLimit7d: 2,
+    revocationsRemaining7d: 2,
+    nextRevocationAvailableAt: null as string | null,
+  };
+
   try {
     const { data: { user } } = await supabase.auth.getUser();
-    if (!user) {
-      return { devices: [], currentFingerprint: fingerprint, canRevokeNow: true, nextRevocationAvailableAt: null };
+    if (!user) return defaut;
+
+    // 1. Source de vérité serveur (RPC get_device_management_status)
+    const { data: rpcData, error: rpcErr } = await supabase.rpc('get_device_management_status');
+    if (!rpcErr && rpcData && rpcData.authenticated) {
+      const limit7d = Number(rpcData.revocations_limit_7d ?? 2);
+      const used7d = Number(rpcData.revocations_used_7d ?? 0);
+      const remaining7d = Number(rpcData.revocations_remaining_7d ?? Math.max(0, limit7d - used7d));
+      const activeDevs = Array.isArray(rpcData.active_devices) ? rpcData.active_devices : [];
+
+      return {
+        devices: activeDevs.map((d: any) => ({
+          id: d.id,
+          device_name: d.device_name,
+          platform: d.platform,
+          is_active: d.is_active ?? true,
+          last_seen_at: d.last_seen_at,
+          created_at: d.created_at,
+          device_fingerprint: d.device_fingerprint,
+        })),
+        currentFingerprint: fingerprint,
+        canRevokeNow: Boolean(rpcData.can_revoke_now ?? remaining7d > 0),
+        revocationsUsed7d: used7d,
+        revocationsLimit7d: limit7d,
+        revocationsRemaining7d: remaining7d,
+        nextRevocationAvailableAt: rpcData.next_revocation_available_at ?? null,
+      };
     }
 
-    const [devRes, profRes] = await Promise.all([
+    // 2. Repli sécurisé si la migration n'est pas encore déployée côté DB
+    const sevenDaysAgoIso = new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString();
+    const [devRes, eventsRes] = await Promise.all([
       supabase
         .from('user_devices')
         .select('id, device_fingerprint, device_name, platform, is_active, last_seen_at, created_at')
@@ -450,17 +502,24 @@ export const listerAppareilsUtilisateur = async (): Promise<{
         .eq('is_active', true)
         .order('last_seen_at', { ascending: false }),
       supabase
-        .from('profiles')
-        .select('last_device_revocation_at')
-        .eq('id', user.id)
-        .maybeSingle(),
+        .from('device_revocation_events')
+        .select('revoked_at')
+        .eq('user_id', user.id)
+        .gt('revoked_at', sevenDaysAgoIso)
+        .order('revoked_at', { ascending: false }),
     ]);
 
-    const lastRev = profRes.data?.last_device_revocation_at
-      ? new Date(profRes.data.last_device_revocation_at)
-      : null;
-    const nextAllowed = lastRev ? new Date(lastRev.getTime() + 7 * 24 * 3600 * 1000) : null;
-    const canRevokeNow = !nextAllowed || nextAllowed.getTime() <= Date.now();
+    const limit7d = 2;
+    const recentEvents = !eventsRes.error && Array.isArray(eventsRes.data) ? eventsRes.data : [];
+    const used7d = recentEvents.length;
+    const remaining7d = Math.max(0, limit7d - used7d);
+    const canRevokeNow = used7d < limit7d;
+    let nextAllowedIso: string | null = null;
+    if (!canRevokeNow && recentEvents[limit7d - 1]?.revoked_at) {
+      nextAllowedIso = new Date(
+        new Date(recentEvents[limit7d - 1].revoked_at).getTime() + 7 * 24 * 3600 * 1000
+      ).toISOString();
+    }
 
     return {
       devices: ((devRes.data || []) as any[]).map((d) => ({
@@ -470,13 +529,16 @@ export const listerAppareilsUtilisateur = async (): Promise<{
         is_active: d.is_active,
         last_seen_at: d.last_seen_at,
         created_at: d.created_at,
-        ...( { device_fingerprint: d.device_fingerprint } as any ),
+        device_fingerprint: d.device_fingerprint,
       })),
       currentFingerprint: fingerprint,
       canRevokeNow,
-      nextRevocationAvailableAt: nextAllowed ? nextAllowed.toISOString() : null,
+      revocationsUsed7d: used7d,
+      revocationsLimit7d: limit7d,
+      revocationsRemaining7d: remaining7d,
+      nextRevocationAvailableAt: nextAllowedIso,
     };
   } catch (_) {
-    return { devices: [], currentFingerprint: fingerprint, canRevokeNow: true, nextRevocationAvailableAt: null };
+    return defaut;
   }
 };

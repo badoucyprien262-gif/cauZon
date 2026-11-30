@@ -1334,7 +1334,11 @@ export const resoudreSourcePdf = async (document: {
   };
 };
 
-// ─── Liens de partage rotatifs (couple user_id, document_id) ─────────────────
+// ─── Liens de partage courts et rassurants (`https://cauzon.ci/c/<code>`) ────
+
+const SHARE_BASE_URL = (
+  process.env.EXPO_PUBLIC_SHARE_BASE_URL || 'https://cauzon.ci'
+).replace(/\/+$/, '');
 
 export const genererLienPartageDocument = async (documentId: string): Promise<ShareLinkResult> => {
   try {
@@ -1347,18 +1351,18 @@ export const genererLienPartageDocument = async (documentId: string): Promise<Sh
         message: error?.message || 'Impossible de générer le lien de partage.',
       };
     }
-    const baseUrl =
-      Platform.OS === 'web' && typeof window !== 'undefined' && window.location?.origin
-        ? window.location.origin
-        : 'https://cauzon.app';
-    const sharePath = data.share_path || (data.token ? `/share/${data.token}` : undefined);
+    const shortCode = data.short_code || data.token || undefined;
+    const sharePath =
+      data.share_path ||
+      (shortCode ? `/c/${shortCode}` : undefined);
     return {
       success: Boolean(data.success),
       code: data.code,
+      short_code: shortCode,
       message: data.message,
-      token: data.token,
+      token: shortCode,
       share_path: sharePath,
-      share_url: sharePath ? `${baseUrl}${sharePath}` : undefined,
+      share_url: sharePath ? `${SHARE_BASE_URL}${sharePath}` : undefined,
       rotated_previous: Boolean(data.rotated_previous),
     };
   } catch (err: any) {

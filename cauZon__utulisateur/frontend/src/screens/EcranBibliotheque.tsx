@@ -256,6 +256,7 @@ export default function EcranBibliotheque() {
       afficherToast(res.message || "Ce document n'est plus partageable (retiré du catalogue).", 'Partage', 'info');
       return;
     }
+    const messagePartage = `📘 ${doc.titre} — Consulte ce document sur cauZon : ${res.share_url}`;
     let partageNatifEffectue = false;
     if (Platform.OS === 'web') {
       if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -265,7 +266,7 @@ export default function EcranBibliotheque() {
         try {
           await (navigator as any).share({
             title: doc.titre,
-            text: `Découvre "${doc.titre}" sur cauZon`,
+            text: `📘 ${doc.titre} — Consulte ce document sur cauZon`,
             url: res.share_url,
           });
           partageNatifEffectue = true;
@@ -275,7 +276,7 @@ export default function EcranBibliotheque() {
       try {
         await Share.share({
           title: doc.titre,
-          message: `Découvre "${doc.titre}" sur cauZon : ${res.share_url}`,
+          message: messagePartage,
           url: res.share_url,
         });
         partageNatifEffectue = true;
@@ -284,12 +285,12 @@ export default function EcranBibliotheque() {
     afficherToast(
       res.rotated_previous
         ? partageNatifEffectue
-          ? 'Nouveau lien généré et partagé ! Votre ancien lien a été remplacé.'
-          : 'Nouveau lien généré et copié ! Votre ancien lien a été remplacé.'
+          ? `Nouveau lien prêt (${res.share_url}) ! L’ancien lien a été remplacé.`
+          : `Nouveau lien copié (${res.share_url}) ! L’ancien lien a été remplacé.`
         : partageNatifEffectue
-          ? 'Lien de partage unique généré et prêt à être envoyé !'
-          : 'Lien de partage unique généré et copié !',
-      'Partage 🔗',
+          ? 'Lien cauZon prêt à être envoyé à vos camarades !'
+          : `Lien copié (${res.share_url}) ! Partagez-le facilement avec vos camarades.`,
+      'Partage cauZon',
       'succes'
     );
   };

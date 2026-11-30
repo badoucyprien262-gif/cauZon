@@ -106,6 +106,10 @@ interface AppContextType {
     success: boolean;
     code?: string;
     message: string;
+    revocations_used_7d?: number;
+    revocations_limit_7d?: number;
+    revocations_remaining_7d?: number;
+    can_revoke_now?: boolean;
     next_revocation_available_at?: string | null;
   }>;
   // Modération / Suspension

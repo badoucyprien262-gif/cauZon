@@ -6,10 +6,10 @@ import { useApp } from '../store/ContexteApp';
 import { resoudreLienPartageDocument, mapperDbDocVersDocument } from '../services/serviceDocument';
 import type { RootStackParamList } from '../navigation/NavigateurApp';
 
-type ShareRouteProp = RouteProp<RootStackParamList, 'ShareDocument'>;
+type ShareRouteProp = RouteProp<RootStackParamList, 'ShareDocument' | 'ShortShareDocument'>;
 
 /**
- * Écran de résolution des liens de partage uniques & rotatifs (/share/:token | cauzon://share/:token).
+ * Écran de résolution des liens de partage courts (`/c/:code`) et legacy (`/share/:token`).
  * Appelle la RPC `resoudre_lien_partage` et ouvre directement le document dans `DocumentViewer`.
  */
 export default function EcranLienPartage() {
@@ -18,7 +18,8 @@ export default function EcranLienPartage() {
   const { couleurs } = useApp();
   const styles = getStyles(couleurs);
 
-  const token = route.params?.token || '';
+  const params = (route.params || {}) as { code?: string; token?: string };
+  const token = (params.code || params.token || '').trim();
   const [chargement, setChargement] = useState(true);
   const [erreur, setErreur] = useState<string | null>(null);
 
