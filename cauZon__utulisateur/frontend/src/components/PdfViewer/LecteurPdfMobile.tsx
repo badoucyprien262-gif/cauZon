@@ -250,7 +250,9 @@ export const LecteurPdfMobile: React.FC<LecteurPdfMobileProps> = ({
                       onPress={onVip}
                       activeOpacity={0.88}
                     >
-                      <Text style={styles.boutonVipTexte}>👑 Abonnement (1 000 FCFA / 10 cours)</Text>
+                      <Text style={styles.boutonVipTexte}>
+                        {estAbonneVIP ? '👑 Renouveler (1 000 FCFA / 10 cours)' : '👑 Abonnement (1 000 FCFA / 10 cours)'}
+                      </Text>
                     </TouchableOpacity>
                   )}
                 </>

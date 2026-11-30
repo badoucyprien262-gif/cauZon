@@ -359,7 +359,12 @@ export const FournisseurApp: React.FC<{ children: React.ReactNode }> = ({ childr
       const abo = aboRes.data || null;
       const vipActif = Boolean(libStat?.has_active_vip || abo);
       const expireAtISO = libStat?.vip_expires_at || abo?.date_fin || null;
-      const restants = libStat?.vip_acquisitions_remaining ?? (abo ? Math.max(0, (abo.quota_documents_autorises || 10) - (abo.acquisitions_utilisees || 0)) : 0);
+      const restantsDepuisAbo = abo
+        ? Math.max(0, Number(abo.quota_documents_autorises ?? 10) - Number(abo.acquisitions_utilisees ?? 0))
+        : 0;
+      const restants = libStat?.has_active_vip
+        ? Math.max(0, Number(libStat.vip_acquisitions_remaining ?? restantsDepuisAbo))
+        : restantsDepuisAbo;
       const quotaLib = libStat?.library_quota_limit ?? profil?.library_quota_limit ?? 21;
 
       setEstVip(vipActif);
@@ -377,6 +382,7 @@ export const FournisseurApp: React.FC<{ children: React.ReactNode }> = ({ childr
           has_vip_pass: vipActif,
           vip_expiration_date: expireAtISO,
           date_affichage: expireAtISO ? new Date(expireAtISO).toLocaleDateString('fr-FR') : null,
+          vip_acquisitions_remaining: restants,
         })
       ).catch(() => {});
 
@@ -492,7 +498,12 @@ export const FournisseurApp: React.FC<{ children: React.ReactNode }> = ({ childr
             setEstVip(isActif);
             setEstAbonneVIP(isActif);
             setVipExpireAt(vipCache.vip_expiration_date);
-            if (isActif) setDateExpirationAbonnement(vipCache.date_affichage || null);
+            if (isActif) {
+              setDateExpirationAbonnement(vipCache.date_affichage || null);
+              if (typeof vipCache.vip_acquisitions_remaining === 'number' && !isNaN(vipCache.vip_acquisitions_remaining)) {
+                setCreditsAbonnementRestants(Math.max(0, vipCache.vip_acquisitions_remaining));
+              }
+            }
           }
         } catch (_) {}
       }

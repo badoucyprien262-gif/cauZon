@@ -1385,10 +1385,11 @@ export const resoudreLienPartageDocument = async (token: string): Promise<Resolv
       };
     }
 
-    if (!data.success || !data.document) {
+    const estValide = Boolean(data.success ?? data.valid);
+    if (!estValide || !data.document) {
       return {
         success: false,
-        code: data.code || 'LINK_REVOKED',
+        code: data.code || data.reason || 'LINK_REVOKED',
         message: data.message || 'Ce lien de partage a expiré ou a été remplacé par un nouveau lien.',
       };
     }

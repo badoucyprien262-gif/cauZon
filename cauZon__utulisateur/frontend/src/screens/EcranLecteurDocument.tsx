@@ -45,7 +45,7 @@ export default function EcranLecteurDocument() {
     couleurs,
     estAbonneVIP,
     creditsAbonnementRestants,
-    actualiserAbonnement,
+    chargementVip,
     rafraichirDroitsUtilisateur,
     afficherToast,
     acquisitions,
@@ -194,9 +194,7 @@ export default function EcranLecteurDocument() {
         (document as any).estVerrouille = false;
         setCleRechargement((prev) => prev + 1);
         if (onUnlock) onUnlock(document.id);
-        if (actualiserAbonnement) {
-          await actualiserAbonnement();
-        }
+        await rafraichirDroitsUtilisateur();
         afficherToast(
           res.message || 'Document ajouté à votre bibliothèque VIP. Consultable avec ou sans connexion.',
           'Acquisition Réussie ✨',
@@ -491,7 +489,11 @@ export default function EcranLecteurDocument() {
   }, []);
 
   const handleBack = () => {
-    navigation.goBack();
+    if (navigation.canGoBack()) {
+      navigation.goBack();
+    } else {
+      (navigation as any).replace('MainTabs');
+    }
   };
 
   // 🤖 Interception rigoureuse du bouton Retour physique sous Android
@@ -771,25 +773,41 @@ export default function EcranLecteurDocument() {
           <View style={styles.lockOverlayPanel}>
             <View style={styles.lockIconContainer}>
               <Ionicons
-                name={estAbonneVIP && creditsAbonnementRestants > 0 ? "sparkles" : estAbonneVIP ? "alert-circle" : "lock-closed"}
+                name={
+                  estAbonneVIP && (creditsAbonnementRestants > 0 || chargementVip)
+                    ? "sparkles"
+                    : estAbonneVIP
+                      ? "alert-circle"
+                      : "lock-closed"
+                }
                 size={20}
-                color={estAbonneVIP && creditsAbonnementRestants > 0 ? "#10B981" : estAbonneVIP ? "#F59E0B" : couleurs.accent}
+                color={
+                  estAbonneVIP && (creditsAbonnementRestants > 0 || chargementVip)
+                    ? "#10B981"
+                    : estAbonneVIP
+                      ? "#F59E0B"
+                      : couleurs.accent
+                }
               />
             </View>
             <View style={styles.lockTextContainer}>
               <Text style={styles.lockTitle}>
                 {estAbonneVIP && creditsAbonnementRestants > 0
                   ? 'Inclus dans votre abonnement'
-                  : estAbonneVIP && creditsAbonnementRestants <= 0
-                    ? 'Quota mensuel de 10 cours atteint'
-                    : `Aperçu Limité (${limiteApercuPages} p.)`}
+                  : estAbonneVIP && chargementVip
+                    ? 'Pass VIP actif'
+                    : estAbonneVIP && creditsAbonnementRestants <= 0
+                      ? 'Quota mensuel de 10 cours atteint'
+                      : `Aperçu Limité (${limiteApercuPages} p.)`}
               </Text>
               <Text style={styles.lockSubtitle}>
                 {estAbonneVIP && creditsAbonnementRestants > 0
                   ? `Feuilletage libre actif · ${creditsAbonnementRestants} crédit${creditsAbonnementRestants > 1 ? 's' : ''} restant${creditsAbonnementRestants > 1 ? 's' : ''} sur 10`
-                  : estAbonneVIP && creditsAbonnementRestants <= 0
-                    ? 'Feuilletage libre actif · Achetez pour conserver ce cours à vie.'
-                    : `Débloquez le cours complet de ${nombrePagesReel} pages.`}
+                  : estAbonneVIP && chargementVip
+                    ? 'Feuilletage libre actif · Vérification de vos crédits VIP…'
+                    : estAbonneVIP && creditsAbonnementRestants <= 0
+                      ? 'Feuilletage libre actif · Achetez ce cours à vie ou renouvelez votre Pass VIP.'
+                      : `Débloquez le cours complet de ${nombrePagesReel} pages.`}
               </Text>
             </View>
 
@@ -817,6 +835,14 @@ export default function EcranLecteurDocument() {
                     <Text style={[styles.vipBtnText, { color: couleurs.primaire }]}>Acheter ({document.prix ?? 200} F)</Text>
                   </TouchableOpacity>
                 </>
+              ) : estAbonneVIP && chargementVip ? (
+                <TouchableOpacity
+                  style={styles.buyBtn}
+                  onPress={() => ouvrirModaleAchatSecurisee(true)}
+                >
+                  <Ionicons name="cart" size={14} color={couleurs.blanc} />
+                  <Text style={styles.buyBtnText}>Acheter ({document.prix ?? 200} F)</Text>
+                </TouchableOpacity>
               ) : estAbonneVIP && creditsAbonnementRestants <= 0 ? (
                 <>
                   <TouchableOpacity

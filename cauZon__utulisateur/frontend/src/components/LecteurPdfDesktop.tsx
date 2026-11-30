@@ -646,7 +646,11 @@ const LecteurPdfDesktopInternal: React.FC<LecteurPdfProps> = ({
             🔒
           </div>
           <h2 style={{ margin: '0 0 10px 0', fontSize: '20px', fontWeight: 800, color: estSombre ? '#FFFFFF' : '#0F172A' }}>
-            {estAbonneVIP && creditsAbonnementRestants > 0 ? 'Inclus dans votre abonnement' : 'Document Verrouillé'}
+            {estAbonneVIP && creditsAbonnementRestants > 0
+              ? 'Inclus dans votre abonnement'
+              : estAbonneVIP
+                ? 'Quota mensuel de 10 cours atteint'
+                : 'Document Verrouillé'}
           </h2>
           <p style={{ margin: '0 0 24px 0', fontSize: '14px', lineHeight: '21px', color: estSombre ? '#94A3B8' : '#64748B' }}>
             {estAbonneVIP && creditsAbonnementRestants > 0
@@ -734,7 +738,7 @@ const LecteurPdfDesktopInternal: React.FC<LecteurPdfProps> = ({
                       boxShadow: '0 4px 12px rgba(245, 158, 11, 0.25)',
                     }}
                   >
-                    👑 Abonnement (1 000 F)
+                    {estAbonneVIP ? '👑 Renouveler (1 000 F)' : '👑 Abonnement (1 000 F)'}
                   </button>
                 )}
               </>

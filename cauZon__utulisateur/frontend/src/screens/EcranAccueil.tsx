@@ -627,20 +627,39 @@ export default function EcranAccueil() {
         afficherToast(res.message || 'Impossible de générer le lien de partage.', 'Partage', 'erreur');
         return;
       }
-      if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(res.share_url).catch(() => {});
+      let partageNatifEffectue = false;
+      if (Platform.OS === 'web') {
+        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(res.share_url).catch(() => {});
+        }
+        if (typeof navigator !== 'undefined' && typeof (navigator as any).share === 'function') {
+          try {
+            await (navigator as any).share({
+              title: doc.titre,
+              text: `Découvre "${doc.titre}" sur cauZon`,
+              url: res.share_url,
+            });
+            partageNatifEffectue = true;
+          } catch (_) {}
+        }
+      } else {
+        try {
+          await Share.share({
+            title: doc.titre,
+            message: `Découvre "${doc.titre}" sur cauZon : ${res.share_url}`,
+            url: res.share_url,
+          });
+          partageNatifEffectue = true;
+        } catch (_) {}
       }
-      try {
-        await Share.share({
-          title: doc.titre,
-          message: `Découvre "${doc.titre}" sur cauZon : ${res.share_url}`,
-          url: res.share_url,
-        });
-      } catch (_) {}
       afficherToast(
         res.rotated_previous
-          ? 'Nouveau lien généré et copié ! Votre ancien lien pour ce document a été remplacé.'
-          : 'Lien de partage unique généré et copié !',
+          ? partageNatifEffectue
+            ? 'Nouveau lien généré et partagé ! Votre ancien lien pour ce document a été remplacé.'
+            : 'Nouveau lien généré et copié ! Votre ancien lien pour ce document a été remplacé.'
+          : partageNatifEffectue
+            ? 'Lien de partage unique généré et prêt à être envoyé !'
+            : 'Lien de partage unique généré et copié !',
         'Lien de partage 🔗',
         'succes'
       );

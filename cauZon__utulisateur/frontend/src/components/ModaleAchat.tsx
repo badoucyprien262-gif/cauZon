@@ -75,6 +75,7 @@ export default function ModaleAchat({
     afficherToast,
     rafraichirDroitsUtilisateur,
     creditsAbonnementRestants,
+    chargementVip,
   } = useApp();
   const styles = getStyles(couleurs);
 
@@ -85,7 +86,7 @@ export default function ModaleAchat({
   const lotCount = isLotMode ? documentsLot!.length : 1;
   const estVipActif = estVip || estAbonneVIP;
   const isVipMode = !isLotMode && estVipActif && creditsAbonnementRestants > 0 && !forcerAchatPermanent;
-  const estVipSansCredits = !isLotMode && estVipActif && creditsAbonnementRestants <= 0;
+  const estVipSansCredits = !isLotMode && estVipActif && !chargementVip && creditsAbonnementRestants <= 0;
 
   const prixUnitaire =
     typeof documentPrix === 'number' && documentPrix > 0

@@ -22,8 +22,19 @@ import { prechargerDonneesAccueil } from './src/services/serviceDocument';
 import { chargerScriptGoogleGsi } from './src/services/serviceGoogleOneTap';
 
 
+const webOrigin =
+  Platform.OS === 'web' && typeof window !== 'undefined' && window.location?.origin
+    ? window.location.origin
+    : null;
+
 const linkingConfig = {
-  prefixes: ['https://cauzon.app', 'https://app.cauzon.ci', 'cauzon://', 'exp://'],
+  prefixes: [
+    ...(webOrigin ? [webOrigin] : []),
+    'https://cauzon.app',
+    'https://app.cauzon.ci',
+    'cauzon://',
+    'exp://',
+  ],
   config: {
     screens: {
       MainTabs: {
