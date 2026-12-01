@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { StyleSheet, Text, View, ActivityIndicator, TouchableOpacity, SafeAreaView } from 'react-native';
+import { StyleSheet, Text, View, ActivityIndicator, TouchableOpacity, SafeAreaView, Platform } from 'react-native';
 import { useNavigation, useRoute, RouteProp } from '@react-navigation/native';
 import { Ionicons } from '../components/AppIcon';
 import { useApp } from '../store/ContexteApp';
@@ -10,12 +10,14 @@ type ShareRouteProp = RouteProp<RootStackParamList, 'ShareDocument' | 'ShortShar
 
 /**
  * Écran de résolution des liens de partage courts (`/c/:code`) et legacy (`/share/:token`).
- * Appelle la RPC `resoudre_lien_partage` et ouvre directement le document dans `DocumentViewer`.
+ * Isolation stricte : résout uniquement les métadonnées publiques via `resoudre_lien_partage`,
+ * attend la vérification de la session réelle de l'appareil courant (`sessionVerifiee`),
+ * puis ouvre `DocumentViewer` sans jamais transmettre de privilège d'accès issu du partage.
  */
 export default function EcranLienPartage() {
   const navigation = useNavigation<any>();
   const route = useRoute<ShareRouteProp>();
-  const { couleurs } = useApp();
+  const { couleurs, sessionVerifiee } = useApp();
   const styles = getStyles(couleurs);
 
   const params = (route.params || {}) as { code?: string; token?: string };
@@ -24,6 +26,7 @@ export default function EcranLienPartage() {
   const [erreur, setErreur] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!sessionVerifiee) return;
     let mounted = true;
     (async () => {
       setChargement(true);
@@ -33,7 +36,24 @@ export default function EcranLienPartage() {
 
       if (res.success && res.document) {
         const mapped = mapperDbDocVersDocument(res.document);
-        navigation.replace('DocumentViewer', { document: mapped });
+        // Nettoyage défensif : un lien partagé ne porte JAMAIS de statut VIP/acquis/importé
+        const docPublicSanitize = {
+          ...mapped,
+          estVerrouille: true,
+          is_vip_consultation: false,
+          library_type: undefined,
+          source_type: undefined,
+          library_item_id: undefined,
+          expires_at: null,
+          estImporte: false,
+        };
+        if (Platform.OS === 'web' && typeof document !== 'undefined' && docPublicSanitize.titre) {
+          document.title = `${docPublicSanitize.titre} — cauZon`;
+        }
+        navigation.replace('DocumentViewer', {
+          document: docPublicSanitize,
+          depuisLienPartage: true,
+        });
       } else {
         setErreur(
           res.message ||
@@ -46,7 +66,7 @@ export default function EcranLienPartage() {
     return () => {
       mounted = false;
     };
-  }, [token, navigation]);
+  }, [token, navigation, sessionVerifiee]);
 
   return (
     <SafeAreaView style={styles.container}>

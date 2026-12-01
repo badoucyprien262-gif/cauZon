@@ -1,19 +1,15 @@
 {
   "cleanUrls": false,
   "trailingSlash": false,
-  "redirects": [
+  "rewrites": [
     {
       "source": "/c/:code",
-      "destination": "https://app.cauzon.ci/c/:code",
-      "permanent": false
+      "destination": "/api/share-preview?code=:code"
     },
     {
       "source": "/share/:token",
-      "destination": "https://app.cauzon.ci/share/:token",
-      "permanent": false
-    }
-  ],
-  "rewrites": [
+      "destination": "/api/share-preview?token=:token"
+    },
     {
       "source": "/google0a16ebf370de0768.html",
       "destination": "/google0a16ebf370de0768.html"

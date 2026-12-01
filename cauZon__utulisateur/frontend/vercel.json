@@ -95,6 +95,32 @@
       "destination": "/$1.css"
     },
     {
+      "source": "/api/(.*)",
+      "destination": "/api/$1"
+    },
+    {
+      "source": "/c/:code",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": ".*([Ww]hats[Aa]pp|[Ff]acebook[Ee]xternal[Hh]it|[Ff]acebot|[Mm]eta-[Ee]xternal|[Tt]witter[Bb]ot|[Tt]elegram[Bb]ot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Dd]iscordbot|[Aa]pplebot|[Gg]ooglebot|[Bb]ingbot|[Pp]interest|[Ee]mbedly|[Ss]kype[Uu]ri[Pp]review|[Vv]iber|[Ss]ignal|[Vv][Kk][Ss]hare).*"
+        }
+      ],
+      "destination": "/api/share-preview?code=:code"
+    },
+    {
+      "source": "/share/:token",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": ".*([Ww]hats[Aa]pp|[Ff]acebook[Ee]xternal[Hh]it|[Ff]acebot|[Mm]eta-[Ee]xternal|[Tt]witter[Bb]ot|[Tt]elegram[Bb]ot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Dd]iscordbot|[Aa]pplebot|[Gg]ooglebot|[Bb]ingbot|[Pp]interest|[Ee]mbedly|[Ss]kype[Uu]ri[Pp]review|[Vv]iber|[Ss]ignal|[Vv][Kk][Ss]hare).*"
+        }
+      ],
+      "destination": "/api/share-preview?token=:token"
+    },
+    {
       "source": "/c/:code",
       "destination": "/index.html"
     },

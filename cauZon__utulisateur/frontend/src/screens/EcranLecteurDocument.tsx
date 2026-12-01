@@ -108,57 +108,59 @@ export default function EcranLecteurDocument() {
     (document as any).cloud_path
   );
 
-  // Détection si le document est ouvert ou acquis au titre de la formule VIP
-  const acqDoc = acquisitions?.find((a: any) => a.id === document.id || a.document_id === document.id);
+  // Isolation stricte de la session courante (aucun héritage de privilèges sans compte authentifié)
+  const estSessionAuthentifiee = Boolean(utilisateur?.id && estConnecteGoogle);
+  const estAbonneVIPReel = estSessionAuthentifiee && estAbonneVIP;
+  const estDepuisLienPartage = Boolean((route.params as any)?.depuisLienPartage);
+
+  // Détection si le document est ouvert ou acquis au titre de la formule VIP (uniquement pour le compte connecté)
+  const acqDoc = estSessionAuthentifiee
+    ? acquisitions?.find((a: any) => a.id === document.id || a.document_id === document.id)
+    : undefined;
   const estAuTitreVip = Boolean(
-    (document as any).is_vip_consultation ||
-    docParams.is_vip_consultation ||
-    acqDoc?.is_vip_consultation
-  );
+    estSessionAuthentifiee &&
+      !estDepuisLienPartage &&
+      ((document as any).is_vip_consultation || docParams.is_vip_consultation)
+  ) || Boolean(acqDoc?.is_vip_consultation);
 
   // 📶 Détection stricte de l'état réseau (Web & Mobile)
   const estHorsLigne = !estEnLigne || (Platform.OS === 'web' && typeof navigator !== 'undefined' && !navigator.onLine);
 
-  // Détection si le document a été transmis comme déjà débloqué (ex: depuis la Bibliothèque locale)
-  const estMarqueDebloque = Boolean(
-    (docParams as any).estVerrouille === false ||
-    (route.params as any)?.estVerrouille === false ||
-    (docParams as any)?.depuisBibliotheque ||
-    (route.params as any)?.depuisBibliotheque
-  );
-
-  // Propre publication du posteur : lecture complète libre sans modale d'achat ni possibilité d'auto-achat
+  // Propre publication du posteur : lecture complète libre uniquement pour le compte authentifié auteur
   const authorIdDoc = (document as any).author_id || docParams.author_id || null;
-  const estAuteurDuDocument = Boolean(utilisateur?.id && authorIdDoc && utilisateur.id === authorIdDoc);
+  const estAuteurDuDocument = Boolean(estSessionAuthentifiee && authorIdDoc && utilisateur.id === authorIdDoc);
 
-  // Règle d'étanchéité stricte (séparation nette permanent vs VIP actif vs VIP expiré) :
+  // Règle d'étanchéité stricte (séparation nette permanent vs VIP actif vs VIP expiré, toujours liée au compte courant) :
   const estAcheteDefinitivement =
-    permanentDocIds.includes(document.id) || permanentDocIds.includes(docParams.id);
+    estSessionAuthentifiee &&
+    (permanentDocIds.includes(document.id) || permanentDocIds.includes(docParams.id));
   const estVipActifEnBiblio =
-    vipActiveDocIds.includes(document.id) || vipActiveDocIds.includes(docParams.id);
-  const expiresAtDoc = (document as any).expires_at || docParams.expires_at || acqDoc?.expires_at || null;
+    estSessionAuthentifiee &&
+    (vipActiveDocIds.includes(document.id) || vipActiveDocIds.includes(docParams.id));
+  const expiresAtDoc = acqDoc?.expires_at || (!estDepuisLienPartage ? ((document as any).expires_at || docParams.expires_at) : null) || null;
   const estVipExpire =
+    estSessionAuthentifiee &&
     !estAuteurDuDocument &&
     !estAcheteDefinitivement &&
     !estDocumentImporte &&
     estAuTitreVip &&
-    !estAbonneVIP &&
+    !estAbonneVIPReel &&
     (!expiresAtDoc || new Date(expiresAtDoc).getTime() <= Date.now());
 
-  // Document réellement acquis & actif (propre publication, import perso, achat permanent, ou VIP actif)
+  // Document réellement acquis & actif (propre publication, import perso connecté, achat permanent, ou VIP actif du compte courant)
   const estDejaAcquis = Boolean(
     estAuteurDuDocument ||
-    estDocumentImporte ||
+    (estDocumentImporte && estSessionAuthentifiee) ||
     estAcheteDefinitivement ||
     estVipActifEnBiblio ||
-    (estAuTitreVip && estAbonneVIP)
+    (estAuTitreVip && estAbonneVIPReel)
   );
 
-  // Tant que le Pass VIP est actif (ou que c'est sa propre publication), le défilement est 100 % libre sans coupure
+  // Tant que le Pass VIP du compte courant est actif (ou propre publication), le défilement est libre ; sinon aperçu verrouillé
   const estVerrouille =
     !estAuteurDuDocument &&
-    !estDocumentImporte &&
-    (estVipExpire || (document.prix > 0 && !estDejaAcquis && !estAbonneVIP));
+    !(estDocumentImporte && estSessionAuthentifiee) &&
+    (estVipExpire || (document.prix > 0 && !estDejaAcquis && !estAbonneVIPReel));
   const afficherBanniereAcquisition = !estDejaAcquis && !estAuteurDuDocument;
 
   const idDocumentCourant = getCleCacheDocument({
@@ -169,7 +171,10 @@ export default function EcranLecteurDocument() {
     est_importe: estDocumentImporte,
     source_type: (document as any).source_type || docParams.source_type,
   });
-  const sourceInitialeCache = !estVipExpire ? sourceCacheMemoire.get(idDocumentCourant) : undefined;
+  const cleCacheScope = idDocumentCourant ? `${utilisateur?.id || 'anon'}:${idDocumentCourant}` : '';
+  const sourceInitialeCache = !estVipExpire && estDejaAcquis && cleCacheScope
+    ? sourceCacheMemoire.get(cleCacheScope)
+    : undefined;
   const sourcePreteEnCache = Boolean(sourceInitialeCache?.source && (Date.now() - sourceInitialeCache.timestamp < 3600000));
 
   const [modaleAchatVisible, setModaleAchatVisible] = useState(false);
@@ -181,9 +186,21 @@ export default function EcranLecteurDocument() {
   const [acquisitionEnCours, setAcquisitionEnCours] = useState(false);
   const [erreurCode, setErreurCode] = useState<string>('');
 
-  // 🎯 Action d'Acquisition via abonnement étudiant (10 cours / 30 jours)
+  // 🎯 Action d'Acquisition via abonnement étudiant (10 cours / 30 jours) — exige un compte authentifié
   const gererAcquisitionAbonnement = async () => {
     if (acquisitionEnCours) return;
+    const eligible = await verifierEligibiliteAchat({
+      utilisateur,
+      estConnecteGoogle,
+      afficherToast,
+      onDeclencherAuth: () => {
+        setMotifConnexion('vip');
+        setModaleConnexionVisible(true);
+      },
+      motif: 'vip',
+    });
+    if (!eligible) return;
+
     setAcquisitionEnCours(true);
     try {
       const { acquerirDocumentVIP } = await import('../services/serviceDocument');
@@ -315,8 +332,8 @@ export default function EcranLecteurDocument() {
 
         const idDoc = idDocumentCourant;
 
-        // 1. Espace privé Web (IndexedDB) : lecture instantanée sans re-télécharger
-        if (Platform.OS === 'web' && idDoc) {
+        // 1. Espace privé Web (IndexedDB) : lecture instantanée UNIQUEMENT si le compte courant détient réellement ce document
+        if (Platform.OS === 'web' && idDoc && estDejaAcquis) {
           const blobUrlLocal = await recupererUrlBlobPdf(idDoc);
           if (blobUrlLocal) {
             if (estMonte) {
@@ -339,23 +356,25 @@ export default function EcranLecteurDocument() {
           }
         }
 
-        // 2. Résolution transparente de la source sécurisée
+        // 2. Résolution transparente de la source sécurisée (toujours évaluée sur la session réelle courante)
         const resolution = await resoudreSourcePdf({
           id: document.id || docParams.id,
-          library_item_id: (document as any).library_item_id || docParams.library_item_id,
-          source_type: (document as any).source_type || docParams.source_type,
-          library_type: (document as any).library_type || docParams.library_type || (estAuTitreVip ? 'vip' : undefined),
+          library_item_id: estSessionAuthentifiee ? ((document as any).library_item_id || docParams.library_item_id) : undefined,
+          source_type: estSessionAuthentifiee ? ((document as any).source_type || docParams.source_type) : undefined,
+          library_type: estSessionAuthentifiee
+            ? (estAcheteDefinitivement ? 'permanent' : estVipActifEnBiblio ? 'vip' : (estAuTitreVip ? 'vip' : undefined))
+            : undefined,
           expires_at: expiresAtDoc,
-          hasActiveVip: estAbonneVIP,
+          hasActiveVip: estAbonneVIPReel,
           author_id: authorIdDoc,
-          currentUserId: utilisateur?.id || null,
-          est_importe: estDocumentImporte,
+          currentUserId: estSessionAuthentifiee ? utilisateur?.id : null,
+          est_importe: estDocumentImporte && estSessionAuthentifiee,
           titre: document.titre || docParams.titre,
           file_key: (document as any).file_key || docParams.file_key,
           storage_provider: (document as any).storage_provider || docParams.storage_provider,
           file_path: cloudPathNettoye || (document as any).file_path || docParams.file_path,
-          cheminLocal: cheminLocalPhysique,
-          local_uri: estWeb ? '' : ((document as any).local_uri || docParams.local_uri),
+          cheminLocal: estDejaAcquis ? cheminLocalPhysique : '',
+          local_uri: estWeb || !estDejaAcquis ? '' : ((document as any).local_uri || docParams.local_uri),
           cloud_path: cloudPathNettoye || (document as any).cloud_path || docParams.cloud_path,
         });
 
@@ -397,7 +416,17 @@ export default function EcranLecteurDocument() {
 
     preparerSource();
     return () => { estMonte = false; };
-  }, [cheminBrut, estDocumentImporte, cleRechargement, estHorsLigne, estVipExpire, estAbonneVIP]);
+  }, [
+    cheminBrut,
+    estDocumentImporte,
+    cleRechargement,
+    estHorsLigne,
+    estVipExpire,
+    estAbonneVIPReel,
+    estSessionAuthentifiee,
+    estDejaAcquis,
+    utilisateur?.id,
+  ]);
 
   // Synchronisation du nombre réel de pages et réceptions des messages sur Web
   useEffect(() => {
@@ -416,7 +445,7 @@ export default function EcranLecteurDocument() {
                 });
               }
             } else if (data.type === 'buy') {
-              ouvrirModaleAchatSecurisee(estAbonneVIP);
+              ouvrirModaleAchatSecurisee(estAbonneVIPReel);
             } else if (data.type === 'vip') {
               ouvrirModaleVipSecurisee();
             }
@@ -428,7 +457,7 @@ export default function EcranLecteurDocument() {
       window.addEventListener('message', handleWebMessage);
       return () => window.removeEventListener('message', handleWebMessage);
     }
-  }, []);
+  }, [estAbonneVIPReel, estSessionAuthentifiee, estAuteurDuDocument, utilisateur?.id]);
 
   // Gestion de la Rotation : Verrouillage strict en Portrait par défaut,
   // et capteurs dynamiques actifs UNIQUEMENT si le mode paysage est activé par le bouton
@@ -672,10 +701,10 @@ export default function EcranLecteurDocument() {
               prix={document.prix}
               estSombre={couleurs.estSombre}
               scale={zoomMobileActif}
-              estAbonneVIP={estAbonneVIP}
-              creditsAbonnementRestants={creditsAbonnementRestants}
+              estAbonneVIP={estAbonneVIPReel}
+              creditsAbonnementRestants={estAbonneVIPReel ? creditsAbonnementRestants : 0}
               onAcquerir={gererAcquisitionAbonnement}
-              onAcheter={() => ouvrirModaleAchatSecurisee(estAbonneVIP)}
+              onAcheter={() => ouvrirModaleAchatSecurisee(estAbonneVIPReel)}
               onVip={ouvrirModaleVipSecurisee}
               onFermer={handleBack}
               onPageChange={(current, total) => {
@@ -774,17 +803,17 @@ export default function EcranLecteurDocument() {
             <View style={styles.lockIconContainer}>
               <Ionicons
                 name={
-                  estAbonneVIP && (creditsAbonnementRestants > 0 || chargementVip)
+                  estAbonneVIPReel && (creditsAbonnementRestants > 0 || chargementVip)
                     ? "sparkles"
-                    : estAbonneVIP
+                    : estAbonneVIPReel
                       ? "alert-circle"
                       : "lock-closed"
                 }
                 size={20}
                 color={
-                  estAbonneVIP && (creditsAbonnementRestants > 0 || chargementVip)
+                  estAbonneVIPReel && (creditsAbonnementRestants > 0 || chargementVip)
                     ? "#10B981"
-                    : estAbonneVIP
+                    : estAbonneVIPReel
                       ? "#F59E0B"
                       : couleurs.accent
                 }
@@ -792,27 +821,29 @@ export default function EcranLecteurDocument() {
             </View>
             <View style={styles.lockTextContainer}>
               <Text style={styles.lockTitle}>
-                {estAbonneVIP && creditsAbonnementRestants > 0
+                {estAbonneVIPReel && creditsAbonnementRestants > 0
                   ? 'Inclus dans votre abonnement'
-                  : estAbonneVIP && chargementVip
+                  : estAbonneVIPReel && chargementVip
                     ? 'Pass VIP actif'
-                    : estAbonneVIP && creditsAbonnementRestants <= 0
+                    : estAbonneVIPReel && creditsAbonnementRestants <= 0
                       ? 'Quota mensuel de 10 cours atteint'
                       : `Aperçu Limité (${limiteApercuPages} p.)`}
               </Text>
               <Text style={styles.lockSubtitle}>
-                {estAbonneVIP && creditsAbonnementRestants > 0
+                {estAbonneVIPReel && creditsAbonnementRestants > 0
                   ? `Feuilletage libre actif · ${creditsAbonnementRestants} crédit${creditsAbonnementRestants > 1 ? 's' : ''} restant${creditsAbonnementRestants > 1 ? 's' : ''} sur 10`
-                  : estAbonneVIP && chargementVip
+                  : estAbonneVIPReel && chargementVip
                     ? 'Feuilletage libre actif · Vérification de vos crédits VIP…'
-                    : estAbonneVIP && creditsAbonnementRestants <= 0
+                    : estAbonneVIPReel && creditsAbonnementRestants <= 0
                       ? 'Feuilletage libre actif · Achetez ce cours à vie ou renouvelez votre Pass VIP.'
-                      : `Débloquez le cours complet de ${nombrePagesReel} pages.`}
+                      : !estSessionAuthentifiee
+                        ? `Connectez-vous pour acquérir ou acheter ce cours (${nombrePagesReel} pages).`
+                        : `Débloquez le cours complet de ${nombrePagesReel} pages.`}
               </Text>
             </View>
 
             <View style={styles.ctaContainer}>
-              {estAbonneVIP && creditsAbonnementRestants > 0 ? (
+              {estAbonneVIPReel && creditsAbonnementRestants > 0 ? (
                 <>
                   <TouchableOpacity
                     style={[styles.buyBtn, { backgroundColor: '#10B981' }]}
@@ -835,7 +866,7 @@ export default function EcranLecteurDocument() {
                     <Text style={[styles.vipBtnText, { color: couleurs.primaire }]}>Acheter ({document.prix ?? 200} F)</Text>
                   </TouchableOpacity>
                 </>
-              ) : estAbonneVIP && chargementVip ? (
+              ) : estAbonneVIPReel && chargementVip ? (
                 <TouchableOpacity
                   style={styles.buyBtn}
                   onPress={() => ouvrirModaleAchatSecurisee(true)}
@@ -843,7 +874,7 @@ export default function EcranLecteurDocument() {
                   <Ionicons name="cart" size={14} color={couleurs.blanc} />
                   <Text style={styles.buyBtnText}>Acheter ({document.prix ?? 200} F)</Text>
                 </TouchableOpacity>
-              ) : estAbonneVIP && creditsAbonnementRestants <= 0 ? (
+              ) : estAbonneVIPReel && creditsAbonnementRestants <= 0 ? (
                 <>
                   <TouchableOpacity
                     style={styles.buyBtn}

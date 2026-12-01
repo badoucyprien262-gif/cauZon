@@ -8,6 +8,7 @@ import {
   fetchStatutBibliotheque,
   chargerBibliothequeLocale,
   chargerDocumentsImportes,
+  viderCacheSourcesPdf,
 } from '../services/serviceDocument';
 import {
   connexionAvecGoogle,
@@ -383,6 +384,7 @@ export const FournisseurApp: React.FC<{ children: React.ReactNode }> = ({ childr
       AsyncStorage.setItem(
         'cauzon_vip_status',
         JSON.stringify({
+          user_id: user.id,
           has_vip_pass: vipActif,
           vip_expiration_date: expireAtISO,
           date_affichage: expireAtISO ? new Date(expireAtISO).toLocaleDateString('fr-FR') : null,
@@ -393,6 +395,7 @@ export const FournisseurApp: React.FC<{ children: React.ReactNode }> = ({ childr
       AsyncStorage.setItem(
         'cauzon_storage_status',
         JSON.stringify({
+          user_id: user.id,
           has_extended_storage: quotaLib > 21,
           storage_limit: quotaLib,
         })
@@ -462,42 +465,115 @@ export const FournisseurApp: React.FC<{ children: React.ReactNode }> = ({ childr
     await Promise.all([chargerStatutVIP(), chargerAcquisitionsReelles()]);
   }, [chargerStatutVIP, chargerAcquisitionsReelles]);
 
-  const chargerProfilLocal = async () => {
+  const CLES_SESSION_UTILISATEUR = [
+    STORAGE_KEY_PHOTO,
+    STORAGE_KEY_NOM,
+    'cauzon_user_session',
+    'cauzon_vip_status',
+    'cauzon_storage_status',
+    'cauzon_local_library_cache',
+    'cauzon_documents_importes_cache',
+    '@cauzon_docs_debloques',
+    'CAUZON_PUSH_TOKEN',
+  ];
+
+  const purgerCachesSessionUtilisateur = useCallback(async () => {
+    viderCacheSourcesPdf();
+    await AsyncStorage.multiRemove(CLES_SESSION_UTILISATEUR).catch(() => {});
+    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+      try {
+        CLES_SESSION_UTILISATEUR.forEach((cle) => window.localStorage.removeItem(cle));
+      } catch (_) {}
+    }
+  }, []);
+
+  const reinitialiserEtatAnonyme = useCallback(
+    (purgerCache: boolean) => {
+      setEstConnecteGoogle(false);
+      setUtilisateur(null);
+      setEmailUtilisateur('');
+      setNomUtilisateur('Étudiant cauZon');
+      setPhotoProfil('avatar-1');
+      setEstVip(false);
+      setEstAbonneVIP(false);
+      setDateExpirationAbonnement(null);
+      setVipExpireAt(null);
+      setCreditsAbonnementRestants(0);
+      setAbonnementActif(null);
+      setAStockageEtendu(false);
+      setLimiteStockage(21);
+      setLibraryStatus(null);
+      setDocsDebloquesIds([]);
+      setPermanentDocIds([]);
+      setVipActiveDocIds([]);
+      setVipExpiredDocIds([]);
+      setAcquisitions([]);
+      setDocumentsImportes([]);
+      setAppareilBloque(false);
+      setInfoBlocageAppareil(null);
+      setAppareilCourantId(null);
+      setEstSuspendu(false);
+      setDateFinSuspension(null);
+      setMotifSuspension(null);
+      if (purgerCache) {
+        purgerCachesSessionUtilisateur().catch(() => {});
+      }
+    },
+    [purgerCachesSessionUtilisateur]
+  );
+
+  const chargerThemeLocal = async () => {
+    try {
+      const savedTheme = (await AsyncStorage.getItem(STORAGE_KEY_THEME)) as PreferenceTheme | null;
+      if (savedTheme === 'clair' || savedTheme === 'sombre' || savedTheme === 'systeme') {
+        setPreferenceTheme(savedTheme);
+      }
+    } catch (_) {}
+    setThemeCharge(true);
+  };
+
+  /**
+   * Restaure le profil local UNIQUEMENT en mode hors-ligne vérifié et uniquement
+   * si les caches locaux correspondent strictement au même `user_id`.
+   * En ligne, `supabase.auth.getSession()` est l'unique source de vérité.
+   */
+  const chargerProfilLocalHorsLigne = async () => {
     try {
       const stored = await AsyncStorage.multiGet([
         STORAGE_KEY_PHOTO,
         STORAGE_KEY_NOM,
         'cauzon_vip_status',
         'cauzon_storage_status',
-        STORAGE_KEY_THEME,
         'cauzon_user_session',
       ]);
       const photo = stored[0][1];
       const nom = stored[1][1];
-      const savedTheme = stored[4]?.[1] as PreferenceTheme | null;
-      const savedUser = stored[5]?.[1];
+      const savedUser = stored[4]?.[1];
 
-      if (photo) setPhotoProfil(photo);
-      if (nom) setNomUtilisateur(nom);
+      let cachedUserId: string | null = null;
       if (savedUser) {
         try {
           const userObj = JSON.parse(savedUser);
           if (userObj?.id) {
+            cachedUserId = String(userObj.id);
             setUtilisateur(userObj);
             setEstConnecteGoogle(true);
             if (userObj.email) setEmailUtilisateur(userObj.email);
+            if (photo) setPhotoProfil(photo);
+            if (nom) setNomUtilisateur(nom);
           }
         } catch (_) {}
       }
-      if (savedTheme === 'clair' || savedTheme === 'sombre' || savedTheme === 'systeme') {
-        setPreferenceTheme(savedTheme);
+
+      if (!cachedUserId) {
+        reinitialiserEtatAnonyme(false);
+        return;
       }
-      setThemeCharge(true);
 
       if (stored[2][1]) {
         try {
           const vipCache = JSON.parse(stored[2][1]);
-          if (vipCache.has_vip_pass && vipCache.vip_expiration_date) {
+          if (vipCache.user_id === cachedUserId && vipCache.has_vip_pass && vipCache.vip_expiration_date) {
             const isActif = Date.now() <= new Date(vipCache.vip_expiration_date).getTime();
             setEstVip(isActif);
             setEstAbonneVIP(isActif);
@@ -515,9 +591,11 @@ export const FournisseurApp: React.FC<{ children: React.ReactNode }> = ({ childr
       if (stored[3][1]) {
         try {
           const stCache = JSON.parse(stored[3][1]);
-          const lim = Number(stCache.storage_limit) >= 21 ? Number(stCache.storage_limit) : 21;
-          setLimiteStockage(lim);
-          setAStockageEtendu(lim > 21);
+          if (stCache.user_id === cachedUserId) {
+            const lim = Number(stCache.storage_limit) >= 21 ? Number(stCache.storage_limit) : 21;
+            setLimiteStockage(lim);
+            setAStockageEtendu(lim > 21);
+          }
         } catch (_) {}
       }
 
@@ -526,13 +604,12 @@ export const FournisseurApp: React.FC<{ children: React.ReactNode }> = ({ childr
         const cachedIds = JSON.parse(cachedIdsStr);
         if (Array.isArray(cachedIds)) setDocsDebloquesIds(cachedIds);
       }
-    } catch (_) {
-      setThemeCharge(true);
-    }
+    } catch (_) {}
   };
 
   // ── Initialisation globale & écouteur Auth ─────────────────────────────────
   const initialiserDoneRef = useRef(false);
+  const dernierUidRef = useRef<string | null>(null);
   useEffect(() => {
     if (initialiserDoneRef.current) return;
     initialiserDoneRef.current = true;
@@ -549,6 +626,12 @@ export const FournisseurApp: React.FC<{ children: React.ReactNode }> = ({ childr
     }, 4000);
 
     const appliquerSessionActive = async (user: any) => {
+      // Si changement de compte sur le même appareil, purger immédiatement tout état de l'ancien compte
+      if (dernierUidRef.current && dernierUidRef.current !== user.id) {
+        reinitialiserEtatAnonyme(true);
+      }
+      dernierUidRef.current = user.id;
+
       setEstConnecteGoogle(true);
       if (user.email) setEmailUtilisateur(user.email);
       setUtilisateur(user);
@@ -580,7 +663,7 @@ export const FournisseurApp: React.FC<{ children: React.ReactNode }> = ({ childr
 
     const initialiserApplication = async () => {
       try {
-        await chargerProfilLocal();
+        await chargerThemeLocal();
         let connecte = true;
         try {
           connecte = await verifierConnexionReseauRapide();
@@ -588,6 +671,7 @@ export const FournisseurApp: React.FC<{ children: React.ReactNode }> = ({ childr
         setEstEnLigne(connecte);
 
         if (!connecte) {
+          await chargerProfilLocalHorsLigne();
           const docsLocaux = await chargerBibliothequeLocale();
           setAcquisitions(docsLocaux.filter((d) => !d.est_importe));
           setDocumentsImportes(docsLocaux.filter((d) => d.est_importe));
@@ -649,11 +733,9 @@ export const FournisseurApp: React.FC<{ children: React.ReactNode }> = ({ childr
         if (session?.user) {
           await appliquerSessionActive(session.user);
         } else {
-          setUtilisateur(null);
-          setEstConnecteGoogle(false);
-          setAppareilBloque(false);
-          setInfoBlocageAppareil(null);
-          AsyncStorage.removeItem('cauzon_user_session').catch(() => {});
+          // Aucune session active : isolation totale (zéro héritage VIP, profil ou bibliothèque d'un compte antérieur)
+          dernierUidRef.current = null;
+          reinitialiserEtatAnonyme(true);
           setChargementVip(false);
           setChargementStockage(false);
           setChargementAuth(false);
@@ -668,29 +750,8 @@ export const FournisseurApp: React.FC<{ children: React.ReactNode }> = ({ childr
           if ((event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') && nextSession?.user) {
             await appliquerSessionActive(nextSession.user);
           } else if (event === 'SIGNED_OUT') {
-            setEstConnecteGoogle(false);
-            setUtilisateur(null);
-            setEmailUtilisateur('');
-            setNomUtilisateur('Étudiant cauZon');
-            setPhotoProfil('avatar-1');
-            setEstVip(false);
-            setEstAbonneVIP(false);
-            setDateExpirationAbonnement(null);
-            setVipExpireAt(null);
-            setCreditsAbonnementRestants(0);
-            setAbonnementActif(null);
-            setAStockageEtendu(false);
-            setLimiteStockage(21);
-            setLibraryStatus(null);
-            setDocsDebloquesIds([]);
-            setPermanentDocIds([]);
-            setVipActiveDocIds([]);
-            setVipExpiredDocIds([]);
-            setAcquisitions([]);
-            setDocumentsImportes([]);
-            setAppareilBloque(false);
-            setInfoBlocageAppareil(null);
-            setAppareilCourantId(null);
+            dernierUidRef.current = null;
+            reinitialiserEtatAnonyme(true);
             setChargementAuth(false);
             setSessionVerifiee(true);
           }
@@ -859,49 +920,10 @@ export const FournisseurApp: React.FC<{ children: React.ReactNode }> = ({ childr
   };
 
   const deconnexion = async () => {
-    setEstConnecteGoogle(false);
-    setUtilisateur(null);
-    setEmailUtilisateur('');
-    setNomUtilisateur('Étudiant cauZon');
-    setPhotoProfil('avatar-1');
-    setEstVip(false);
-    setEstAbonneVIP(false);
-    setDateExpirationAbonnement(null);
-    setVipExpireAt(null);
-    setCreditsAbonnementRestants(0);
-    setAbonnementActif(null);
-    setAStockageEtendu(false);
-    setLimiteStockage(21);
-    setLibraryStatus(null);
-    setDocsDebloquesIds([]);
-    setPermanentDocIds([]);
-    setVipActiveDocIds([]);
-    setVipExpiredDocIds([]);
-    setAcquisitions([]);
-    setDocumentsImportes([]);
-    setAppareilBloque(false);
-    setInfoBlocageAppareil(null);
-    setAppareilCourantId(null);
-
+    dernierUidRef.current = null;
+    reinitialiserEtatAnonyme(false);
     await deconnexionAuth().catch(() => {});
-
-    const clesAPurger = [
-      STORAGE_KEY_PHOTO,
-      STORAGE_KEY_NOM,
-      'cauzon_user_session',
-      'cauzon_vip_status',
-      'cauzon_storage_status',
-      'cauzon_local_library_cache',
-      'cauzon_documents_importes_cache',
-      '@cauzon_docs_debloques',
-      'CAUZON_PUSH_TOKEN',
-    ];
-    await AsyncStorage.multiRemove(clesAPurger).catch(() => {});
-    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-      try {
-        clesAPurger.forEach((cle) => window.localStorage.removeItem(cle));
-      } catch (_) {}
-    }
+    await purgerCachesSessionUtilisateur();
   };
 
   const desactiverCompte = async (): Promise<{ success: boolean; message: string }> => {

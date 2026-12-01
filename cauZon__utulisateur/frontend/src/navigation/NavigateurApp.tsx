@@ -28,6 +28,7 @@ export type RootStackParamList = {
   DocumentViewer: {
     document: Document;
     onUnlock?: (id: string) => void;
+    depuisLienPartage?: boolean;
   };
   PdfViewer: {
     titre: string;

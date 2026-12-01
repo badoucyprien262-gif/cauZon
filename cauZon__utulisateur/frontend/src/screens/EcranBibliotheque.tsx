@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   StyleSheet,
   Text,
@@ -6,11 +6,13 @@ import {
   SafeAreaView,
   ScrollView,
   TouchableOpacity,
+  Pressable,
   Platform,
   StatusBar,
   TextInput,
   ActivityIndicator,
   Share,
+  Vibration,
 } from 'react-native';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -86,11 +88,12 @@ export default function EcranBibliotheque() {
   const [documentPourAchat, setDocumentPourAchat] = useState<Document | null>(null);
   const [lotPourAchat, setLotPourAchat] = useState<LotDocumentAchat[] | undefined>(undefined);
 
-  // Appui long (2–4 s) & mode sélection multiple dans la bibliothèque
+  // Appui long (2–3 s) & mode sélection multiple dans la bibliothèque
   const [docMenuAppuiLong, setDocMenuAppuiLong] = useState<Document | null>(null);
   const [modeSelection, setModeSelection] = useState(false);
   const [selectedLibIds, setSelectedLibIds] = useState<string[]>([]);
   const [modaleSuppressionLotVisible, setModaleSuppressionLotVisible] = useState(false);
+  const lastLongPressLibAtRef = useRef<number>(0);
 
   // Modale de confirmation de suppression personnalisée CauZon
   const [modaleSuppressionVisible, setModaleSuppressionVisible] = useState(false);
@@ -994,11 +997,16 @@ export default function EcranBibliotheque() {
                   const estSelectionne = selectedLibIds.includes(doc.id);
 
                   return (
-                    <TouchableOpacity
+                    <Pressable
                       key={doc.id}
-                      activeOpacity={0.92}
-                      delayLongPress={2400}
+                      delayLongPress={2200}
                       onLongPress={() => {
+                        lastLongPressLibAtRef.current = Date.now();
+                        if (Platform.OS !== 'web') {
+                          try {
+                            Vibration.vibrate(25);
+                          } catch (_) {}
+                        }
                         if (modeSelection) {
                           toggleSelectionLibDoc(doc);
                         } else {
@@ -1006,16 +1014,20 @@ export default function EcranBibliotheque() {
                         }
                       }}
                       onPress={() => {
+                        if (Date.now() - lastLongPressLibAtRef.current < 450) {
+                          return;
+                        }
                         if (modeSelection) {
                           toggleSelectionLibDoc(doc);
                         } else {
                           ouvrirDocument(doc);
                         }
                       }}
-                      style={[
+                      style={({ pressed }) => [
                         styles.docItemCard,
                         estVerrouilleVip && styles.docItemCardLocked,
                         estSelectionne && { borderWidth: 2, borderColor: couleurs.primaire },
+                        pressed && { opacity: 0.94 },
                       ]}
                     >
                       <View style={styles.docItemInfo}>
@@ -1174,7 +1186,7 @@ export default function EcranBibliotheque() {
                           )}
                         </View>
                       )}
-                    </TouchableOpacity>
+                    </Pressable>
                   );
                 })
               )}

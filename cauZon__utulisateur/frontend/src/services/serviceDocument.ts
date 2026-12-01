@@ -1129,6 +1129,10 @@ export const sourceCacheMemoire = new Map<
 >();
 const DUREE_CACHE_SOURCE_MS = 10 * 60 * 1000;
 
+export const viderCacheSourcesPdf = (): void => {
+  sourceCacheMemoire.clear();
+};
+
 export const preparerSourceEnArrierePlan = (doc: any): void => {
   if (!doc) return;
   const docId = doc.library_item_id || doc.id || doc.file_key || doc.file_path;
@@ -1201,8 +1205,9 @@ export const resoudreSourcePdf = async (document: {
   }
 
   const cacheId = getCleCacheDocument(document);
+  const cacheScopeKey = cacheId ? `${document.currentUserId || 'anon'}:${cacheId}` : '';
 
-  const cachedL1 = cacheId ? sourceCacheMemoire.get(cacheId) : undefined;
+  const cachedL1 = cacheScopeKey ? sourceCacheMemoire.get(cacheScopeKey) : undefined;
   if (cachedL1 && Date.now() - cachedL1.timestamp < DUREE_CACHE_SOURCE_MS && cachedL1.source) {
     return {
       uri: cachedL1.source,
@@ -1213,29 +1218,41 @@ export const resoudreSourcePdf = async (document: {
     };
   }
 
-  // 1. Espace privé local : lecture instantanée sans re-télécharger le document
-  if (Platform.OS !== 'web') {
+  // Isolation stricte : on ne sert jamais un fichier hors-ligne local à un visiteur anonyme
+  // ou à un utilisateur qui n'a pas de droit d'accès acquis sur ce document.
+  const autoriseCacheLocal = Boolean(
+    document.currentUserId &&
+      (isOwnerAuthor ||
+        document.library_type === 'permanent' ||
+        (document.library_type === 'vip' && !isVipItemExpired) ||
+        document.source_type === 'personal_import' ||
+        document.est_importe ||
+        document.estImporte)
+  );
+
+  // 1. Espace privé local : lecture instantanée uniquement si le compte courant détient le document
+  if (autoriseCacheLocal && Platform.OS !== 'web') {
     for (const candidate of [document.local_uri, document.cheminLocal].filter(Boolean) as string[]) {
       if (candidate.startsWith('http://') || candidate.startsWith('https://')) continue;
       const norm = normaliserCheminFichier(candidate);
       if (await verifierFichierLocalExiste(norm)) {
-        if (cacheId) sourceCacheMemoire.set(cacheId, { source: norm, isLocal: true, timestamp: Date.now() });
+        if (cacheScopeKey) sourceCacheMemoire.set(cacheScopeKey, { source: norm, isLocal: true, timestamp: Date.now() });
         return { uri: norm, isLocal: true, estPret: true, accessLevel: 'full' };
       }
     }
     if (cacheId && DOSSIER_VAULT) {
       const vaultFile = `${DOSSIER_VAULT}${cacheId.replace(/[^a-zA-Z0-9._-]/g, '_')}.pdf`;
       if (await verifierFichierLocalExiste(vaultFile)) {
-        sourceCacheMemoire.set(cacheId, { source: vaultFile, isLocal: true, timestamp: Date.now() });
+        if (cacheScopeKey) sourceCacheMemoire.set(cacheScopeKey, { source: vaultFile, isLocal: true, timestamp: Date.now() });
         return { uri: vaultFile, isLocal: true, estPret: true, accessLevel: 'full' };
       }
     }
-  } else {
-    if (cacheId) {
+  } else if (Platform.OS === 'web') {
+    if (autoriseCacheLocal && cacheId) {
       try {
         const blobUrl = await recupererUrlBlobPdf(cacheId);
         if (blobUrl) {
-          sourceCacheMemoire.set(cacheId, { source: blobUrl, isLocal: true, timestamp: Date.now() });
+          if (cacheScopeKey) sourceCacheMemoire.set(cacheScopeKey, { source: blobUrl, isLocal: true, timestamp: Date.now() });
           return { uri: blobUrl, isLocal: true, estPret: true, accessLevel: 'full' };
         }
       } catch (_) {}
@@ -1275,8 +1292,8 @@ export const resoudreSourcePdf = async (document: {
     });
 
     if (r2Res.success && r2Res.signedUrl) {
-      if (cacheId) {
-        sourceCacheMemoire.set(cacheId, {
+      if (cacheScopeKey) {
+        sourceCacheMemoire.set(cacheScopeKey, {
           source: r2Res.signedUrl,
           isLocal: false,
           timestamp: Date.now(),
@@ -1284,8 +1301,8 @@ export const resoudreSourcePdf = async (document: {
           freePages: r2Res.freePages,
         });
       }
-      // Téléchargement unique silencieux dans l'espace privé uniquement si accès complet acquis
-      if (r2Res.accessLevel === 'full' && cacheId && (document.library_type || isPersonal || isOwnerAuthor)) {
+      // Téléchargement unique silencieux dans l'espace privé uniquement si accès complet acquis par un compte connecté
+      if (r2Res.accessLevel === 'full' && document.currentUserId && cacheId && (document.library_type || isPersonal || isOwnerAuthor)) {
         if (Platform.OS === 'web') {
           telechargerEtMettreEnCachePdf(cacheId, r2Res.signedUrl, document.titre).catch(() => {});
         } else {
@@ -1320,7 +1337,7 @@ export const resoudreSourcePdf = async (document: {
   if (document.storage_provider === 'supabase' && r2Key) {
     const publicUrl = getDocumentPdfUrl(r2Key);
     if (publicUrl) {
-      if (cacheId) sourceCacheMemoire.set(cacheId, { source: publicUrl, isLocal: false, timestamp: Date.now() });
+      if (cacheScopeKey) sourceCacheMemoire.set(cacheScopeKey, { source: publicUrl, isLocal: false, timestamp: Date.now() });
       return { uri: publicUrl, isLocal: false, estPret: true };
     }
   }

@@ -1283,6 +1283,7 @@ export default function EcranAccueil() {
               <FlatList
                 key={nombreColonnes}
                 data={filteredDocuments}
+                extraData={{ modeSelection, selectedDocIds }}
                 renderItem={renderDocumentCard}
                 keyExtractor={(item) => item.id}
                 numColumns={nombreColonnes}

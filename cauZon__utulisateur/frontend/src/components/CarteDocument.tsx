@@ -4,10 +4,12 @@ import {
   Text,
   View,
   TouchableOpacity,
+  Pressable,
   Dimensions,
   Image,
   Animated,
   Platform,
+  Vibration,
 } from 'react-native';
 import { Ionicons } from './AppIcon';
 import { useApp } from '../store/ContexteApp';
@@ -51,6 +53,7 @@ export default function CarteDocument({
     utilisateur,
   } = useApp();
   const scaleAnim = useRef(new Animated.Value(1)).current;
+  const lastLongPressAtRef = useRef<number>(0);
   const isReduced = ANIMATIONS.isReducedMotion();
 
   const isVipUser = estVip || estAbonneVIP;
@@ -86,6 +89,10 @@ export default function CarteDocument({
   };
 
   const handleCardPress = () => {
+    // Empêche l'ouverture accidentelle du document juste après un appui long maintenu (2,2 s)
+    if (Date.now() - lastLongPressAtRef.current < 450) {
+      return;
+    }
     if (modeSelection && onToggleSelection) {
       onToggleSelection(document);
       return;
@@ -94,6 +101,12 @@ export default function CarteDocument({
   };
 
   const handleCardLongPress = () => {
+    lastLongPressAtRef.current = Date.now();
+    if (Platform.OS !== 'web') {
+      try {
+        Vibration.vibrate(25);
+      } catch (_) {}
+    }
     if (modeSelection && onToggleSelection) {
       onToggleSelection(document);
       return;
@@ -127,7 +140,7 @@ export default function CarteDocument({
         } as any),
       ]}
     >
-      <TouchableOpacity
+      <Pressable
         style={[
           styles.carteInner,
           estSelectionne && styles.carteInnerSelectionnee,
@@ -137,9 +150,7 @@ export default function CarteDocument({
             WebkitTapHighlightColor: 'transparent',
           } as any),
         ]}
-        activeOpacity={1}
-        delayPressIn={0}
-        delayLongPress={2400}
+        delayLongPress={2200}
         onPressIn={handlePressIn}
         onPressOut={handlePressOut}
         onPress={handleCardPress}
@@ -368,7 +379,7 @@ export default function CarteDocument({
             </View>
           )}
         </View>
-      </TouchableOpacity>
+      </Pressable>
     </Animated.View>
   );
 }

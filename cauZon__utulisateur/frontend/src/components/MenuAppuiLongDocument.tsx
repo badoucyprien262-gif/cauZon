@@ -4,6 +4,7 @@ import {
   View,
   Text,
   TouchableOpacity,
+  Pressable,
   StyleSheet,
   Platform,
 } from 'react-native';
@@ -20,7 +21,7 @@ interface MenuAppuiLongDocumentProps {
 }
 
 /**
- * Menu contextuel d'appui long (2–4 s) sur n'importe quel document.
+ * Menu contextuel d'appui long (2,2 s) sur n'importe quel document.
  * Ordre strict imposé : 1) Partager  2) Sélectionner
  */
 export default function MenuAppuiLongDocument({
@@ -35,9 +36,15 @@ export default function MenuAppuiLongDocument({
   const styles = getStyles(couleurs);
 
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
-      <TouchableOpacity style={styles.overlay} activeOpacity={1} onPress={onClose}>
-        <TouchableOpacity style={styles.sheet} activeOpacity={1} onPress={() => {}}>
+    <Modal
+      visible={visible}
+      transparent
+      statusBarTranslucent={Platform.OS === 'android'}
+      animationType="fade"
+      onRequestClose={onClose}
+    >
+      <Pressable style={styles.overlay} onPress={onClose}>
+        <Pressable style={styles.sheet} onPress={(e) => e.stopPropagation?.()}>
           <View style={styles.header}>
             <Text style={styles.title} numberOfLines={2}>
               {titreDocument}
@@ -58,14 +65,14 @@ export default function MenuAppuiLongDocument({
             disabled={!peutPartager}
             activeOpacity={0.8}
           >
-            <View style={[styles.iconWrap, { backgroundColor: 'rgba(107, 17, 36, 0.12)' }]}>
-              <Ionicons name="share-social-outline" size={20} color={couleurs.primaire} />
+            <View style={[styles.iconWrap, { backgroundColor: 'rgba(107, 17, 36, 0.14)' }]}>
+              <Ionicons name="share-social-outline" size={20} color="#6B1124" />
             </View>
             <View style={{ flex: 1 }}>
               <Text style={styles.actionTitle}>Partager</Text>
               <Text style={styles.actionSub}>
                 {peutPartager
-                  ? 'Générer et copier un lien de partage unique'
+                  ? 'Créer et partager le lien court cauZon du document'
                   : 'Les documents personnels restent strictement privés'}
               </Text>
             </View>
@@ -87,7 +94,7 @@ export default function MenuAppuiLongDocument({
             <View style={{ flex: 1 }}>
               <Text style={styles.actionTitle}>Sélectionner</Text>
               <Text style={styles.actionSub}>
-                Activer la sélection multiple pour agir sur plusieurs documents
+                Activer la sélection multiple (achat groupé ou actions par lot)
               </Text>
             </View>
             <Ionicons name="chevron-forward" size={18} color={couleurs.texteSecondaire} />
@@ -96,8 +103,8 @@ export default function MenuAppuiLongDocument({
           <TouchableOpacity style={styles.cancelBtn} onPress={onClose} activeOpacity={0.8}>
             <Text style={styles.cancelTxt}>Annuler</Text>
           </TouchableOpacity>
-        </TouchableOpacity>
-      </TouchableOpacity>
+        </Pressable>
+      </Pressable>
     </Modal>
   );
 }
