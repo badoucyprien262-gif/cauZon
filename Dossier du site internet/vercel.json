@@ -1,14 +1,50 @@
 {
   "cleanUrls": false,
   "trailingSlash": false,
-  "rewrites": [
+  "redirects": [
     {
       "source": "/c/:code",
-      "destination": "/api/share-preview?code=:code"
+      "missing": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": ".*([Ww]hats[Aa]pp|[Ff]acebook[Ee]xternal[Hh]it|[Ff]acebot|[Mm]eta-[Ee]xternal|[Tt]witter[Bb]ot|[Tt]elegram[Bb]ot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Dd]iscordbot|[Aa]pplebot|[Gg]ooglebot|[Bb]ingbot|[Pp]interest|[Ee]mbedly|[Ss]kype[Uu]ri[Pp]review|[Vv]iber|[Ss]ignal|[Vv][Kk][Ss]hare).*"
+        },
+        {
+          "type": "query",
+          "key": "preview",
+          "value": "1"
+        }
+      ],
+      "destination": "https://app.cauzon.ci/c/:code",
+      "permanent": false
     },
     {
       "source": "/share/:token",
-      "destination": "/api/share-preview?token=:token"
+      "missing": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": ".*([Ww]hats[Aa]pp|[Ff]acebook[Ee]xternal[Hh]it|[Ff]acebot|[Mm]eta-[Ee]xternal|[Tt]witter[Bb]ot|[Tt]elegram[Bb]ot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Dd]iscordbot|[Aa]pplebot|[Gg]ooglebot|[Bb]ingbot|[Pp]interest|[Ee]mbedly|[Ss]kype[Uu]ri[Pp]review|[Vv]iber|[Ss]ignal|[Vv][Kk][Ss]hare).*"
+        },
+        {
+          "type": "query",
+          "key": "preview",
+          "value": "1"
+        }
+      ],
+      "destination": "https://app.cauzon.ci/share/:token",
+      "permanent": false
+    }
+  ],
+  "rewrites": [
+    {
+      "source": "/c/:code",
+      "destination": "https://app.cauzon.ci/api/share-preview?code=:code&from=site"
+    },
+    {
+      "source": "/share/:token",
+      "destination": "https://app.cauzon.ci/api/share-preview?token=:token&from=site"
     },
     {
       "source": "/google0a16ebf370de0768.html",

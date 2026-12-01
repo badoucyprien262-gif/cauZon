@@ -122,6 +122,28 @@
     },
     {
       "source": "/c/:code",
+      "has": [
+        {
+          "type": "query",
+          "key": "preview",
+          "value": "1"
+        }
+      ],
+      "destination": "/api/share-preview?code=:code"
+    },
+    {
+      "source": "/share/:token",
+      "has": [
+        {
+          "type": "query",
+          "key": "preview",
+          "value": "1"
+        }
+      ],
+      "destination": "/api/share-preview?token=:token"
+    },
+    {
+      "source": "/c/:code",
       "destination": "/index.html"
     },
     {

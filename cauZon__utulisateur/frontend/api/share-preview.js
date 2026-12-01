@@ -7,7 +7,8 @@ const DEFAULT_SUPABASE_ANON_KEY = 'sb_publishable_oD0zi8_KXt6grTq5PX0jiA_hYTJyZQ
 
 const SITE_BASE_URL = 'https://cauzon.ci';
 const APP_BASE_URL = 'https://app.cauzon.ci';
-const FALLBACK_OG_IMAGE = `${APP_BASE_URL}/og-preview.png`;
+const FALLBACK_SITE_OG_IMAGE = `${SITE_BASE_URL}/assets/og-preview.png`;
+const FALLBACK_APP_OG_IMAGE = `${APP_BASE_URL}/og-preview.png`;
 
 const DEFAULT_TITLE = 'cauZon — Bibliothèque universitaire numérique';
 const DEFAULT_DESCRIPTION =
@@ -31,12 +32,12 @@ function cleanText(value, maxLength = 180) {
   return `${normalized.slice(0, Math.max(0, maxLength - 1)).trimEnd()}…`;
 }
 
-function sanitizeImageUrl(url) {
-  if (typeof url !== 'string') return FALLBACK_OG_IMAGE;
+function sanitizeImageUrl(url, fallbackImage) {
+  if (typeof url !== 'string') return fallbackImage;
   const trimmed = url.trim();
   if (/^https:\/\//i.test(trimmed)) return trimmed;
   if (/^http:\/\//i.test(trimmed)) return trimmed.replace(/^http:\/\//i, 'https://');
-  return FALLBACK_OG_IMAGE;
+  return fallbackImage;
 }
 
 function getQueryParam(req, key) {
@@ -112,7 +113,9 @@ function buildDescription(doc) {
 module.exports = async function handler(req, res) {
   const code = getQueryParam(req, 'code');
   const legacyToken = getQueryParam(req, 'token');
+  const fromSite = getQueryParam(req, 'from') === 'site';
   const lookupToken = code || legacyToken;
+  const fallbackImage = fromSite ? FALLBACK_SITE_OG_IMAGE : FALLBACK_APP_OG_IMAGE;
 
   const targetAppUrl = code
     ? `${APP_BASE_URL}/c/${encodeURIComponent(code)}`
@@ -124,11 +127,13 @@ module.exports = async function handler(req, res) {
   const docTitle = doc && doc.titre ? cleanText(doc.titre, 95) : '';
   const title = docTitle ? `${docTitle} — cauZon` : DEFAULT_TITLE;
   const description = buildDescription(doc);
-  const imageUrl = doc ? sanitizeImageUrl(doc.cover_url) : FALLBACK_OG_IMAGE;
+  const imageUrl = doc ? sanitizeImageUrl(doc.cover_url, fallbackImage) : fallbackImage;
   const imageAlt = docTitle ? `Couverture du document ${docTitle} sur cauZon` : 'cauZon — Bibliothèque universitaire';
   const canonicalUrl = code
     ? `${SITE_BASE_URL}/c/${encodeURIComponent(code)}`
-    : `${APP_BASE_URL}/`;
+    : fromSite
+      ? `${SITE_BASE_URL}/`
+      : `${APP_BASE_URL}/`;
 
   const safeTitle = escapeHtml(title);
   const safeDesc = escapeHtml(description);
