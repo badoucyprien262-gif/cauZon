@@ -144,6 +144,10 @@ export function ModalAjoutDocument({
       setErrorMessage('Seuls les formats PNG, JPEG ou WebP sont acceptés pour la couverture.');
       return;
     }
+    if (file.size > 5 * 1024 * 1024) {
+      setErrorMessage(`L'image de couverture dépasse 5 Mo (${(file.size / (1024 * 1024)).toFixed(2)} Mo). Choisissez une image plus légère.`);
+      return;
+    }
     setErrorMessage('');
     setCoverFile(file);
     setIsAutoCover(false);
@@ -181,12 +185,21 @@ export function ModalAjoutDocument({
       setErrorMessage('Seuls les fichiers PDF sont acceptés.');
       return;
     }
+    if (file.size > 100 * 1024 * 1024) {
+      setErrorMessage(`Le fichier dépasse la taille maximale autorisée de 100 Mo (${(file.size / (1024 * 1024)).toFixed(2)} Mo).`);
+      return;
+    }
     setErrorMessage('');
     setSelectedFile(file);
 
-    // Extraction auto du nombre de pages
+    // Extraction auto du nombre de pages (minimum 2 pages obligatoire)
     const nbPages = await extraireNombrePagesPdf(file);
     setDetectedPages(nbPages);
+    if (nbPages < 2) {
+      setErrorMessage(`Un document publié sur cauZon doit contenir au minimum 2 pages (détecté : ${nbPages} page).`);
+    } else if (limiteApercuType === 'page' && limiteApercuValeur >= nbPages) {
+      setLimiteApercuValeur(Math.max(1, nbPages - 1));
+    }
 
     // Pré-remplissage du titre et de la clé de stockage si vides
     if (!titre) {
@@ -209,13 +222,6 @@ export function ModalAjoutDocument({
     }
   };
 
-  // ── Estimation de compression ──────────────────────────────────────────
-  const estimerTailleCompressee = (tailleBytes: number): number => {
-    if (tailleBytes > 5 * 1024 * 1024) return Math.round(tailleBytes * 0.55);
-    if (tailleBytes > 2 * 1024 * 1024) return Math.round(tailleBytes * 0.65);
-    return Math.round(tailleBytes * 0.78);
-  };
-
   const formatTailleMo = (bytes: number): string => {
     return `${(bytes / (1024 * 1024)).toFixed(2)} Mo`;
   };
@@ -226,6 +232,14 @@ export function ModalAjoutDocument({
       setErrorMessage('Veuillez sélectionner un fichier PDF.');
       return;
     }
+    if (selectedFile.size > 100 * 1024 * 1024) {
+      setErrorMessage('Le document PDF dépasse la limite maximale de 100 Mo.');
+      return;
+    }
+    if (detectedPages > 0 && detectedPages < 2) {
+      setErrorMessage('Un document publié doit contenir au minimum 2 pages.');
+      return;
+    }
     if (!titre.trim()) {
       setErrorMessage('Le titre du document est obligatoire.');
       return;
@@ -233,21 +247,25 @@ export function ModalAjoutDocument({
 
     setIsUploading(true);
     setUploadProgress(10);
-    setProgressLabel('⚡ Démarrage du téléversement turbo…');
+    setProgressLabel('⚡ Démarrage du téléversement sécurisé…');
     setErrorMessage('');
     setUploadResult(null);
 
     try {
-      // 1. Téléversement ultra-rapide de l'image de couverture (asynchrone)
+      // 1. Validation & dépôt de la couverture sur R2 public via `upload-cover` (<= 5 Mo)
       const coverToUpload = coverFile || autoCoverBlob;
-      const coverUploadPromise = coverToUpload
-        ? uploaderImageCouverture(coverToUpload, titre.trim() || selectedFile.name).catch((coverErr) => {
-            console.warn('Avertissement téléversement couverture :', coverErr);
-            return null;
-          })
-        : Promise.resolve(null);
+      const finalCoverUrl = coverToUpload
+        ? await uploaderImageCouverture(coverToUpload, titre.trim() || selectedFile.name)
+        : null;
 
       // 2. Préparation instantanée du FormData
+      const prixVal = Math.max(0, parseFloat(prix) || 0);
+      const maxFreePages = prixVal > 0 ? Math.max(1, (detectedPages || 2) - 1) : Math.max(1, detectedPages || 2);
+      const computedFreePages =
+        limiteApercuType === 'page'
+          ? Math.min(Math.max(1, limiteApercuValeur), maxFreePages)
+          : Math.min(Math.max(1, Math.round((detectedPages || 10) * (limiteApercuValeur / 100))), maxFreePages);
+
       const formData = new FormData();
       formData.append('file', selectedFile);
       formData.append('titre', titre.trim());
@@ -255,27 +273,17 @@ export function ModalAjoutDocument({
       if (niveau.trim()) formData.append('niveau', niveau.trim());
       if (description.trim()) formData.append('description', description.trim());
       if (tags.trim()) formData.append('tags', tags.trim());
-      formData.append('prix', prix);
-      formData.append('nombre_pages', String(detectedPages || 1));
+      formData.append('prix', String(prixVal));
+      formData.append('nombre_pages', String(Math.max(2, detectedPages || 2)));
       formData.append('est_certifie', String(estCertifie));
       formData.append('limite_apercu_type', limiteApercuType);
-      formData.append('limite_apercu_valeur', String(limiteApercuValeur));
-      formData.append(
-        'limite_apercu_pages',
-        String(
-          limiteApercuType === 'page'
-            ? limiteApercuValeur
-            : Math.max(1, Math.round((detectedPages || 10) * (limiteApercuValeur / 100)))
-        )
-      );
+      formData.append('limite_apercu_valeur', String(limiteApercuType === 'page' ? computedFreePages : Math.min(99, Math.max(1, limiteApercuValeur))));
+      formData.append('limite_apercu_pages', String(computedFreePages));
       formData.append('status', 'published');
 
       if (storageKey.trim()) {
         formData.append('storageKey', storageKey.trim());
       }
-
-      // Attente du téléversement de la couverture (exécuté en parallèle en ~300ms)
-      const finalCoverUrl = await coverUploadPromise;
       if (finalCoverUrl) {
         formData.append('cover_url', finalCoverUrl);
       }
@@ -726,7 +734,7 @@ export function ModalAjoutDocument({
                           Glissez le PDF ici ou cliquez
                         </p>
                         <p style={{ color: textSub, fontSize: '11px', margin: 0 }}>
-                          PDF jusqu'à 50 Mo &bull; Optimisation auto
+                          PDF jusqu'à 100 Mo &bull; Minimum 2 pages &bull; Optimisation sans perte
                         </p>
                       </div>
                     )}
@@ -967,7 +975,7 @@ export function ModalAjoutDocument({
                             Glisser une image ou parcourir
                           </p>
                           <p style={{ color: textSub, fontSize: '11px', margin: 0 }}>
-                            PNG, JPEG, WebP &bull; Fallback auto sur Page 1 ✨
+                            PNG, JPEG, WebP (5 Mo max) &bull; Fallback auto Page 1 ✨
                           </p>
                         </div>
                       )}
@@ -976,7 +984,7 @@ export function ModalAjoutDocument({
                 </div>
               </div>
 
-              {/* Aperçu de compression en direct */}
+              {/* Aperçu d'optimisation non destructive */}
               {selectedFile && (
                 <div
                   style={{
@@ -995,13 +1003,10 @@ export function ModalAjoutDocument({
                     <Sparkles size={18} color="#22C55E" />
                     <div>
                       <div style={{ fontSize: '13px', fontWeight: 700, color: textColor }}>
-                        Aperçu d'optimisation (pdf-lib)
+                        Version unique optimisée (pdf-lib sans perte)
                       </div>
                       <div style={{ fontSize: '12px', color: textSub }}>
-                        {formatTailleMo(selectedFile.size)} ➔{' '}
-                        <strong style={{ color: '#22C55E' }}>
-                          ~{formatTailleMo(estimerTailleCompressee(selectedFile.size))}
-                        </strong>
+                        Poids initial : <strong>{formatTailleMo(selectedFile.size)}</strong> — original conservé automatiquement si aucun gain réel
                       </div>
                     </div>
                   </div>
@@ -1015,7 +1020,7 @@ export function ModalAjoutDocument({
                       fontWeight: 800,
                     }}
                   >
-                    ~25-45% d'économie estimée
+                    + Mini-aperçu tronqué sécurisé
                   </span>
                 </div>
               )}
@@ -1254,7 +1259,13 @@ export function ModalAjoutDocument({
                     <input
                       type="range"
                       min={1}
-                      max={limiteApercuType === 'pourcentage' ? 100 : (detectedPages || 50)}
+                      max={
+                        limiteApercuType === 'pourcentage'
+                          ? 99
+                          : detectedPages >= 2
+                            ? detectedPages - 1
+                            : 1
+                      }
                       value={limiteApercuValeur}
                       onChange={(e) => setLimiteApercuValeur(parseInt(e.target.value, 10))}
                       style={{ width: '100%', accentColor: '#6B1124' }}

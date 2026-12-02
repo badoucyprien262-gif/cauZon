@@ -22,6 +22,8 @@ import {
 } from '../services/servicePublicationPosteur';
 import {
   TAILLE_MAX_PDF_MO,
+  TAILLE_MAX_COUVERTURE_MO,
+  MIN_PAGES_PDF,
   GAIN_PAR_ACQUISITION_FCFA,
   SEUIL_RETRAIT_FCFA,
   type NaturePublication,
@@ -75,9 +77,10 @@ export default function ModalePublicationPosteur({
   const [tags, setTags] = useState('');
   const [description, setDescription] = useState('');
   const [coverUri, setCoverUri] = useState<string | null>(null);
+  const [coverFileSizeBytes, setCoverFileSizeBytes] = useState<number | null>(null);
 
   // Étape finale : pages gratuites en aperçu
-  const [pagesGratuites, setPagesGratuites] = useState<number>(2);
+  const [pagesGratuites, setPagesGratuites] = useState<number>(1);
   const [totalDetectedPages, setTotalDetectedPages] = useState<number>(0);
 
   const [enCours, setEnCours] = useState(false);
@@ -96,7 +99,8 @@ export default function ModalePublicationPosteur({
       setTags('');
       setDescription('');
       setCoverUri(null);
-      setPagesGratuites(2);
+      setCoverFileSizeBytes(null);
+      setPagesGratuites(1);
       setTotalDetectedPages(0);
       setEnCours(false);
       setProgression(0);
@@ -108,7 +112,8 @@ export default function ModalePublicationPosteur({
   const espaceRestantMo = Math.max(0, quotaActuelMo - espaceUtiliseMo);
   const tailleTropGrande = tailleFichierMo > TAILLE_MAX_PDF_MO;
   const quotaDepasse = tailleFichierMo > espaceRestantMo;
-  const maxPagesGratuites = totalDetectedPages > 0 ? totalDetectedPages : 50;
+  const pagesInsuffisantes = totalDetectedPages > 0 && totalDetectedPages < MIN_PAGES_PDF;
+  const maxPagesGratuites = totalDetectedPages >= MIN_PAGES_PDF ? totalDetectedPages - 1 : 1;
 
   const choisirFichierPdf = async () => {
     try {
@@ -122,6 +127,7 @@ export default function ModalePublicationPosteur({
         setFileUri(file.uri);
         setFileName(file.name);
         setFileSizeBytes(file.size || 0);
+        setTotalDetectedPages(0);
 
         if (!titre.trim()) {
           setTitre(file.name.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ').trim());
@@ -129,7 +135,16 @@ export default function ModalePublicationPosteur({
 
         detecterNombrePagesPdf(file.uri).then((nb) => {
           setTotalDetectedPages(nb);
-          setPagesGratuites((prev) => Math.min(Math.max(1, prev), nb));
+          if (nb < MIN_PAGES_PDF) {
+            afficherToast(
+              `Un document publié doit contenir au minimum ${MIN_PAGES_PDF} pages (fichier détecté : ${nb} page).`,
+              'Document trop court',
+              'erreur'
+            );
+            setPagesGratuites(1);
+          } else {
+            setPagesGratuites((prev) => Math.min(Math.max(1, prev), nb - 1));
+          }
         });
       }
     } catch (_) {
@@ -153,7 +168,19 @@ export default function ModalePublicationPosteur({
         quality: 0.8,
       });
       if (!result.canceled && result.assets?.[0]?.uri) {
-        setCoverUri(result.assets[0].uri);
+        const asset = result.assets[0];
+        const maxCoverBytes = TAILLE_MAX_COUVERTURE_MO * 1024 * 1024;
+        const sizeBytes = asset.fileSize || (asset as any).file?.size || null;
+        if (sizeBytes && sizeBytes > maxCoverBytes) {
+          afficherToast(
+            `L'image choisie dépasse ${TAILLE_MAX_COUVERTURE_MO} Mo (${(sizeBytes / (1024 * 1024)).toFixed(1)} Mo). Choisissez une image plus légère.`,
+            'Couverture trop lourde',
+            'erreur'
+          );
+          return;
+        }
+        setCoverUri(asset.uri);
+        setCoverFileSizeBytes(sizeBytes);
       }
     } catch (_) {
       afficherToast("Impossible de sélectionner l'image.", 'Erreur', 'erreur');
@@ -174,7 +201,11 @@ export default function ModalePublicationPosteur({
       return;
     }
     if (tailleTropGrande) {
-      afficherToast(`Le fichier dépasse 100 Mo (${tailleFichierMo.toFixed(1)} Mo).`, 'Fichier trop lourd', 'erreur');
+      afficherToast(`Le fichier dépasse ${TAILLE_MAX_PDF_MO} Mo (${tailleFichierMo.toFixed(1)} Mo).`, 'Fichier trop lourd', 'erreur');
+      return;
+    }
+    if (pagesInsuffisantes) {
+      afficherToast(`Un document publié doit contenir au minimum ${MIN_PAGES_PDF} pages.`, 'Nombre de pages insuffisant', 'erreur');
       return;
     }
     if (quotaDepasse) {
@@ -210,6 +241,7 @@ export default function ModalePublicationPosteur({
       description: description.trim(),
       naturePublication,
       coverImageUri: coverUri,
+      coverFileSizeBytes,
       pagesGratuites: Math.min(Math.max(1, pagesGratuites), maxPagesGratuites),
       quotaActuelMo,
       espaceUtiliseMo,
@@ -236,6 +268,7 @@ export default function ModalePublicationPosteur({
     naturePublication &&
       fileUri &&
       !tailleTropGrande &&
+      !pagesInsuffisantes &&
       !quotaDepasse &&
       titre.trim().length >= 3 &&
       description.trim().length >= 20 &&
@@ -308,9 +341,9 @@ export default function ModalePublicationPosteur({
             </View>
 
             {/* 2. FICHIER PDF */}
-            <Text style={styles.labelSection}>2. Fichier PDF du cours (100 Mo max) *</Text>
+            <Text style={styles.labelSection}>2. Fichier PDF du cours (100 Mo max · ≥ 2 pages) *</Text>
             {fileUri ? (
-              <View style={[styles.carteFichier, tailleTropGrande && styles.carteFichierErreur]}>
+              <View style={[styles.carteFichier, (tailleTropGrande || pagesInsuffisantes) && styles.carteFichierErreur]}>
                 <View style={styles.iconeFichierWrap}>
                   <Ionicons name="document-text" size={28} color={couleurs.primaire} />
                 </View>
@@ -321,7 +354,11 @@ export default function ModalePublicationPosteur({
                   <Text style={styles.metaFichierTxt}>
                     {tailleFichierMo.toFixed(1)} Mo
                     {totalDetectedPages > 0 ? ` · ${totalDetectedPages} page${totalDetectedPages > 1 ? 's' : ''}` : ''} ·{' '}
-                    {tailleTropGrande ? 'Dépasse 100 Mo ❌' : 'Valide ✓'}
+                    {tailleTropGrande
+                      ? 'Dépasse 100 Mo ❌'
+                      : pagesInsuffisantes
+                        ? 'Minimum 2 pages requis ❌'
+                        : 'Valide ✓'}
                   </Text>
                 </View>
                 <TouchableOpacity onPress={choisirFichierPdf} style={styles.boutonChangerFichier} disabled={enCours}>
@@ -332,7 +369,7 @@ export default function ModalePublicationPosteur({
               <TouchableOpacity onPress={choisirFichierPdf} style={styles.zoneDrop} activeOpacity={0.8} disabled={enCours}>
                 <Ionicons name="cloud-upload-outline" size={38} color={couleurs.primaire} />
                 <Text style={styles.zoneDropTitre}>Sélectionner un fichier PDF</Text>
-                <Text style={styles.zoneDropTexte}>Espace sécurisé cauZon · Jusqu'à 100 Mo</Text>
+                <Text style={styles.zoneDropTexte}>Espace sécurisé cauZon · 100 Mo max · Minimum 2 pages</Text>
               </TouchableOpacity>
             )}
 
@@ -449,14 +486,14 @@ export default function ModalePublicationPosteur({
               {coverUri ? (
                 <View style={styles.coverPreviewContainer}>
                   <Image source={{ uri: coverUri }} style={styles.coverPreviewImage} resizeMode="cover" />
-                  <TouchableOpacity onPress={() => setCoverUri(null)} style={styles.boutonSupprCover}>
+                  <TouchableOpacity onPress={() => { setCoverUri(null); setCoverFileSizeBytes(null); }} style={styles.boutonSupprCover}>
                     <Ionicons name="trash-outline" size={16} color="#FFFFFF" />
                   </TouchableOpacity>
                 </View>
               ) : (
                 <TouchableOpacity onPress={choisirCouverture} style={styles.boutonAjoutCover} disabled={enCours}>
                   <Ionicons name="image-outline" size={18} color={couleurs.primaire} />
-                  <Text style={styles.boutonAjoutCoverTxt}>+ Ajouter une miniature de couverture</Text>
+                  <Text style={styles.boutonAjoutCoverTxt}>+ Ajouter une miniature de couverture (5 Mo max)</Text>
                 </TouchableOpacity>
               )}
             </View>

@@ -20,12 +20,17 @@ export const SEUIL_ALERTE_POSTEUR_BASE_MO = 380;
 export const EXTENSION_POSTEUR_MO = 400;
 export const PRIX_EXTENSION_POSTEUR_FCFA = 1500;
 export const TAILLE_MAX_PDF_MO = 100;
+export const TAILLE_MAX_COUVERTURE_MO = 5;
+export const MIN_PAGES_PDF = 2;
 
 export type { NaturePublication, HistoriqueFinancierPosteur, MouvementFinancierPosteur };
 
 export interface WalletPosteur {
   user_id: string;
   est_posteur_actif: boolean;
+  est_bloque?: boolean;
+  motif_blocage?: string | null;
+  bloque_le?: string | null;
   pseudo_createur: string | null;
   bio_createur: string | null;
   avatar_url: string | null;

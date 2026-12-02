@@ -38,6 +38,17 @@ export function abonnerSynchronisation(cb: EcouteurSync): () => void {
   };
 }
 
+import { supabase } from '../lib/supabase';
+
+async function getCurrentSyncUserId(): Promise<string | null> {
+  try {
+    const { data } = await supabase.auth.getSession();
+    return data?.session?.user?.id || null;
+  } catch (_) {
+    return null;
+  }
+}
+
 function notifierDocumentSynchronise(docId: string, estEnCache: boolean) {
   ecouteursSync.forEach((cb) => {
     try {
@@ -51,9 +62,11 @@ function notifierDocumentSynchronise(docId: string, estEnCache: boolean) {
  */
 export async function verifierDocumentEstEnCache(doc: Document | DocumentCourse): Promise<boolean> {
   if (!doc?.id) return false;
+  const uid = await getCurrentSyncUserId();
+  if (!uid) return false;
 
   if (Platform.OS === 'web') {
-    return estPdfEnCacheLocal(doc.id);
+    return estPdfEnCacheLocal(doc.id, uid);
   }
 
   // Mobile Natif (iOS / Android)
@@ -74,12 +87,14 @@ export async function verifierDocumentEstEnCache(doc: Document | DocumentCourse)
 }
 
 /**
- * Synchronise un document unique (télécharge son binaire et le stocke dans le cache persistant)
+ * Synchronise un document unique (télécharge son binaire et le stocke dans le cache persistant cloisonné)
  */
 export async function synchroniserDocumentUnique(
   doc: Document | DocumentCourse
 ): Promise<boolean> {
   if (!doc?.id) return false;
+  const uid = await getCurrentSyncUserId();
+  if (!uid) return false;
 
   // 1. Vérifier si déjà présent en cache
   const dejaPresent = await verifierDocumentEstEnCache(doc);
@@ -100,6 +115,9 @@ export async function synchroniserDocumentUnique(
       id: doc.id,
       library_item_id: (doc as any).library_item_id,
       source_type: (doc as any).source_type,
+      library_type: (doc as any).library_type,
+      expires_at: (doc as any).expires_at,
+      currentUserId: uid,
       est_importe: Boolean((doc as any).estImporte || (doc as any).est_importe || (doc as any).source_type === 'personal_import'),
       titre: doc.titre,
       file_key: (doc as any).file_key,
@@ -110,24 +128,25 @@ export async function synchroniserDocumentUnique(
       cloud_path: (doc as any).cloud_path,
     });
 
-    if (!resolution.uri) {
+    if (!resolution.uri || resolution.accessLevel !== 'full') {
       return false;
     }
 
     // 4. Persistance selon la plateforme
     if (Platform.OS === 'web') {
-      const res = await telechargerEtMettreEnCachePdf(doc.id, resolution.uri, doc.titre);
+      const res = await telechargerEtMettreEnCachePdf(doc.id, resolution.uri, doc.titre, uid);
       const succes = Boolean(res);
       if (succes) {
         notifierDocumentSynchronise(doc.id, true);
       }
       return succes;
     } else {
-      // Mobile natif
+      // Mobile natif : sauvegarde dans le coffre cloisonné par userId
       if (!resolution.isLocal && resolution.uri.startsWith('http')) {
         const localPath = await telechargerFichierVersDossierPersistant(
           resolution.uri,
-          `${doc.id}.pdf`
+          doc.id,
+          uid
         );
         const succes = Boolean(localPath);
         if (succes) {
@@ -161,10 +180,15 @@ export async function synchroniserCollectionDocuments(
     return { succes: 0, total: 0, echecs: 0 };
   }
 
+  const uid = await getCurrentSyncUserId();
+  if (!uid) {
+    return { succes: 0, total, echecs: total };
+  }
+
   // 1. Détecter les documents déjà présents pour ne pas refaire de téléchargements inutiles
   let idsDejaEnCache = new Set<string>();
   if (Platform.OS === 'web') {
-    idsDejaEnCache = await obtenirIdsPdfsEnCache();
+    idsDejaEnCache = await obtenirIdsPdfsEnCache(uid);
   }
 
   const docsReellementNonCaches = docsATraiter.filter((d) => !idsDejaEnCache.has(d.id));
@@ -231,10 +255,15 @@ export function useSynchronisationHorsLigne(
   const autoSyncLanceRef = useRef<boolean>(false);
   const enCoursRef = useRef<boolean>(false);
 
-  // 1. Rafraîchir les statuts de cache actuels
+  // 1. Rafraîchir les statuts de cache actuels (cloisonné par utilisateur)
   const rechargerStatuts = useCallback(async () => {
+    const uid = await getCurrentSyncUserId();
+    if (!uid) {
+      setIdsEnCache(new Set());
+      return;
+    }
     if (Platform.OS === 'web') {
-      const ids = await obtenirIdsPdfsEnCache();
+      const ids = await obtenirIdsPdfsEnCache(uid);
       setIdsEnCache(new Set(ids));
     } else {
       // Mobile natif
@@ -366,7 +395,9 @@ export function useSynchronisationHorsLigne(
     // Laisser passer 1.5s pour ne pas concurrencer le rendu initial de la bibliothèque
     const timer = setTimeout(async () => {
       try {
-        const idsActuels = Platform.OS === 'web' ? await obtenirIdsPdfsEnCache() : idsEnCache;
+        const uid = await getCurrentSyncUserId();
+        if (!uid) return;
+        const idsActuels = Platform.OS === 'web' ? await obtenirIdsPdfsEnCache(uid) : idsEnCache;
         const nonCaches = documents.filter((d) => !idsActuels.has(d.id));
 
         if (nonCaches.length > 0) {

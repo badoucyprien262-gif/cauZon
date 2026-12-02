@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Search, Shield, ShieldOff, CreditCard, Save, RefreshCw, Bell, Send, Zap, User } from 'lucide-react';
 import type { ProfileRow, TransactionRow, GlobalConfig, BanDuration, DocumentRow } from '../types';
-import { banUser, unbanUser, formatErrorMessage } from '../services/serviceUsers';
+import { banUser, unbanUser, setPosterLock, formatErrorMessage } from '../services/serviceUsers';
 import { saveConfig } from '../services/serviceSettings';
 import { sendRemotePushNotification, fetchRegisteredPushTokens } from '../services/servicePushNotifications';
 
@@ -190,6 +190,38 @@ export function SettingsView({
       alert('✅ Suspension levée.');
     } catch (e: unknown) { alert('Erreur : ' + formatErrorMessage(e)); }
     finally { setProcessingUser(null); }
+  };
+
+  const handleTogglePosterLock = async (profile: ProfileRow) => {
+    const willLock = !profile.est_posteur_bloque;
+    let motif: string | undefined;
+    if (willLock) {
+      const saisie = window.prompt(
+        `Motif du blocage de l'espace posteur pour ${profile.username ?? profile.id} (ses cours déjà acquis en bibliothèque resteront accessibles) :`,
+        'Vérification de conformité des publications'
+      );
+      if (saisie === null) return;
+      motif = saisie.trim() || 'Blocage administratif de l’espace posteur.';
+    } else {
+      if (!window.confirm(`Débloquer l'espace posteur de ${profile.username ?? profile.id} (publications et retraits) ?`)) return;
+    }
+
+    setProcessingUser(profile.id);
+    try {
+      const msg = await setPosterLock(profile.id, willLock, motif);
+      setProfiles(prev =>
+        prev.map(p =>
+          p.id === profile.id
+            ? { ...p, est_posteur_bloque: willLock, motif_blocage_posteur: willLock ? (motif || null) : null }
+            : p
+        )
+      );
+      alert(`✅ ${msg}`);
+    } catch (e: unknown) {
+      alert('Erreur : ' + formatErrorMessage(e));
+    } finally {
+      setProcessingUser(null);
+    }
   };
 
   const handleSaveConfig = async () => {
@@ -532,6 +564,32 @@ export function SettingsView({
                                     <Shield size={12} color="#6B1124" /> Suspendre
                                   </button>
                                 )
+                              )}
+                              {p.role !== 'admin' && (p.est_posteur_actif || p.est_posteur_bloque) && (
+                                <button
+                                  onClick={() => handleTogglePosterLock(p)}
+                                  disabled={processingUser === p.id}
+                                  title={
+                                    p.est_posteur_bloque
+                                      ? `Débloquer l'espace posteur (${p.motif_blocage_posteur || 'bloqué'})`
+                                      : "Bloquer les publications et retraits de ce posteur (sans toucher à sa bibliothèque)"
+                                  }
+                                  style={{
+                                    padding: '5px 10px',
+                                    borderRadius: '6px',
+                                    border: `1px solid ${p.est_posteur_bloque ? '#10B981' : '#D97706'}`,
+                                    background: p.est_posteur_bloque ? 'rgba(16,185,129,0.08)' : 'rgba(217,119,6,0.08)',
+                                    color: p.est_posteur_bloque ? '#059669' : '#B45309',
+                                    cursor: 'pointer',
+                                    fontSize: '12px',
+                                    fontWeight: 600,
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: '4px',
+                                  }}
+                                >
+                                  {p.est_posteur_bloque ? '🔓 Débloquer posteur' : '🔒 Bloquer posteur'}
+                                </button>
                               )}
                             </div>
                           </td>

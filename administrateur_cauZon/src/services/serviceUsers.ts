@@ -26,7 +26,7 @@ export const formatErrorMessage = (e: unknown): string => {
 export const fetchProfiles = async (): Promise<ProfileRow[]> => {
   const nowIso = new Date().toISOString();
 
-  const [profsRes, vipsRes, devicesRes] = await Promise.allSettled([
+  const [profsRes, vipsRes, devicesRes, walletsRes] = await Promise.allSettled([
     supabase
       .from('profiles')
       .select('id, username, nom_complet, email, avatar_url, role, library_quota_limit, is_banned, banned_until, ban_reason, est_actif, desactive_le, created_at, updated_at')
@@ -40,6 +40,9 @@ export const fetchProfiles = async (): Promise<ProfileRow[]> => {
       .from('user_devices')
       .select('user_id')
       .is('revoked_at', null),
+    supabase
+      .from('posteurs_wallets')
+      .select('user_id, est_posteur_actif, est_bloque, motif_blocage, solde_retirable'),
   ]);
 
   const vipByUser = new Map<string, string>();
@@ -59,6 +62,21 @@ export const fetchProfiles = async (): Promise<ProfileRow[]> => {
     });
   }
 
+  const walletByUser = new Map<
+    string,
+    { est_posteur_actif: boolean; est_bloque: boolean; motif_blocage: string | null; solde_retirable: number }
+  >();
+  if (walletsRes.status === 'fulfilled' && walletsRes.value.data) {
+    walletsRes.value.data.forEach((w: Record<string, unknown>) => {
+      walletByUser.set(String(w.user_id), {
+        est_posteur_actif: Boolean(w.est_posteur_actif),
+        est_bloque: Boolean(w.est_bloque),
+        motif_blocage: (w.motif_blocage as string) || null,
+        solde_retirable: Number(w.solde_retirable ?? 0),
+      });
+    });
+  }
+
   if (profsRes.status !== 'fulfilled' || profsRes.value.error) {
     console.warn('Erreur lecture profiles :', profsRes.status === 'fulfilled' ? profsRes.value.error?.message : profsRes.reason);
     return [];
@@ -72,6 +90,7 @@ export const fetchProfiles = async (): Promise<ProfileRow[]> => {
       String(p.username || '').trim() ||
       (email ? email.split('@')[0] : 'Étudiant cauZon');
     const vipExp = vipByUser.get(id) || null;
+    const posterWallet = walletByUser.get(id);
 
     return {
       id,
@@ -87,6 +106,10 @@ export const fetchProfiles = async (): Promise<ProfileRow[]> => {
       ban_reason: (p.ban_reason as string) || null,
       has_vip_pass: Boolean(vipExp),
       vip_expiration_date: vipExp,
+      est_posteur_actif: Boolean(posterWallet?.est_posteur_actif),
+      est_posteur_bloque: Boolean(posterWallet?.est_bloque),
+      motif_blocage_posteur: posterWallet?.motif_blocage || null,
+      solde_retirable: posterWallet?.solde_retirable ?? 0,
       est_actif: p.est_actif !== false,
       desactive_le: (p.desactive_le as string) || null,
       created_at: (p.created_at as string) || (p.updated_at as string) || null,
@@ -139,4 +162,27 @@ export const unbanUser = async (userId: string): Promise<void> => {
   if (res && res.success === false) {
     throw new Error(res.message || 'Débannissement refusé par le serveur.');
   }
+};
+
+/**
+ * Blocage / déblocage granulaire de l'espace posteur (publications & retraits)
+ * sans affecter l'accès de l'utilisateur à sa bibliothèque étudiante.
+ */
+export const setPosterLock = async (
+  userId: string,
+  estBloque: boolean,
+  motif?: string
+): Promise<string> => {
+  const { data, error } = await supabase.rpc('admin_set_posteur_lock', {
+    p_target_user_id: userId,
+    p_est_bloque: estBloque,
+    p_motif: estBloque ? (motif?.trim() || 'Blocage administratif de l’espace posteur.') : null,
+  });
+
+  if (error) throw new Error(error.message || 'Erreur lors de la mise à jour du statut posteur.');
+  const res = data as { success?: boolean; message?: string } | null;
+  if (res && res.success === false) {
+    throw new Error(res.message || 'Action refusée par le serveur.');
+  }
+  return res?.message || (estBloque ? 'Espace posteur bloqué.' : 'Espace posteur débloqué.');
 };

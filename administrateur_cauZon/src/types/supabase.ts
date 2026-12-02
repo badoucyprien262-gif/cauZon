@@ -310,12 +310,14 @@ export type Database = {
           id: string
           importance_level: string | null
           is_active: boolean | null
+          is_optimized: boolean | null
           limite_apercu_pages: number | null
           limite_apercu_type: string | null
           limite_apercu_valeur: number | null
           nature_publication: string
           nombre_pages: number | null
           pages_gratuites: number
+          preview_file_key: string | null
           prix: number | null
           scheduled_at: string | null
           status: string | null
@@ -345,12 +347,14 @@ export type Database = {
           id?: string
           importance_level?: string | null
           is_active?: boolean | null
+          is_optimized?: boolean | null
           limite_apercu_pages?: number | null
           limite_apercu_type?: string | null
           limite_apercu_valeur?: number | null
           nature_publication?: string
           nombre_pages?: number | null
           pages_gratuites?: number
+          preview_file_key?: string | null
           prix?: number | null
           scheduled_at?: string | null
           status?: string | null
@@ -380,12 +384,14 @@ export type Database = {
           id?: string
           importance_level?: string | null
           is_active?: boolean | null
+          is_optimized?: boolean | null
           limite_apercu_pages?: number | null
           limite_apercu_type?: string | null
           limite_apercu_valeur?: number | null
           nature_publication?: string
           nombre_pages?: number | null
           pages_gratuites?: number
+          preview_file_key?: string | null
           prix?: number | null
           scheduled_at?: string | null
           status?: string | null
@@ -578,10 +584,13 @@ export type Database = {
         Row: {
           avatar_url: string | null
           bio_createur: string | null
+          bloque_le: string | null
           created_at: string | null
           cumul_gains_historique: number | null
           espace_utilise_mo: number | null
+          est_bloque: boolean
           est_posteur_actif: boolean | null
+          motif_blocage: string | null
           pseudo_createur: string | null
           quota_stockage_mo: number | null
           seuil_alerte_stockage_mo: number
@@ -593,10 +602,13 @@ export type Database = {
         Insert: {
           avatar_url?: string | null
           bio_createur?: string | null
+          bloque_le?: string | null
           created_at?: string | null
           cumul_gains_historique?: number | null
           espace_utilise_mo?: number | null
+          est_bloque?: boolean
           est_posteur_actif?: boolean | null
+          motif_blocage?: string | null
           pseudo_createur?: string | null
           quota_stockage_mo?: number | null
           seuil_alerte_stockage_mo?: number
@@ -608,10 +620,13 @@ export type Database = {
         Update: {
           avatar_url?: string | null
           bio_createur?: string | null
+          bloque_le?: string | null
           created_at?: string | null
           cumul_gains_historique?: number | null
           espace_utilise_mo?: number | null
+          est_bloque?: boolean
           est_posteur_actif?: boolean | null
+          motif_blocage?: string | null
           pseudo_createur?: string | null
           quota_stockage_mo?: number | null
           seuil_alerte_stockage_mo?: number
@@ -981,6 +996,14 @@ export type Database = {
         Args: { p_avatar_url?: string; p_bio?: string; p_pseudo?: string }
         Returns: Json
       }
+      admin_set_posteur_lock: {
+        Args: {
+          p_est_bloque: boolean
+          p_motif?: string
+          p_target_user_id: string
+        }
+        Returns: Json
+      }
       admin_set_user_ban: {
         Args: {
           p_ban_reason?: string
@@ -1040,12 +1063,14 @@ export type Database = {
           id: string
           importance_level: string | null
           is_active: boolean | null
+          is_optimized: boolean | null
           limite_apercu_pages: number | null
           limite_apercu_type: string | null
           limite_apercu_valeur: number | null
           nature_publication: string
           nombre_pages: number | null
           pages_gratuites: number
+          preview_file_key: string | null
           prix: number | null
           scheduled_at: string | null
           status: string | null

@@ -144,6 +144,8 @@ export default function EcranEspacePosteur() {
   const wallet = espace?.wallet ?? null;
   const fin = espace?.financier ?? null;
   const posteurActif = Boolean(wallet?.est_posteur_actif || fin?.est_posteur_actif);
+  const posteurBloque = Boolean(wallet?.est_bloque);
+  const motifBlocagePosteur = wallet?.motif_blocage || null;
 
   const choisirPhotoProfil = async () => {
     if (uploadAvatarEnCours) return;
@@ -453,6 +455,21 @@ export default function EcranEspacePosteur() {
             )}
           </View>
 
+          {/* 2-0. BANNIÈRE BLOCAGE GRANULAIRE POSTEUR */}
+          {posteurBloque && (
+            <View style={styles.alerteStockageCarte}>
+              <Ionicons name="lock-closed" size={22} color="#6B1124" />
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.alerteStockageTitre, { color: '#6B1124' }]}>
+                  Espace posteur temporairement bloqué
+                </Text>
+                <Text style={styles.alerteStockageTxt}>
+                  {motifBlocagePosteur || "Vos nouvelles publications et retraits sont suspendus par l'administration."} Vos documents déjà acquis dans votre bibliothèque étudiante restent pleinement accessibles.
+                </Text>
+              </View>
+            </View>
+          )}
+
           {/* 2. ALERTE STOCKAGE PROCHE (~380 Mo / seuil palier) */}
           {alerteStockage && (
             <View style={styles.alerteStockageCarte}>
@@ -515,15 +532,19 @@ export default function EcranEspacePosteur() {
             <TouchableOpacity
               style={[
                 styles.boutonRetrait,
-                { backgroundColor: retraitAutorise ? '#10B981' : couleurs.bordure },
+                { backgroundColor: retraitAutorise && !posteurBloque ? '#10B981' : couleurs.bordure },
               ]}
-              disabled={!retraitAutorise}
+              disabled={!retraitAutorise || posteurBloque}
               onPress={() => setModaleRetrait(true)}
               activeOpacity={0.85}
             >
-              <Ionicons name="cash-outline" size={18} color={retraitAutorise ? '#FFFFFF' : couleurs.texteSecondaire} />
-              <Text style={[styles.boutonRetraitTxt, !retraitAutorise && { color: couleurs.texteSecondaire }]}>
-                {retraitAutorise ? 'Retirer mes gains via Mobile Money' : 'Seuil de 5 000 FCFA non atteint'}
+              <Ionicons name="cash-outline" size={18} color={retraitAutorise && !posteurBloque ? '#FFFFFF' : couleurs.texteSecondaire} />
+              <Text style={[styles.boutonRetraitTxt, (!retraitAutorise || posteurBloque) && { color: couleurs.texteSecondaire }]}>
+                {posteurBloque
+                  ? 'Retrait bloqué par l’administration'
+                  : retraitAutorise
+                    ? 'Retirer mes gains via Mobile Money'
+                    : 'Seuil de 5 000 FCFA non atteint'}
               </Text>
             </TouchableOpacity>
 
@@ -615,9 +636,19 @@ export default function EcranEspacePosteur() {
           {/* 4. MES DOCUMENTS PUBLIÉS */}
           <View style={styles.sectionTitreLigne}>
             <Text style={styles.sectionTitre}>Mes documents publiés ({publications.length})</Text>
-            <TouchableOpacity style={styles.boutonPublierEntete} onPress={() => setModalePublication(true)} activeOpacity={0.85}>
+            <TouchableOpacity
+              style={[styles.boutonPublierEntete, posteurBloque && { opacity: 0.45 }]}
+              onPress={() => {
+                if (posteurBloque) {
+                  afficherToast(motifBlocagePosteur || "Votre espace posteur est bloqué par l'administration.", 'Publication bloquée', 'erreur');
+                  return;
+                }
+                setModalePublication(true);
+              }}
+              activeOpacity={0.85}
+            >
               <Ionicons name="cloud-upload" size={14} color="#FFFFFF" style={{ marginRight: 5 }} />
-              <Text style={styles.boutonPublierEnteteTxt}>Publier un cours</Text>
+              <Text style={styles.boutonPublierEnteteTxt}>{posteurBloque ? 'Bloqué' : 'Publier un cours'}</Text>
             </TouchableOpacity>
           </View>
 
@@ -628,7 +659,16 @@ export default function EcranEspacePosteur() {
               <Text style={styles.centreTexte}>
                 Publiez votre premier PDF en mode Commercial (+{GAIN_PAR_ACQUISITION_FCFA} FCFA par téléchargement) ou Bénévole.
               </Text>
-              <TouchableOpacity style={styles.boutonPublierPremier} onPress={() => setModalePublication(true)}>
+              <TouchableOpacity
+                style={[styles.boutonPublierPremier, posteurBloque && { opacity: 0.45 }]}
+                onPress={() => {
+                  if (posteurBloque) {
+                    afficherToast(motifBlocagePosteur || "Votre espace posteur est bloqué par l'administration.", 'Publication bloquée', 'erreur');
+                    return;
+                  }
+                  setModalePublication(true);
+                }}
+              >
                 <Ionicons name="add-circle" size={18} color="#FFFFFF" style={{ marginRight: 6 }} />
                 <Text style={styles.boutonPublierPremierTxt}>Publier mon premier cours</Text>
               </TouchableOpacity>

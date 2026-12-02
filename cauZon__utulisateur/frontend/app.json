@@ -55,6 +55,7 @@
       "package": "com.cauzon.app",
       "googleServicesFile": "./google-services.json",
       "versionCode": 1,
+      "allowBackup": false,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#6B1124"

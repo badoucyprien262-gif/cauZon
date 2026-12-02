@@ -8,11 +8,14 @@ import {
   telechargerEtMettreEnCachePdf,
   enregistrerPdfLocal,
   supprimerPdfLocal,
+  purgerCachePdfUtilisateur,
+  verifierIntegriteHorlogeHorsLigne,
 } from './gestionnaireCachePdf';
 import {
   demanderUrlUploadR2,
   televerserBinaireVersR2,
   obtenirAccesLectureR2,
+  viderCacheR2,
 } from './serviceR2';
 import type {
   DocumentCourse,
@@ -538,14 +541,39 @@ export const retrouverFichierDansSandbox = async (nomOuId: string): Promise<stri
   return null;
 };
 
+const vaultDownloadsEnCours = new Set<string>();
+
+function getDossierVaultUtilisateur(userId?: string | null): string {
+  if (!DOSSIER_VAULT) return '';
+  const safeUser = (userId || '').trim().replace(/[^a-zA-Z0-9._-]/g, '_');
+  return safeUser ? `${DOSSIER_VAULT}${safeUser}/` : DOSSIER_VAULT;
+}
+
+async function assurerDossierVaultUtilisateur(userId?: string | null): Promise<string> {
+  const dir = getDossierVaultUtilisateur(userId);
+  if (Platform.OS === 'web' || !dir) return '';
+  try {
+    await assurerDossierCoffreFort();
+    const info = await FileSystem.getInfoAsync(dir);
+    if (!info.exists) {
+      await FileSystem.makeDirectoryAsync(dir, { intermediates: true });
+    }
+  } catch (_) {}
+  return dir;
+}
+
 export const telechargerFichierVersDossierPersistant = async (
   urlDistante: string,
-  idUniqueOuNom?: string
+  idUniqueOuNom?: string,
+  userId?: string | null
 ): Promise<string | null> => {
   if (Platform.OS === 'web' || !DOSSIER_VAULT || !urlDistante) return urlDistante || null;
-  await assurerDossierCoffreFort();
-  const cleanName = (idUniqueOuNom || `doc_${Date.now()}`).replace(/[^a-zA-Z0-9._-]/g, '_');
-  const targetPath = `${DOSSIER_VAULT}${cleanName.endsWith('.pdf') ? cleanName : `${cleanName}.pdf`}`;
+  const dir = await assurerDossierVaultUtilisateur(userId);
+  const cleanName = (idUniqueOuNom || `doc_${Date.now()}`)
+    .replace(/\.pdf$/i, '')
+    .replace(/[^a-zA-Z0-9._-]/g, '_');
+  const ext = userId ? '.czv' : '.pdf';
+  const targetPath = `${dir}${cleanName}${ext}`;
   const partPath = `${targetPath}.part`;
   try {
     await FileSystem.deleteAsync(partPath, { idempotent: true }).catch(() => {});
@@ -568,14 +596,22 @@ export const telechargerFichierVersDossierPersistant = async (
   }
 };
 
-export const restaurerDansVaultEnArrierePlan = (urlDistante: string, docId: string): void => {
-  if (Platform.OS === 'web' || !DOSSIER_VAULT || !urlDistante.startsWith('http')) return;
+export const restaurerDansVaultEnArrierePlan = (
+  urlDistante: string,
+  docId: string,
+  userId?: string | null
+): void => {
+  if (Platform.OS === 'web' || !DOSSIER_VAULT || !userId || !urlDistante.startsWith('http')) return;
+  const dedupKey = `${userId}:${docId}`;
+  if (vaultDownloadsEnCours.has(dedupKey)) return;
+  vaultDownloadsEnCours.add(dedupKey);
+
   (async () => {
-    const cleanId = docId.replace(/[^a-zA-Z0-9._-]/g, '_');
-    const target = `${DOSSIER_VAULT}${cleanId}.pdf`;
+    const dir = await assurerDossierVaultUtilisateur(userId);
+    const cleanId = docId.replace(/\.pdf$/i, '').replace(/[^a-zA-Z0-9._-]/g, '_');
+    const target = `${dir}${cleanId}.czv`;
     const partPath = `${target}.part`;
     try {
-      await assurerDossierCoffreFort();
       const check = await FileSystem.getInfoAsync(target);
       if (check.exists && check.size && check.size > 64) return;
       await FileSystem.deleteAsync(partPath, { idempotent: true }).catch(() => {});
@@ -593,22 +629,71 @@ export const restaurerDansVaultEnArrierePlan = (urlDistante: string, docId: stri
       await FileSystem.moveAsync({ from: partPath, to: target });
     } catch (_) {
       await FileSystem.deleteAsync(partPath, { idempotent: true }).catch(() => {});
+    } finally {
+      vaultDownloadsEnCours.delete(dedupKey);
     }
   })();
 };
 
-export const supprimerCopieLocaleDocument = async (docId: string): Promise<void> => {
+export const supprimerCopieLocaleDocument = async (
+  docId: string,
+  userId?: string | null
+): Promise<void> => {
   if (!docId) return;
   sourceCacheMemoire.delete(docId);
+  if (userId) sourceCacheMemoire.delete(`${userId}:${docId}`);
   if (Platform.OS === 'web') {
-    await supprimerPdfLocal(docId).catch(() => {});
+    await supprimerPdfLocal(docId, userId).catch(() => {});
     return;
   }
   if (!DOSSIER_VAULT) return;
-  const cleanId = docId.replace(/[^a-zA-Z0-9._-]/g, '_');
-  const target = `${DOSSIER_VAULT}${cleanId}.pdf`;
-  await FileSystem.deleteAsync(target, { idempotent: true }).catch(() => {});
-  await FileSystem.deleteAsync(`${target}.part`, { idempotent: true }).catch(() => {});
+  const cleanId = docId.replace(/\.pdf$/i, '').replace(/[^a-zA-Z0-9._-]/g, '_');
+  const candidates = [
+    `${DOSSIER_VAULT}${cleanId}.pdf`,
+    `${DOSSIER_VAULT}${cleanId}.czv`,
+  ];
+  if (userId) {
+    const dir = getDossierVaultUtilisateur(userId);
+    candidates.push(`${dir}${cleanId}.czv`, `${dir}${cleanId}.pdf`);
+  }
+  for (const target of candidates) {
+    await FileSystem.deleteAsync(target, { idempotent: true }).catch(() => {});
+    await FileSystem.deleteAsync(`${target}.part`, { idempotent: true }).catch(() => {});
+  }
+};
+
+/**
+ * Purge l'ensemble des fichiers PDF en cache local (mémoire, URLs R2, IndexedDB Web,
+ * coffre natif Android/iOS) pour un utilisateur donné ou pour tous les comptes.
+ */
+export const purgerStockageLocalPdfUtilisateur = async (userId?: string | null): Promise<void> => {
+  viderCacheSourcesPdf();
+  viderCacheR2();
+
+  if (Platform.OS === 'web') {
+    await purgerCachePdfUtilisateur(userId).catch(() => {});
+    return;
+  }
+
+  if (!DOSSIER_VAULT) return;
+  try {
+    if (userId) {
+      const userDir = getDossierVaultUtilisateur(userId);
+      await FileSystem.deleteAsync(userDir, { idempotent: true }).catch(() => {});
+      // Supprimer aussi tout éventuel fichier legacy non scopé à la racine de cauzon_vault/
+      const info = await FileSystem.getInfoAsync(DOSSIER_VAULT);
+      if (info.exists) {
+        const entries = await FileSystem.readDirectoryAsync(DOSSIER_VAULT);
+        for (const entry of entries) {
+          if (entry.endsWith('.pdf') || entry.endsWith('.czv') || entry.endsWith('.part')) {
+            await FileSystem.deleteAsync(`${DOSSIER_VAULT}${entry}`, { idempotent: true }).catch(() => {});
+          }
+        }
+      }
+    } else {
+      await FileSystem.deleteAsync(DOSSIER_VAULT, { idempotent: true }).catch(() => {});
+    }
+  } catch (_) {}
 };
 
 export const getCleCacheDocument = (doc: {
@@ -930,7 +1015,7 @@ export const televerserDocumentCloud = async (params: {
     const tailleMo = parseFloat((sizeBytes / (1024 * 1024)).toFixed(2));
 
     if (Platform.OS === 'web' && uploadBody instanceof Blob) {
-      enregistrerPdfLocal(itemId, uploadBody, params.customTitle).catch(() => {});
+      enregistrerPdfLocal(itemId, uploadBody, params.customTitle, user.id).catch(() => {});
     }
 
     const nouveauDoc: DocumentCourse = {
@@ -1192,8 +1277,12 @@ export const resoudreSourcePdf = async (document: {
     !document.hasActiveVip &&
     (!document.expires_at || new Date(document.expires_at).getTime() <= Date.now());
 
-  // Garde stricte : un document VIP expiré n'est JAMAIS lisible (même depuis le stockage local hors-ligne)
+  // Garde stricte : un document VIP expiré n'est JAMAIS lisible (et sa copie locale est immédiatement purgée)
+  const cacheId = getCleCacheDocument(document);
   if (isVipItemExpired) {
+    if (cacheId) {
+      supprimerCopieLocaleDocument(cacheId, document.currentUserId).catch(() => {});
+    }
     return {
       uri: '',
       isLocal: false,
@@ -1204,7 +1293,26 @@ export const resoudreSourcePdf = async (document: {
     };
   }
 
-  const cacheId = getCleCacheDocument(document);
+  // Garde anti-recul d'horloge hors-ligne pour les documents VIP
+  if (!isOwnerAuthor && document.library_type === 'vip' && document.expires_at) {
+    const horloge = await verifierIntegriteHorlogeHorsLigne();
+    const expMs = new Date(document.expires_at).getTime();
+    if (horloge.clockRolledBack || horloge.trustedNowMs >= expMs) {
+      if (cacheId) {
+        supprimerCopieLocaleDocument(cacheId, document.currentUserId).catch(() => {});
+      }
+      return {
+        uri: '',
+        isLocal: false,
+        estPret: false,
+        codeErreur: horloge.clockRolledBack ? 'CLOCK_TAMPERED' : 'VIP_EXPIRED',
+        messageErreur: horloge.clockRolledBack
+          ? "L'heure de votre appareil semble déréglée. Reconnectez-vous à Internet pour vérifier votre Pass VIP."
+          : "Votre Pass VIP a expiré. Renouvelez votre Pass VIP (1 000 FCFA / mois) ou achetez ce document à l'acte (200 FCFA).",
+      };
+    }
+  }
+
   const cacheScopeKey = cacheId ? `${document.currentUserId || 'anon'}:${cacheId}` : '';
 
   const cachedL1 = cacheScopeKey ? sourceCacheMemoire.get(cacheScopeKey) : undefined;
@@ -1230,29 +1338,31 @@ export const resoudreSourcePdf = async (document: {
         document.estImporte)
   );
 
-  // 1. Espace privé local : lecture instantanée uniquement si le compte courant détient le document
-  if (autoriseCacheLocal && Platform.OS !== 'web') {
+  // 1. Espace privé local cloisonné par `userId` : lecture instantanée uniquement si le compte courant détient le document
+  if (autoriseCacheLocal && document.currentUserId && Platform.OS !== 'web') {
+    if (cacheId && DOSSIER_VAULT) {
+      const userVaultDir = getDossierVaultUtilisateur(document.currentUserId);
+      const cleanDocId = cacheId.replace(/\.pdf$/i, '').replace(/[^a-zA-Z0-9._-]/g, '_');
+      const vaultFileCzv = `${userVaultDir}${cleanDocId}.czv`;
+      if (await verifierFichierLocalExiste(vaultFileCzv)) {
+        if (cacheScopeKey) sourceCacheMemoire.set(cacheScopeKey, { source: vaultFileCzv, isLocal: true, timestamp: Date.now(), accessLevel: 'full' });
+        return { uri: vaultFileCzv, isLocal: true, estPret: true, accessLevel: 'full' };
+      }
+    }
     for (const candidate of [document.local_uri, document.cheminLocal].filter(Boolean) as string[]) {
       if (candidate.startsWith('http://') || candidate.startsWith('https://')) continue;
       const norm = normaliserCheminFichier(candidate);
       if (await verifierFichierLocalExiste(norm)) {
-        if (cacheScopeKey) sourceCacheMemoire.set(cacheScopeKey, { source: norm, isLocal: true, timestamp: Date.now() });
+        if (cacheScopeKey) sourceCacheMemoire.set(cacheScopeKey, { source: norm, isLocal: true, timestamp: Date.now(), accessLevel: 'full' });
         return { uri: norm, isLocal: true, estPret: true, accessLevel: 'full' };
       }
     }
-    if (cacheId && DOSSIER_VAULT) {
-      const vaultFile = `${DOSSIER_VAULT}${cacheId.replace(/[^a-zA-Z0-9._-]/g, '_')}.pdf`;
-      if (await verifierFichierLocalExiste(vaultFile)) {
-        if (cacheScopeKey) sourceCacheMemoire.set(cacheScopeKey, { source: vaultFile, isLocal: true, timestamp: Date.now() });
-        return { uri: vaultFile, isLocal: true, estPret: true, accessLevel: 'full' };
-      }
-    }
   } else if (Platform.OS === 'web') {
-    if (autoriseCacheLocal && cacheId) {
+    if (autoriseCacheLocal && document.currentUserId && cacheId) {
       try {
-        const blobUrl = await recupererUrlBlobPdf(cacheId);
+        const blobUrl = await recupererUrlBlobPdf(cacheId, document.currentUserId);
         if (blobUrl) {
-          if (cacheScopeKey) sourceCacheMemoire.set(cacheScopeKey, { source: blobUrl, isLocal: true, timestamp: Date.now() });
+          if (cacheScopeKey) sourceCacheMemoire.set(cacheScopeKey, { source: blobUrl, isLocal: true, timestamp: Date.now(), accessLevel: 'full' });
           return { uri: blobUrl, isLocal: true, estPret: true, accessLevel: 'full' };
         }
       } catch (_) {}
@@ -1301,12 +1411,12 @@ export const resoudreSourcePdf = async (document: {
           freePages: r2Res.freePages,
         });
       }
-      // Téléchargement unique silencieux dans l'espace privé uniquement si accès complet acquis par un compte connecté
+      // Téléchargement unique silencieux dans l'espace privé cloisonné uniquement si accès complet acquis par un compte connecté
       if (r2Res.accessLevel === 'full' && document.currentUserId && cacheId && (document.library_type || isPersonal || isOwnerAuthor)) {
         if (Platform.OS === 'web') {
-          telechargerEtMettreEnCachePdf(cacheId, r2Res.signedUrl, document.titre).catch(() => {});
+          telechargerEtMettreEnCachePdf(cacheId, r2Res.signedUrl, document.titre, document.currentUserId).catch(() => {});
         } else {
-          restaurerDansVaultEnArrierePlan(r2Res.signedUrl, cacheId);
+          restaurerDansVaultEnArrierePlan(r2Res.signedUrl, cacheId, document.currentUserId);
         }
       }
       return {
@@ -1316,6 +1426,10 @@ export const resoudreSourcePdf = async (document: {
         accessLevel: r2Res.accessLevel,
         freePages: r2Res.freePages,
       };
+    }
+
+    if (r2Res.code === 'DEVICE_REVOKED' || r2Res.code === 'ACCOUNT_BANNED') {
+      purgerStockageLocalPdfUtilisateur(document.currentUserId).catch(() => {});
     }
 
     if (

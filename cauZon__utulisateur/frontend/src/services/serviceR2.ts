@@ -3,25 +3,36 @@
  *
  * - Transmet l'empreinte de l'appareil (`x-device-fingerprint`) pour appliquer
  *   la limite stricte de 2 appareils actifs.
- * - Si un appareil légitime (1er ou 2e) tente une lecture avant la fin de
- *   l'enregistrement initial (`DEVICE_NOT_ACTIVE`), déclenche automatiquement
- *   une vérification d'appareil et réessaie une fois de façon transparente.
+ * - Cloisonne le cache mémoire d'URLs signées par identifiant utilisateur (`userId`).
+ * - Supporte la vérification serveur post-upload (`verify_upload`) et les aperçus
+ *   tronqués (`document_preview`) afin de ne jamais exposer un PDF complet aux visiteurs.
  */
 
 import { supabase } from '../lib/supabase';
 
 const R2_SIGNED_URL_FUNCTION = `${process.env.EXPO_PUBLIC_SUPABASE_URL}/functions/v1/r2-signed-url`;
 
-const urlCache = new Map<string, { url: string; accessLevel: 'full' | 'preview'; freePages?: number | null; expiresAt: number }>();
+const urlCache = new Map<
+  string,
+  {
+    url: string;
+    accessLevel: 'full' | 'preview';
+    isPreviewTruncated?: boolean;
+    freePages?: number | null;
+    expiresAt: number;
+  }
+>();
 const CACHE_TTL_MS = 10 * 60 * 1000;
 
 export interface R2ReadResult {
   success: boolean;
   signedUrl?: string;
   accessLevel?: 'full' | 'preview';
+  isPreviewTruncated?: boolean;
   freePages?: number | null;
   fileKey?: string;
   expiresAt?: string;
+  serverTimeIso?: string;
   code?: string;
   error?: string;
 }
@@ -31,11 +42,22 @@ export interface R2UploadPresignResult {
   uploadUrl?: string;
   fileKey?: string;
   expiresAt?: string;
+  serverTimeIso?: string;
   code?: string;
   error?: string;
 }
 
-async function getAuthAndDeviceHeaders(): Promise<Record<string, string>> {
+export interface R2VerifyUploadResult {
+  success: boolean;
+  fileKey?: string;
+  sizeBytes?: number;
+  tailleMo?: number;
+  serverTimeIso?: string;
+  code?: string;
+  error?: string;
+}
+
+async function getAuthAndDeviceHeaders(): Promise<{ headers: Record<string, string>; userId: string }> {
   const { data: { session } } = await supabase.auth.getSession();
   const anonKey = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '';
   const headers: Record<string, string> = {
@@ -54,7 +76,7 @@ async function getAuthAndDeviceHeaders(): Promise<Record<string, string>> {
     if (fp) headers['x-device-fingerprint'] = fp;
   } catch (_) {}
 
-  return headers;
+  return { headers, userId: session?.user?.id || 'anon' };
 }
 
 async function tenterEnregistrementAppareilSilencieux(): Promise<boolean> {
@@ -75,27 +97,30 @@ export async function obtenirAccesLectureR2(params: {
   _retryAfterDeviceRegister?: boolean;
 }): Promise<R2ReadResult> {
   const cleanKey = (params.fileKey || '').replace(/^\/+/, '');
-  const cacheKey = params.libraryItemId
-    ? `item:${params.libraryItemId}`
-    : params.documentId
-    ? `doc:${params.documentId}`
-    : `key:${cleanKey}`;
-
-  if (!params.forceRefresh) {
-    const cached = urlCache.get(cacheKey);
-    if (cached && Date.now() < cached.expiresAt) {
-      return {
-        success: true,
-        signedUrl: cached.url,
-        accessLevel: cached.accessLevel,
-        freePages: cached.freePages,
-        fileKey: cleanKey,
-      };
-    }
-  }
 
   try {
-    const headers = await getAuthAndDeviceHeaders();
+    const { headers, userId } = await getAuthAndDeviceHeaders();
+    const baseKey = params.libraryItemId
+      ? `item:${params.libraryItemId}`
+      : params.documentId
+        ? `doc:${params.documentId}`
+        : `key:${cleanKey}`;
+    const cacheKey = `${userId}:${baseKey}`;
+
+    if (!params.forceRefresh) {
+      const cached = urlCache.get(cacheKey);
+      if (cached && Date.now() < cached.expiresAt) {
+        return {
+          success: true,
+          signedUrl: cached.url,
+          accessLevel: cached.accessLevel,
+          isPreviewTruncated: cached.isPreviewTruncated,
+          freePages: cached.freePages,
+          fileKey: cleanKey,
+        };
+      }
+    }
+
     const response = await fetch(R2_SIGNED_URL_FUNCTION, {
       method: 'POST',
       headers,
@@ -109,7 +134,6 @@ export async function obtenirAccesLectureR2(params: {
 
     const data = (await response.json().catch(() => ({}))) as R2ReadResult;
     if (!response.ok || !data?.success || !data?.signedUrl) {
-      // Si l'appareil n'était pas encore enregistré lors du démarrage, tenter une seule fois
       if (data?.code === 'DEVICE_NOT_ACTIVE' && !params._retryAfterDeviceRegister) {
         const registered = await tenterEnregistrementAppareilSilencieux();
         if (registered) {
@@ -123,10 +147,17 @@ export async function obtenirAccesLectureR2(params: {
       };
     }
 
+    if (data.serverTimeIso) {
+      import('./gestionnaireCachePdf')
+        .then((m) => m.enregistrerHorodatageServeurFiable(data.serverTimeIso!))
+        .catch(() => {});
+    }
+
     const ttlMs = data.accessLevel === 'preview' ? 4 * 60 * 1000 : CACHE_TTL_MS;
     urlCache.set(cacheKey, {
       url: data.signedUrl,
       accessLevel: data.accessLevel || 'full',
+      isPreviewTruncated: data.isPreviewTruncated,
       freePages: data.freePages,
       expiresAt: Date.now() + ttlMs,
     });
@@ -152,13 +183,13 @@ export async function obtenirUrlPresigneeR2(
 }
 
 export async function demanderUrlUploadR2(params: {
-  purpose: 'poster_document' | 'personal_import' | 'admin_document';
+  purpose: 'poster_document' | 'document_preview' | 'personal_import' | 'admin_document';
   fileName: string;
   fileSizeBytes: number;
   _retryAfterDeviceRegister?: boolean;
 }): Promise<R2UploadPresignResult> {
   try {
-    const headers = await getAuthAndDeviceHeaders();
+    const { headers } = await getAuthAndDeviceHeaders();
     const response = await fetch(R2_SIGNED_URL_FUNCTION, {
       method: 'POST',
       headers,
@@ -191,6 +222,37 @@ export async function demanderUrlUploadR2(params: {
       success: false,
       code: 'NETWORK_ERROR',
       error: 'Connexion insuffisante pour envoyer ce document. Réessayez dès que votre réseau sera stable.',
+    };
+  }
+}
+
+export async function verifierUploadR2(fileKey: string): Promise<R2VerifyUploadResult> {
+  try {
+    const { headers } = await getAuthAndDeviceHeaders();
+    const response = await fetch(R2_SIGNED_URL_FUNCTION, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        action: 'verify_upload',
+        fileKey,
+      }),
+    });
+
+    const data = (await response.json().catch(() => ({}))) as R2VerifyUploadResult;
+    if (!response.ok || !data?.success) {
+      return {
+        success: false,
+        code: data?.code || `HTTP_${response.status}`,
+        error: data?.error || 'Le fichier téléversé n’a pas pu être validé côté serveur.',
+      };
+    }
+
+    return data;
+  } catch (_) {
+    return {
+      success: false,
+      code: 'NETWORK_ERROR',
+      error: 'Connexion insuffisante pendant la validation du fichier.',
     };
   }
 }
@@ -252,7 +314,11 @@ export async function resoudreUrlDocumentR2(document: {
 
 export function invaliderCacheR2(fileKey: string): void {
   const cleanKey = fileKey.replace(/^\/+/, '');
-  urlCache.delete(`key:${cleanKey}`);
+  for (const k of Array.from(urlCache.keys())) {
+    if (k.endsWith(`:key:${cleanKey}`)) {
+      urlCache.delete(k);
+    }
+  }
 }
 
 export function viderCacheR2(): void {

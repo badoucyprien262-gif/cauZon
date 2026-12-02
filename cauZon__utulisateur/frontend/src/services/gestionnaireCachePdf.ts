@@ -1,24 +1,93 @@
 /**
  * ==============================================================================
- * 🚀 cauZon — Gestionnaire de Stockage Persistant des PDFs (Offline-First)
+ * 🚀 cauZon — Gestionnaire de Stockage Persistant des PDFs (Offline-First Sécurisé)
  * Fichier : src/services/gestionnaireCachePdf.ts
  * ==============================================================================
- * 
- * 1. Persistance binaire locale intégrale (IndexedDB + Cache Storage API).
- * 2. Clé immuable et normalisée par identifiant de document : `pdf_blob_${docId}`.
- * 3. En mode en ligne : téléchargement et mise en cache silencieuse des octets.
- * 4. En mode hors-ligne : restitution instantanée via URL Blob locale (0 requête réseau).
+ *
+ * 1. Persistance binaire locale intégrale (IndexedDB sur Web), strictement
+ *    cloisonnée par identifiant utilisateur : `pdf_blob_${userId}_${docId}`.
+ * 2. Zéro duplication dans le Cache Storage du Service Worker (évite toute
+ *    fuite inter-comptes sur un même navigateur).
+ * 3. Déduplication des téléchargements en cours (`telechargementsEnCours`)
+ *    pour éviter les doubles consommations R2.
+ * 4. Purge ciblée par utilisateur (`purgerCachePdfUtilisateur`) sur déconnexion,
+ *    changement de compte, révocation d'appareil ou bannissement.
+ * 5. Garde anti-recul d'horloge (`enregistrerHorodatageServeurFiable` /
+ *    `verifierIntegriteHorlogeHorsLigne`) contre le contournement d'expiration VIP.
  */
 
 import { Platform } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const DB_NAME = 'cauzon_pdf_storage_db';
 const DB_VERSION = 1;
 const STORE_NAME = 'pdf_blobs';
-const SW_CACHE_NAME = 'cauzon-pdf-documents-v1';
+const LEGACY_SW_CACHE_NAME = 'cauzon-pdf-documents-v1';
+const TRUSTED_TS_STORAGE_KEY = '@cauzon_last_trusted_ts';
+const CLOCK_SKEW_TOLERANCE_MS = 5 * 60 * 1000; // 5 minutes de tolérance
 
-// Cache mémoire des ObjectURLs créées durant la session courante pour réutilisation instantanée
+// Cache mémoire des ObjectURLs créées durant la session courante
 const objectUrlsMemoire = new Map<string, string>();
+// Verrou anti-téléchargements parallèles redondants pour un même (userId, docId)
+const telechargementsEnCours = new Map<string, Promise<string | null>>();
+let dernierHorodatageFiableMemoire = 0;
+
+function sanitizeSegment(value: string): string {
+  return String(value || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]/g, '_');
+}
+
+/**
+ * Enregistre le plus grand horodatage fiable observé (serveur ou session en ligne).
+ * Empêche un recul manuel de l'horloge système de prolonger un accès VIP hors-ligne.
+ */
+export async function enregistrerHorodatageServeurFiable(isoOrMs: string | number): Promise<void> {
+  try {
+    const ts = typeof isoOrMs === 'number' ? isoOrMs : new Date(isoOrMs).getTime();
+    if (!Number.isFinite(ts) || ts <= 0) return;
+
+    let currentMax = dernierHorodatageFiableMemoire;
+    if (currentMax === 0) {
+      const saved = await AsyncStorage.getItem(TRUSTED_TS_STORAGE_KEY).catch(() => null);
+      const parsed = saved ? Number(saved) : 0;
+      if (Number.isFinite(parsed) && parsed > currentMax) currentMax = parsed;
+    }
+
+    if (ts > currentMax) {
+      dernierHorodatageFiableMemoire = ts;
+      await AsyncStorage.setItem(TRUSTED_TS_STORAGE_KEY, String(ts)).catch(() => {});
+    }
+  } catch (_) {}
+}
+
+/**
+ * Vérifie que l'horloge locale n'a pas été reculée pour contourner une expiration VIP.
+ */
+export async function verifierIntegriteHorlogeHorsLigne(): Promise<{
+  ok: boolean;
+  clockRolledBack: boolean;
+  trustedNowMs: number;
+}> {
+  const localNow = Date.now();
+  let lastTrusted = dernierHorodatageFiableMemoire;
+
+  try {
+    const saved = await AsyncStorage.getItem(TRUSTED_TS_STORAGE_KEY).catch(() => null);
+    const parsed = saved ? Number(saved) : 0;
+    if (Number.isFinite(parsed) && parsed > lastTrusted) {
+      lastTrusted = parsed;
+      dernierHorodatageFiableMemoire = parsed;
+    }
+  } catch (_) {}
+
+  const clockRolledBack = lastTrusted > 0 && localNow + CLOCK_SKEW_TOLERANCE_MS < lastTrusted;
+  return {
+    ok: !clockRolledBack,
+    clockRolledBack,
+    trustedNowMs: Math.max(localNow, lastTrusted),
+  };
+}
 
 /**
  * Initialise ou ouvre la base IndexedDB dédiée au stockage des binaires PDF
@@ -39,52 +108,44 @@ function ouvrirBaseIndexedDB(): Promise<IDBDatabase | null> {
         }
       };
 
-      request.onsuccess = () => {
-        resolve(request.result);
-      };
-
-      request.onerror = (err) => {
-        console.warn('⚠️ [CachePdf] Échec ouverture IndexedDB :', err);
-        resolve(null);
-      };
-    } catch (e) {
-      console.warn('⚠️ [CachePdf] Exception ouverture IndexedDB :', e);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => resolve(null);
+    } catch (_) {
       resolve(null);
     }
   });
 }
 
 /**
- * Normalise la clé de stockage du PDF pour garantir son unicité et son immuabilité
+ * Normalise la clé de stockage du PDF cloisonnée par utilisateur (`userId`).
  */
-export function normaliserClePdf(docId: string): string {
-  if (!docId) return 'pdf_blob_inconnu';
-  const cleanId = String(docId).replace(/^pdf_blob_/, '').trim();
-  return `pdf_blob_${cleanId}`;
+export function normaliserClePdf(docId: string, userId?: string | null): string {
+  const cleanId = sanitizeSegment(String(docId || '').replace(/^pdf_blob_/, ''));
+  const cleanUser = sanitizeSegment(userId || '');
+  if (!cleanUser) {
+    return `pdf_blob_${cleanId || 'inconnu'}`;
+  }
+  return `pdf_blob_${cleanUser}__${cleanId || 'inconnu'}`;
 }
 
 /**
- * Enregistre un document PDF (Blob ou ArrayBuffer) dans le stockage local persistant IndexedDB
+ * Enregistre un document PDF (Blob ou ArrayBuffer) dans IndexedDB, strictement cloisonné par `userId`.
  */
 export async function enregistrerPdfLocal(
   docId: string,
   data: Blob | ArrayBuffer | Uint8Array,
-  titre?: string
+  titre?: string,
+  userId?: string | null
 ): Promise<boolean> {
-  if (Platform.OS !== 'web' || !docId) return false;
+  if (Platform.OS !== 'web' || !docId || !userId) return false;
 
   try {
     const db = await ouvrirBaseIndexedDB();
     if (!db) return false;
 
-    const cle = normaliserClePdf(docId);
-    let blobAEnregistrer: Blob;
-
-    if (data instanceof Blob) {
-      blobAEnregistrer = data;
-    } else {
-      blobAEnregistrer = new Blob([data as any], { type: 'application/pdf' });
-    }
+    const cle = normaliserClePdf(docId, userId);
+    const blobAEnregistrer =
+      data instanceof Blob ? data : new Blob([data as any], { type: 'application/pdf' });
 
     return new Promise((resolve) => {
       const tx = db.transaction(STORE_NAME, 'readwrite');
@@ -92,7 +153,8 @@ export async function enregistrerPdfLocal(
 
       const item = {
         key: cle,
-        docId: docId,
+        userId: sanitizeSegment(userId),
+        docId,
         blob: blobAEnregistrer,
         size: blobAEnregistrer.size,
         titre: titre || '',
@@ -102,8 +164,6 @@ export async function enregistrerPdfLocal(
       const putReq = store.put(item);
 
       putReq.onsuccess = () => {
-        console.log(`💾 [CachePdf] PDF persisté dans IndexedDB (${cle}, ${(blobAEnregistrer.size / (1024 * 1024)).toFixed(2)} Mo)`);
-        // Libérer ou remplacer l'ancienne URL mémoire si existante
         const ancienneUrl = objectUrlsMemoire.get(cle);
         if (ancienneUrl && ancienneUrl.startsWith('blob:')) {
           URL.revokeObjectURL(ancienneUrl);
@@ -113,28 +173,24 @@ export async function enregistrerPdfLocal(
         resolve(true);
       };
 
-      putReq.onerror = (err) => {
-        console.warn(`⚠️ [CachePdf] Erreur enregistrement ${cle} dans IndexedDB :`, err);
-        resolve(false);
-      };
+      putReq.onerror = () => resolve(false);
     });
-  } catch (error) {
-    console.warn('⚠️ [CachePdf] Exception enregistrerPdfLocal :', error);
+  } catch (_) {
     return false;
   }
 }
 
 /**
- * Récupère le Blob PDF depuis IndexedDB
+ * Récupère le Blob PDF depuis IndexedDB pour l'utilisateur spécifié uniquement.
  */
-export async function recupererPdfLocal(docId: string): Promise<Blob | null> {
-  if (Platform.OS !== 'web' || !docId) return null;
+export async function recupererPdfLocal(docId: string, userId?: string | null): Promise<Blob | null> {
+  if (Platform.OS !== 'web' || !docId || !userId) return null;
 
   try {
     const db = await ouvrirBaseIndexedDB();
     if (!db) return null;
 
-    const cle = normaliserClePdf(docId);
+    const cle = normaliserClePdf(docId, userId);
 
     return new Promise((resolve) => {
       const tx = db.transaction(STORE_NAME, 'readonly');
@@ -143,43 +199,41 @@ export async function recupererPdfLocal(docId: string): Promise<Blob | null> {
 
       getReq.onsuccess = () => {
         const resultat = getReq.result;
-        if (resultat && resultat.blob) {
+        if (resultat && resultat.blob && resultat.userId === sanitizeSegment(userId)) {
           resolve(resultat.blob as Blob);
         } else {
           resolve(null);
         }
       };
 
-      getReq.onerror = () => {
-        resolve(null);
-      };
+      getReq.onerror = () => resolve(null);
     });
-  } catch (err) {
-    console.warn('⚠️ [CachePdf] Exception recupererPdfLocal :', err);
+  } catch (_) {
     return null;
   }
 }
 
 /**
- * Vérifie si le PDF est physiquement présent dans le cache persistant IndexedDB
+ * Vérifie si le PDF est physiquement présent dans IndexedDB pour cet utilisateur.
  */
-export async function estPdfEnCacheLocal(docId: string): Promise<boolean> {
-  if (Platform.OS !== 'web' || !docId) return false;
-  const blob = await recupererPdfLocal(docId);
+export async function estPdfEnCacheLocal(docId: string, userId?: string | null): Promise<boolean> {
+  if (Platform.OS !== 'web' || !docId || !userId) return false;
+  const blob = await recupererPdfLocal(docId, userId);
   return Boolean(blob && blob.size > 0);
 }
 
 /**
- * Récupère en une seule lecture rapide l'ensemble des IDs de documents présents dans IndexedDB (< 5 ms)
+ * Récupère l'ensemble des IDs de documents présents dans IndexedDB pour `userId`.
  */
-export async function obtenirIdsPdfsEnCache(): Promise<Set<string>> {
-  if (Platform.OS !== 'web' || typeof window === 'undefined' || typeof indexedDB === 'undefined') {
+export async function obtenirIdsPdfsEnCache(userId?: string | null): Promise<Set<string>> {
+  if (Platform.OS !== 'web' || typeof window === 'undefined' || typeof indexedDB === 'undefined' || !userId) {
     return new Set<string>();
   }
 
   try {
     const db = await ouvrirBaseIndexedDB();
     if (!db) return new Set<string>();
+    const prefix = `pdf_blob_${sanitizeSegment(userId)}__`;
 
     return new Promise((resolve) => {
       const tx = db.transaction(STORE_NAME, 'readonly');
@@ -191,15 +245,14 @@ export async function obtenirIdsPdfsEnCache(): Promise<Set<string>> {
         const keys = req.result || [];
         for (const k of keys) {
           const str = String(k);
-          const docId = str.replace(/^pdf_blob_/, '');
-          setIds.add(docId);
+          if (str.startsWith(prefix)) {
+            setIds.add(str.slice(prefix.length));
+          }
         }
         resolve(setIds);
       };
 
-      req.onerror = () => {
-        resolve(new Set<string>());
-      };
+      req.onerror = () => resolve(new Set<string>());
     });
   } catch (_) {
     return new Set<string>();
@@ -207,153 +260,108 @@ export async function obtenirIdsPdfsEnCache(): Promise<Set<string>> {
 }
 
 /**
- * Récupère une URL Blob locale utilisable directement par LecteurPdfDesktop ou LecteurPwaMobile
+ * Récupère une URL Blob locale cloisonnée par `userId`.
  */
-export async function recupererUrlBlobPdf(docId: string): Promise<string | null> {
-  if (Platform.OS !== 'web' || !docId) return null;
+export async function recupererUrlBlobPdf(docId: string, userId?: string | null): Promise<string | null> {
+  if (Platform.OS !== 'web' || !docId || !userId) return null;
 
-  const cle = normaliserClePdf(docId);
-
-  // 1. Vérifier si l'URL Blob mémoire de session est encore active
+  const cle = normaliserClePdf(docId, userId);
   const urlMemoire = objectUrlsMemoire.get(cle);
-  if (urlMemoire) {
-    return urlMemoire;
-  }
+  if (urlMemoire) return urlMemoire;
 
-  // 2. Recherche dans IndexedDB
-  const blob = await recupererPdfLocal(docId);
+  const blob = await recupererPdfLocal(docId, userId);
   if (blob && blob.size > 0) {
     const urlLocale = URL.createObjectURL(blob);
     objectUrlsMemoire.set(cle, urlLocale);
     return urlLocale;
   }
 
-  // 3. Repli : Vérification dans le Service Worker Cache Storage (Cache API)
-  if (typeof caches !== 'undefined') {
-    try {
-      const docsCache = await caches.open(SW_CACHE_NAME);
-      // Tentative de recherche sur des clés d'URL potentielles associées
-      const requests = await docsCache.keys();
-      for (const req of requests) {
-        if (req.url.includes(docId) || req.url.includes(encodeURIComponent(docId))) {
-          const res = await docsCache.match(req, { ignoreSearch: true });
-          if (res && res.ok) {
-            const resBlob = await res.blob();
-            if (resBlob && resBlob.size > 0) {
-              await enregistrerPdfLocal(docId, resBlob);
-              const urlLocale = URL.createObjectURL(resBlob);
-              objectUrlsMemoire.set(cle, urlLocale);
-              return urlLocale;
-            }
-          }
-        }
-      }
-    } catch (_) {}
-  }
-
   return null;
 }
 
 /**
- * Télécharge et persiste les octets du PDF dans IndexedDB et Cache Storage
- * Appelé lors de l'acquisition, de l'import ou de la première consultation en ligne.
+ * Télécharge et persiste les octets du PDF dans IndexedDB (cloisonné `userId`,
+ * dédupliqué contre les doubles requêtes parallèles, sans duplication Service Worker).
  */
 export async function telechargerEtMettreEnCachePdf(
   docId: string,
   urlFichier: string,
-  titre?: string
+  titre?: string,
+  userId?: string | null
 ): Promise<string | null> {
-  if (Platform.OS !== 'web' || !docId || !urlFichier) return null;
+  if (Platform.OS !== 'web' || !docId || !urlFichier || !userId) return null;
 
-  // Si c'est déjà un blob: local ou une data: URI
-  if (urlFichier.startsWith('blob:') || urlFichier.startsWith('data:')) {
+  const cle = normaliserClePdf(docId, userId);
+  const enCours = telechargementsEnCours.get(cle);
+  if (enCours) return enCours;
+
+  const promesse = (async (): Promise<string | null> => {
     try {
-      const res = await fetch(urlFichier);
-      if (res.ok) {
-        const b = await res.blob();
-        await enregistrerPdfLocal(docId, b, titre);
-        return urlFichier;
+      if (urlFichier.startsWith('blob:') || urlFichier.startsWith('data:')) {
+        const res = await fetch(urlFichier);
+        if (res.ok) {
+          const b = await res.blob();
+          await enregistrerPdfLocal(docId, b, titre, userId);
+          return urlFichier;
+        }
       }
-    } catch (_) {}
-  }
 
-  // Si déjà en cache IndexedDB, retourner directement son URL Blob
-  const existant = await recupererUrlBlobPdf(docId);
-  if (existant) {
-    return existant;
-  }
+      const existant = await recupererUrlBlobPdf(docId, userId);
+      if (existant) return existant;
 
-  // Téléchargement atomique des octets : vérifie intégrité (Content-Length + en-tête %PDF-)
-  // et supprime immédiatement toute copie partielle en cas de coupure réseau.
-  try {
-    const reponse = await fetch(urlFichier);
-    if (!reponse.ok) {
-      throw new Error(`HTTP ${reponse.status}`);
-    }
+      const reponse = await fetch(urlFichier);
+      if (!reponse.ok) throw new Error(`HTTP ${reponse.status}`);
 
-    const expectedLenHeader = reponse.headers.get('content-length');
-    const expectedLen = expectedLenHeader ? parseInt(expectedLenHeader, 10) : 0;
+      const expectedLenHeader = reponse.headers.get('content-length');
+      const expectedLen = expectedLenHeader ? parseInt(expectedLenHeader, 10) : 0;
 
-    const arrayBuffer = await reponse.arrayBuffer();
-    if (!arrayBuffer || arrayBuffer.byteLength < 64) {
-      throw new Error('Fichier incomplet');
-    }
-    if (expectedLen > 0 && arrayBuffer.byteLength < expectedLen) {
-      throw new Error('Téléchargement interrompu (copie partielle)');
-    }
+      const arrayBuffer = await reponse.arrayBuffer();
+      if (!arrayBuffer || arrayBuffer.byteLength < 64) {
+        throw new Error('Fichier incomplet');
+      }
+      if (expectedLen > 0 && arrayBuffer.byteLength < expectedLen) {
+        throw new Error('Téléchargement interrompu (copie partielle)');
+      }
 
-    // Vérifier signature PDF (%PDF-) pour éviter de stocker une page d'erreur réseau
-    const headBytes = new Uint8Array(arrayBuffer.slice(0, 8));
-    const headStr = String.fromCharCode(...headBytes);
-    if (!headStr.startsWith('%PDF-')) {
-      throw new Error('Contenu PDF invalide');
-    }
+      const headBytes = new Uint8Array(arrayBuffer.slice(0, 8));
+      const headStr = String.fromCharCode(...headBytes);
+      if (!headStr.startsWith('%PDF-')) {
+        throw new Error('Contenu PDF invalide');
+      }
 
-    const blob = new Blob([arrayBuffer], { type: 'application/pdf' });
-    const saved = await enregistrerPdfLocal(docId, blob, titre);
-    if (!saved) {
-      await supprimerPdfLocal(docId).catch(() => {});
+      const blob = new Blob([arrayBuffer], { type: 'application/pdf' });
+      const saved = await enregistrerPdfLocal(docId, blob, titre, userId);
+      if (!saved) {
+        await supprimerPdfLocal(docId, userId).catch(() => {});
+        return null;
+      }
+
+      return objectUrlsMemoire.get(cle) || URL.createObjectURL(blob);
+    } catch (_) {
+      await supprimerPdfLocal(docId, userId).catch(() => {});
       return null;
+    } finally {
+      telechargementsEnCours.delete(cle);
     }
+  })();
 
-    // Dupliquer dans le cache privé applicatif du Service Worker
-    if (typeof caches !== 'undefined') {
-      try {
-        const swCache = await caches.open(SW_CACHE_NAME);
-        const cleanUrl = urlFichier.split('?')[0];
-        await swCache.put(
-          new Request(cleanUrl, { method: 'GET' }),
-          new Response(blob.slice(), {
-            headers: {
-              'Content-Type': 'application/pdf',
-              'Content-Length': String(blob.size),
-            },
-          })
-        );
-      } catch (_) {}
-    }
-
-    const cle = normaliserClePdf(docId);
-    return objectUrlsMemoire.get(cle) || URL.createObjectURL(blob);
-  } catch (err) {
-    // Nettoyage immédiat pour ne jamais conserver une copie partielle ou corrompue
-    await supprimerPdfLocal(docId).catch(() => {});
-    console.warn(`⚠️ [CachePdf] Chargement interrompu pour ${docId}, copie partielle nettoyée :`, err);
-    return null;
-  }
+  telechargementsEnCours.set(cle, promesse);
+  return promesse;
 }
 
 /**
- * Supprime un PDF du cache persistant local
+ * Supprime un PDF du cache persistant local (scopé `userId` ou legacy non scopé).
  */
-export async function supprimerPdfLocal(docId: string): Promise<boolean> {
+export async function supprimerPdfLocal(docId: string, userId?: string | null): Promise<boolean> {
   if (Platform.OS !== 'web' || !docId) return false;
 
-  const cle = normaliserClePdf(docId);
-  const urlMemoire = objectUrlsMemoire.get(cle);
-  if (urlMemoire && urlMemoire.startsWith('blob:')) {
-    URL.revokeObjectURL(urlMemoire);
-    objectUrlsMemoire.delete(cle);
+  const keysToDelete = [normaliserClePdf(docId, userId), normaliserClePdf(docId, null)];
+  for (const cle of keysToDelete) {
+    const urlMemoire = objectUrlsMemoire.get(cle);
+    if (urlMemoire && urlMemoire.startsWith('blob:')) {
+      URL.revokeObjectURL(urlMemoire);
+      objectUrlsMemoire.delete(cle);
+    }
   }
 
   try {
@@ -363,11 +371,72 @@ export async function supprimerPdfLocal(docId: string): Promise<boolean> {
     return new Promise((resolve) => {
       const tx = db.transaction(STORE_NAME, 'readwrite');
       const store = tx.objectStore(STORE_NAME);
-      const delReq = store.delete(cle);
-      delReq.onsuccess = () => resolve(true);
-      delReq.onerror = () => resolve(false);
+      for (const cle of keysToDelete) {
+        store.delete(cle);
+      }
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
     });
   } catch (_) {
     return false;
   }
+}
+
+/**
+ * Purge l'intégralité du cache PDF Web pour un utilisateur donné (ou tous les
+ * utilisateurs si `userId` est omis), ainsi que l'ancien cache Service Worker.
+ */
+export async function purgerCachePdfUtilisateur(userId?: string | null): Promise<void> {
+  if (Platform.OS !== 'web') return;
+
+  const targetPrefix = userId ? `pdf_blob_${sanitizeSegment(userId)}__` : null;
+
+  for (const [k, url] of Array.from(objectUrlsMemoire.entries())) {
+    if (!targetPrefix || k.startsWith(targetPrefix) || !k.includes('__')) {
+      if (url && url.startsWith('blob:')) {
+        try {
+          URL.revokeObjectURL(url);
+        } catch (_) {}
+      }
+      objectUrlsMemoire.delete(k);
+    }
+  }
+
+  // Nettoyer tout éventuel ancien cache Service Worker partagé
+  if (typeof caches !== 'undefined') {
+    try {
+      await caches.delete(LEGACY_SW_CACHE_NAME);
+    } catch (_) {}
+  }
+
+  try {
+    const db = await ouvrirBaseIndexedDB();
+    if (!db) return;
+
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+
+      if (!targetPrefix) {
+        store.clear();
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+        return;
+      }
+
+      const req = store.getAllKeys();
+      req.onsuccess = () => {
+        const keys = req.result || [];
+        for (const k of keys) {
+          const str = String(k);
+          // Supprimer les entrées de cet utilisateur ET toute entrée legacy non scopée
+          if (str.startsWith(targetPrefix) || !str.includes('__')) {
+            store.delete(k);
+          }
+        }
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch (_) {}
 }

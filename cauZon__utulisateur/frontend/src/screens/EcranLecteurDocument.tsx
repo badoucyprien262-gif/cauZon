@@ -317,8 +317,11 @@ export default function EcranLecteurDocument() {
         setMessageErreurPersonnalise('');
         setErreurCode('');
 
-        // Bloque immédiatement un document VIP expiré (même hors-ligne)
+        // Bloque immédiatement un document VIP expiré (et purge sa copie locale hors-ligne)
         if (estVipExpire) {
+          if (idDocumentCourant) {
+            supprimerCopieLocaleDocument(idDocumentCourant, utilisateur?.id).catch(() => {});
+          }
           if (estMonte) {
             setErreurCode('VIP_EXPIRED');
             setMessageErreurPersonnalise(
@@ -332,9 +335,9 @@ export default function EcranLecteurDocument() {
 
         const idDoc = idDocumentCourant;
 
-        // 1. Espace privé Web (IndexedDB) : lecture instantanée UNIQUEMENT si le compte courant détient réellement ce document
-        if (Platform.OS === 'web' && idDoc && estDejaAcquis) {
-          const blobUrlLocal = await recupererUrlBlobPdf(idDoc);
+        // 1. Espace privé Web (IndexedDB cloisonnée par userId) : lecture instantanée UNIQUEMENT si le compte courant détient réellement ce document
+        if (Platform.OS === 'web' && idDoc && estDejaAcquis && utilisateur?.id) {
+          const blobUrlLocal = await recupererUrlBlobPdf(idDoc, utilisateur.id);
           if (blobUrlLocal) {
             if (estMonte) {
               setSourcePdfData(blobUrlLocal);
@@ -398,14 +401,14 @@ export default function EcranLecteurDocument() {
           setSourcePdfData(uriFinale);
           setChargementLocal(false);
 
-          // Téléchargement unique silencieux dans l'espace privé si le document appartient à l'utilisateur
-          if (Platform.OS === 'web' && idDoc && uriFinale && !uriFinale.startsWith('blob:') && estDejaAcquis) {
-            telechargerEtMettreEnCachePdf(idDoc, uriFinale, document.titre || docParams.titre).catch(() => {});
+          // Téléchargement unique silencieux dans l'espace privé cloisonné si le document appartient à l'utilisateur
+          if (Platform.OS === 'web' && idDoc && utilisateur?.id && uriFinale && !uriFinale.startsWith('blob:') && estDejaAcquis) {
+            telechargerEtMettreEnCachePdf(idDoc, uriFinale, document.titre || docParams.titre, utilisateur.id).catch(() => {});
           }
         }
       } catch (err) {
         if (idDocumentCourant) {
-          supprimerCopieLocaleDocument(idDocumentCourant).catch(() => {});
+          supprimerCopieLocaleDocument(idDocumentCourant, utilisateur?.id).catch(() => {});
         }
         if (estMonte) {
           setHasError(true);
@@ -708,12 +711,21 @@ export default function EcranLecteurDocument() {
               onVip={ouvrirModaleVipSecurisee}
               onFermer={handleBack}
               onPageChange={(current, total) => {
-                setPageState({ current, total });
-                setNombrePagesReel(total);
+                const totalCatalogue = Math.max(
+                  total,
+                  Number(document.nombrePages || (document as any).nombre_pages || 0)
+                );
+                setPageState({ current, total: estVerrouille ? totalCatalogue : total });
+                setNombrePagesReel(estVerrouille ? totalCatalogue : total);
               }}
               onDocumentLoad={(total) => {
-                setNombrePagesReel(total);
-                setPageState(prev => ({ ...prev, total }));
+                const totalCatalogue = Math.max(
+                  total,
+                  Number(document.nombrePages || (document as any).nombre_pages || 0)
+                );
+                const totalAffiche = estVerrouille ? totalCatalogue : total;
+                setNombrePagesReel(totalAffiche);
+                setPageState(prev => ({ ...prev, total: totalAffiche }));
                 setChargementLocal(false);
                 setHasError(false);
               }}

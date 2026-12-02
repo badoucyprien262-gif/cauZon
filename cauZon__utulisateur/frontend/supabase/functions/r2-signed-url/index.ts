@@ -71,9 +71,10 @@ async function sha256Hex(message: string): Promise<string> {
 }
 
 async function genererUrlPresigneeR2(
-  method: "GET" | "PUT",
+  method: "GET" | "PUT" | "HEAD" | "DELETE",
   fileKey: string,
-  ttlSeconds: number
+  ttlSeconds: number,
+  options?: { inlinePdf?: boolean }
 ): Promise<string> {
   const now = new Date();
   const amzDate = now.toISOString().replace(/[:\-]|\.\d{3}/g, "").slice(0, 15) + "Z";
@@ -96,7 +97,7 @@ async function genererUrlPresigneeR2(
     ["X-Amz-SignedHeaders", "host"],
   ];
 
-  if (method === "GET") {
+  if (method === "GET" && options?.inlinePdf !== false) {
     queryEntries.push(["response-content-disposition", "inline"]);
     queryEntries.push(["response-content-type", "application/pdf"]);
   }
@@ -240,12 +241,24 @@ serve(async (req: Request): Promise<Response> => {
         }
         const { data: wallet } = await supabaseAdmin
           .from("posteurs_wallets")
-          .select("est_posteur_actif, quota_stockage_mo, espace_utilise_mo")
+          .select("est_posteur_actif, est_bloque, motif_blocage, quota_stockage_mo, espace_utilise_mo")
           .eq("user_id", user.id)
           .maybeSingle();
 
         if (!wallet?.est_posteur_actif) {
           return json({ success: false, code: "POSTER_INACTIVE", error: "Activez d'abord votre Espace Posteur." }, 403);
+        }
+        if (wallet.est_bloque) {
+          return json(
+            {
+              success: false,
+              code: "POSTER_LOCKED",
+              error: wallet.motif_blocage
+                ? `Votre espace posteur est bloqué : ${wallet.motif_blocage}`
+                : "Votre espace posteur est actuellement bloqué par l'administration.",
+            },
+            403
+          );
         }
         const restantMo = Number(wallet.quota_stockage_mo) - Number(wallet.espace_utilise_mo);
         if (tailleMo > restantMo) {
@@ -259,6 +272,35 @@ serve(async (req: Request): Promise<Response> => {
           );
         }
         targetKey = `posteurs/${user.id}/${Date.now()}_${fileName}.pdf`;
+      } else if (purpose === "document_preview") {
+        if (tailleMo > 25) {
+          return json({ success: false, code: "FILE_TOO_LARGE", error: "L'extrait d'aperçu gratuit ne peut dépasser 25 Mo." }, 400);
+        }
+        if (!isAdmin) {
+          const { data: wallet } = await supabaseAdmin
+            .from("posteurs_wallets")
+            .select("est_posteur_actif, est_bloque, motif_blocage")
+            .eq("user_id", user.id)
+            .maybeSingle();
+
+          if (!wallet?.est_posteur_actif) {
+            return json({ success: false, code: "POSTER_INACTIVE", error: "Activez d'abord votre Espace Posteur." }, 403);
+          }
+          if (wallet.est_bloque) {
+            return json(
+              {
+                success: false,
+                code: "POSTER_LOCKED",
+                error: wallet.motif_blocage
+                  ? `Votre espace posteur est bloqué : ${wallet.motif_blocage}`
+                  : "Votre espace posteur est actuellement bloqué par l'administration.",
+              },
+              403
+            );
+          }
+        }
+        const prefix = isAdmin ? "admin" : user.id;
+        targetKey = `previews/${prefix}/${Date.now()}_${fileName}_preview.pdf`;
       } else if (purpose === "personal_import") {
         if (tailleMo > 50) {
           return json({ success: false, code: "FILE_TOO_LARGE", error: "Taille maximale pour un import personnel : 50 Mo." }, 400);
@@ -312,6 +354,77 @@ serve(async (req: Request): Promise<Response> => {
         uploadUrl,
         fileKey: targetKey,
         expiresAt: new Date(Date.now() + 600 * 1000).toISOString(),
+        serverTimeIso: new Date().toISOString(),
+      });
+    }
+
+    // =========================================================================
+    // ACTION A-bis : VÉRIFICATION SERVEUR POST-UPLOAD (taille réelle + %PDF-)
+    // =========================================================================
+    if (action === "verify_upload") {
+      if (!user) {
+        return json({ success: false, code: "UNAUTHENTICATED", error: "Authentification requise." }, 401);
+      }
+      if (!isAdmin && !deviceAuthorized) {
+        return json({ success: false, code: "DEVICE_NOT_ACTIVE", error: "Appareil non autorisé." }, 403);
+      }
+
+      const verifyKey = String(body.fileKey || "").replace(/^\/+/, "");
+      const maxAllowedBytes = verifyKey.startsWith("previews/")
+        ? 25 * 1024 * 1024
+        : verifyKey.startsWith("personal/")
+          ? 50 * 1024 * 1024
+          : 100 * 1024 * 1024;
+
+      const ownerAllowed =
+        isAdmin ||
+        verifyKey.startsWith(`posteurs/${user.id}/`) ||
+        verifyKey.startsWith(`previews/${user.id}/`) ||
+        verifyKey.startsWith(`personal/${user.id}/`);
+
+      if (!verifyKey || !ownerAllowed) {
+        return json({ success: false, code: "FORBIDDEN", error: "Clé de fichier non autorisée." }, 403);
+      }
+
+      const headUrl = await genererUrlPresigneeR2("HEAD", verifyKey, 120, { inlinePdf: false });
+      const headRes = await fetch(headUrl, { method: "HEAD" });
+      if (!headRes.ok) {
+        return json({ success: false, code: "UPLOAD_NOT_FOUND", error: "Fichier introuvable sur le stockage sécurisé." }, 404);
+      }
+
+      const realBytes = Number(headRes.headers.get("content-length") || 0);
+      const rejectAndCleanup = async (code: string, errorMsg: string) => {
+        try {
+          const delUrl = await genererUrlPresigneeR2("DELETE", verifyKey, 120, { inlinePdf: false });
+          await fetch(delUrl, { method: "DELETE" });
+        } catch (_) {}
+        return json({ success: false, code, error: errorMsg }, 400);
+      };
+
+      if (!Number.isFinite(realBytes) || realBytes < 64) {
+        return await rejectAndCleanup("INVALID_PDF", "Le fichier téléversé est vide ou corrompu.");
+      }
+      if (realBytes > maxAllowedBytes) {
+        const maxMo = Math.round(maxAllowedBytes / (1024 * 1024));
+        return await rejectAndCleanup("FILE_TOO_LARGE", `Le fichier dépasse la taille maximale autorisée (${maxMo} Mo).`);
+      }
+
+      const rangeUrl = await genererUrlPresigneeR2("GET", verifyKey, 120, { inlinePdf: false });
+      const headProbe = await fetch(rangeUrl, { method: "GET", headers: { Range: "bytes=0-7" } });
+      if (headProbe.ok) {
+        const headBuf = new Uint8Array(await headProbe.arrayBuffer());
+        const sig = new TextDecoder("latin1").decode(headBuf.subarray(0, 5));
+        if (sig !== "%PDF-") {
+          return await rejectAndCleanup("INVALID_PDF", "Le fichier envoyé n'est pas un document PDF valide.");
+        }
+      }
+
+      return json({
+        success: true,
+        fileKey: verifyKey,
+        sizeBytes: realBytes,
+        tailleMo: Math.max(0.01, parseFloat((realBytes / (1024 * 1024)).toFixed(2))),
+        serverTimeIso: new Date().toISOString(),
       });
     }
 
@@ -377,29 +490,32 @@ serve(async (req: Request): Promise<Response> => {
       author_id: string | null;
       file_key: string | null;
       file_path: string | null;
+      preview_file_key: string | null;
       pages_gratuites: number | null;
       status: string | null;
       deleted_at: string | null;
     } | null = null;
 
+    const docColumns = "id, author_id, file_key, file_path, preview_file_key, pages_gratuites, status, deleted_at";
+
     if (documentId) {
       const { data } = await supabaseAdmin
         .from("documents")
-        .select("id, author_id, file_key, file_path, pages_gratuites, status, deleted_at")
+        .select(docColumns)
         .eq("id", documentId)
         .maybeSingle();
       doc = data;
     } else {
       const { data: byKey } = await supabaseAdmin
         .from("documents")
-        .select("id, author_id, file_key, file_path, pages_gratuites, status, deleted_at")
+        .select(docColumns)
         .eq("file_key", rawKey)
         .maybeSingle();
       doc = byKey;
       if (!doc) {
         const { data: byPath } = await supabaseAdmin
           .from("documents")
-          .select("id, author_id, file_key, file_path, pages_gratuites, status, deleted_at")
+          .select(docColumns)
           .eq("file_path", rawKey)
           .maybeSingle();
         doc = byPath;
@@ -478,16 +594,25 @@ serve(async (req: Request): Promise<Response> => {
       );
     }
 
+    // Étanchéité aperçu gratuit : en mode preview, signer UNIQUEMENT le mini-extrait tronqué
+    // (`preview_file_key`) s'il existe, sans jamais exposer l'URL du PDF complet.
+    const cleanPreviewKey = (doc.preview_file_key || "").replace(/^\/+/, "");
+    const useTruncatedPreview =
+      accessLevel === "preview" && Boolean(cleanPreviewKey && cleanPreviewKey.startsWith("previews/"));
+    const keyToSign = useTruncatedPreview ? cleanPreviewKey : resolvedKey;
+
     const ttl = accessLevel === "full" ? 900 : 300;
-    const signedUrl = await genererUrlPresigneeR2("GET", resolvedKey, ttl);
+    const signedUrl = await genererUrlPresigneeR2("GET", keyToSign, ttl);
 
     return json({
       success: true,
       accessLevel,
+      isPreviewTruncated: useTruncatedPreview,
       freePages: accessLevel === "preview" ? Math.max(1, Number(doc.pages_gratuites) || 1) : null,
       signedUrl,
-      fileKey: resolvedKey,
+      fileKey: keyToSign,
       expiresAt: new Date(Date.now() + ttl * 1000).toISOString(),
+      serverTimeIso: new Date().toISOString(),
       ttlSeconds: ttl,
     });
   } catch (err: unknown) {

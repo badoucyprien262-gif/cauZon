@@ -9,7 +9,12 @@ import {
   chargerBibliothequeLocale,
   chargerDocumentsImportes,
   viderCacheSourcesPdf,
+  purgerStockageLocalPdfUtilisateur,
 } from '../services/serviceDocument';
+import {
+  enregistrerHorodatageServeurFiable,
+  verifierIntegriteHorlogeHorsLigne,
+} from '../services/gestionnaireCachePdf';
 import {
   connexionAvecGoogle,
   deconnexionAuth,
@@ -268,10 +273,13 @@ export const FournisseurApp: React.FC<{ children: React.ReactNode }> = ({ childr
   // ── Vérification stricte de l'appareil (max 2 actifs par compte) ───────────
   const verifierAppareil = useCallback(async (): Promise<DeviceVerificationResult> => {
     const res = await enregistrerOuVerifierAppareil();
-    if (!res.allowed && res.code === 'DEVICE_LIMIT_REACHED') {
+    if (!res.allowed && (res.code === 'DEVICE_LIMIT_REACHED' || res.code === 'DEVICE_REVOKED')) {
       setAppareilBloque(true);
       setInfoBlocageAppareil(res);
       setAppareilCourantId(null);
+      if (res.code === 'DEVICE_REVOKED') {
+        purgerStockageLocalPdfUtilisateur(dernierUidRef.current).catch(() => {});
+      }
     } else if (res.allowed) {
       setAppareilBloque(false);
       setInfoBlocageAppareil(null);
@@ -347,6 +355,10 @@ export const FournisseurApp: React.FC<{ children: React.ReactNode }> = ({ childr
         const bannedUntilISO = profil.banned_until ?? null;
         const suspendu = isBanned && (!bannedUntilISO || new Date(bannedUntilISO).getTime() > Date.now());
         setEstSuspendu(suspendu);
+        if (suspendu) {
+          purgerStockageLocalPdfUtilisateur(user.id).catch(() => {});
+        }
+        enregistrerHorodatageServeurFiable(Date.now()).catch(() => {});
         setDateFinSuspension(
           bannedUntilISO
             ? new Date(bannedUntilISO).toLocaleDateString('fr-FR') +
@@ -477,8 +489,9 @@ export const FournisseurApp: React.FC<{ children: React.ReactNode }> = ({ childr
     'CAUZON_PUSH_TOKEN',
   ];
 
-  const purgerCachesSessionUtilisateur = useCallback(async () => {
+  const purgerCachesSessionUtilisateur = useCallback(async (userIdToPurge?: string | null) => {
     viderCacheSourcesPdf();
+    await purgerStockageLocalPdfUtilisateur(userIdToPurge).catch(() => {});
     await AsyncStorage.multiRemove(CLES_SESSION_UTILISATEUR).catch(() => {});
     if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
       try {
@@ -488,7 +501,7 @@ export const FournisseurApp: React.FC<{ children: React.ReactNode }> = ({ childr
   }, []);
 
   const reinitialiserEtatAnonyme = useCallback(
-    (purgerCache: boolean) => {
+    (purgerCache: boolean, userIdToPurge?: string | null) => {
       setEstConnecteGoogle(false);
       setUtilisateur(null);
       setEmailUtilisateur('');
@@ -516,7 +529,7 @@ export const FournisseurApp: React.FC<{ children: React.ReactNode }> = ({ childr
       setDateFinSuspension(null);
       setMotifSuspension(null);
       if (purgerCache) {
-        purgerCachesSessionUtilisateur().catch(() => {});
+        purgerCachesSessionUtilisateur(userIdToPurge).catch(() => {});
       }
     },
     [purgerCachesSessionUtilisateur]
@@ -573,8 +586,11 @@ export const FournisseurApp: React.FC<{ children: React.ReactNode }> = ({ childr
       if (stored[2][1]) {
         try {
           const vipCache = JSON.parse(stored[2][1]);
+          const horloge = await verifierIntegriteHorlogeHorsLigne();
           if (vipCache.user_id === cachedUserId && vipCache.has_vip_pass && vipCache.vip_expiration_date) {
-            const isActif = Date.now() <= new Date(vipCache.vip_expiration_date).getTime();
+            const isActif =
+              !horloge.clockRolledBack &&
+              horloge.trustedNowMs <= new Date(vipCache.vip_expiration_date).getTime();
             setEstVip(isActif);
             setEstAbonneVIP(isActif);
             setVipExpireAt(vipCache.vip_expiration_date);
@@ -626,9 +642,9 @@ export const FournisseurApp: React.FC<{ children: React.ReactNode }> = ({ childr
     }, 4000);
 
     const appliquerSessionActive = async (user: any) => {
-      // Si changement de compte sur le même appareil, purger immédiatement tout état de l'ancien compte
+      // Si changement de compte sur le même appareil, purger immédiatement tout état et cache PDF de l'ancien compte
       if (dernierUidRef.current && dernierUidRef.current !== user.id) {
-        reinitialiserEtatAnonyme(true);
+        reinitialiserEtatAnonyme(true, dernierUidRef.current);
       }
       dernierUidRef.current = user.id;
 
@@ -750,8 +766,9 @@ export const FournisseurApp: React.FC<{ children: React.ReactNode }> = ({ childr
           if ((event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') && nextSession?.user) {
             await appliquerSessionActive(nextSession.user);
           } else if (event === 'SIGNED_OUT') {
+            const ancienUid = dernierUidRef.current;
             dernierUidRef.current = null;
-            reinitialiserEtatAnonyme(true);
+            reinitialiserEtatAnonyme(true, ancienUid);
             setChargementAuth(false);
             setSessionVerifiee(true);
           }
@@ -920,10 +937,11 @@ export const FournisseurApp: React.FC<{ children: React.ReactNode }> = ({ childr
   };
 
   const deconnexion = async () => {
+    const ancienUid = dernierUidRef.current || utilisateur?.id || null;
     dernierUidRef.current = null;
     reinitialiserEtatAnonyme(false);
     await deconnexionAuth().catch(() => {});
-    await purgerCachesSessionUtilisateur();
+    await purgerCachesSessionUtilisateur(ancienUid);
   };
 
   const desactiverCompte = async (): Promise<{ success: boolean; message: string }> => {

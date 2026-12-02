@@ -91,6 +91,31 @@ serve(async (req: Request) => {
     if (authErr || !userData?.user) return json({ success: false, message: "Session invalide." }, 401);
     const posteurId = userData.user.id;
 
+    // 1b. Contrôle bannissement compte & blocage granulaire de l'espace posteur
+    const [{ data: prof }, { data: wallet }] = await Promise.all([
+      admin.from("profiles").select("is_banned, banned_until").eq("id", posteurId).maybeSingle(),
+      admin.from("posteurs_wallets").select("est_posteur_actif, est_bloque, motif_blocage").eq("user_id", posteurId).maybeSingle(),
+    ]);
+
+    if (prof?.is_banned && (!prof.banned_until || new Date(prof.banned_until).getTime() > Date.now())) {
+      return json(
+        { success: false, code: "ACCOUNT_BANNED", message: "Votre compte est actuellement suspendu : retrait impossible." },
+        403
+      );
+    }
+    if (wallet?.est_bloque) {
+      return json(
+        {
+          success: false,
+          code: "POSTER_LOCKED",
+          message: wallet.motif_blocage
+            ? `Votre espace posteur est bloqué : ${wallet.motif_blocage}`
+            : "Retrait temporairement bloqué par l'administration cauZon.",
+        },
+        403
+      );
+    }
+
     // 2. Validation stricte des entrées (montant libre >= 5 000 FCFA)
     const body = await req.json().catch(() => ({}));
     const montant = Math.floor(Number(body.montant));

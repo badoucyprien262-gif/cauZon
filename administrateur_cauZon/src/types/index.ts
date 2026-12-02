@@ -20,6 +20,8 @@ export interface DocumentRow {
   file_size_bytes?: number | null;
   file_path: string | null;
   file_key?: string | null;
+  preview_file_key?: string | null;
+  is_optimized?: boolean | null;
   storage_provider?: 'r2' | 'supabase' | string | null;
   cover_url: string | null;
   scheduled_at: string | null;
@@ -48,6 +50,10 @@ export interface ProfileRow {
   ban_reason?: string | null;
   has_vip_pass?: boolean | null;
   vip_expiration_date?: string | null;
+  est_posteur_actif?: boolean;
+  est_posteur_bloque?: boolean;
+  motif_blocage_posteur?: string | null;
+  solde_retirable?: number;
   est_actif?: boolean | null;
   desactive_le?: string | null;
   created_at?: string | null;
