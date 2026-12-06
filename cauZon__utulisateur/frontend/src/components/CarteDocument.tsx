@@ -26,6 +26,7 @@ interface CarteDocumentProps {
   largeur?: number;
   onUnlockPress?: () => void;
   onLongPressMenu?: (doc: Document) => void;
+  onActiverSelectionDirecte?: (doc: Document) => void;
   onPartagerDirect?: (doc: Document) => void;
   modeSelection?: boolean;
   estSelectionne?: boolean;
@@ -38,6 +39,7 @@ export default function CarteDocument({
   largeur,
   onUnlockPress,
   onLongPressMenu,
+  onActiverSelectionDirecte,
   onPartagerDirect,
   modeSelection = false,
   estSelectionne = false,
@@ -89,8 +91,8 @@ export default function CarteDocument({
   };
 
   const handleCardPress = () => {
-    // Empêche l'ouverture accidentelle du document juste après un appui long maintenu (2,2 s)
-    if (Date.now() - lastLongPressAtRef.current < 450) {
+    // Empêche l'ouverture accidentelle du document juste après un appui long
+    if (Date.now() - lastLongPressAtRef.current < 500) {
       return;
     }
     if (modeSelection && onToggleSelection) {
@@ -111,8 +113,14 @@ export default function CarteDocument({
       onToggleSelection(document);
       return;
     }
+    if (Platform.OS !== 'web' && onActiverSelectionDirecte) {
+      onActiverSelectionDirecte(document);
+      return;
+    }
     if (onLongPressMenu) {
       onLongPressMenu(document);
+    } else if (onActiverSelectionDirecte) {
+      onActiverSelectionDirecte(document);
     }
   };
 
@@ -150,7 +158,7 @@ export default function CarteDocument({
             WebkitTapHighlightColor: 'transparent',
           } as any),
         ]}
-        delayLongPress={2200}
+        delayLongPress={Platform.OS === 'web' ? 600 : 500}
         onPressIn={handlePressIn}
         onPressOut={handlePressOut}
         onPress={handleCardPress}

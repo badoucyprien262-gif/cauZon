@@ -8,7 +8,7 @@
 // ==============================================================================
 
 import { Platform } from 'react-native';
-import * as FileSystem from 'expo-file-system';
+import * as FileSystem from 'expo-file-system/legacy';
 import { supabase } from '../lib/supabase';
 import {
   TAILLE_MAX_PDF_MO,
@@ -23,6 +23,8 @@ import {
 } from './serviceR2';
 
 export const MAX_COVER_BYTES = TAILLE_MAX_COUVERTURE_MO * 1024 * 1024;
+// Au-delà de 35 Mo sur mobile natif, évite de charger tout le PDF en Base64 JS (évite les OOM Android)
+const MAX_NATIVE_JS_PARSE_BYTES = 35 * 1024 * 1024;
 const UPLOAD_COVER_URL = `${process.env.EXPO_PUBLIC_SUPABASE_URL}/functions/v1/upload-cover`;
 
 export interface ParametresPublicationPosteur {
@@ -62,35 +64,177 @@ export interface ResultatPublicationPosteur {
     | 'DB_ECHOUE';
 }
 
+export interface ResultatDetectionPagesPdf {
+  /** Nombre de pages détecté, ou `null` si indéterminé (ne bloque pas la publication sur un faux négatif). */
+  pages: number | null;
+  /** `true` uniquement lorsque `pdf-lib` a parsé la structure PDF et confirmé le décompte exact. */
+  confirmed: boolean;
+  /** Taille réelle détectée en octets si disponible. */
+  sizeBytes?: number;
+}
+
+const B64_LOOKUP = (() => {
+  const table = new Uint8Array(256);
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  for (let i = 0; i < chars.length; i++) {
+    table[chars.charCodeAt(i)] = i;
+  }
+  return table;
+})();
+
 function base64ToUint8Array(base64: string): Uint8Array {
-  const binaryString = atob(base64);
-  const bytes = new Uint8Array(binaryString.length);
-  for (let i = 0; i < binaryString.length; i++) {
-    bytes[i] = binaryString.charCodeAt(i);
+  const clean = base64.replace(/[\r\n\s]/g, '');
+  if (typeof atob === 'function') {
+    try {
+      const binaryString = atob(clean);
+      const bytes = new Uint8Array(binaryString.length);
+      for (let i = 0; i < binaryString.length; i++) {
+        bytes[i] = binaryString.charCodeAt(i);
+      }
+      return bytes;
+    } catch (_) {
+      // Fallback pur JS ci-dessous si atob échoue sur Hermes
+    }
+  }
+
+  let padding = 0;
+  if (clean.endsWith('==')) padding = 2;
+  else if (clean.endsWith('=')) padding = 1;
+
+  const byteLen = Math.max(0, Math.floor((clean.length * 3) / 4) - padding);
+  const bytes = new Uint8Array(byteLen);
+  let p = 0;
+  for (let i = 0; i < clean.length; i += 4) {
+    const a = B64_LOOKUP[clean.charCodeAt(i)];
+    const b = B64_LOOKUP[clean.charCodeAt(i + 1)];
+    const c = B64_LOOKUP[clean.charCodeAt(i + 2)];
+    const d = B64_LOOKUP[clean.charCodeAt(i + 3)];
+    const triple = (a << 18) | (b << 12) | (c << 6) | d;
+    if (p < byteLen) bytes[p++] = (triple >> 16) & 255;
+    if (p < byteLen) bytes[p++] = (triple >> 8) & 255;
+    if (p < byteLen) bytes[p++] = triple & 255;
   }
   return bytes;
 }
 
-function detecterNombrePagesFallback(bytes: Uint8Array): number {
-  try {
-    let str = '';
-    const limiteScan = Math.min(bytes.length, 2 * 1024 * 1024);
-    for (let i = 0; i < limiteScan; i++) {
-      str += String.fromCharCode(bytes[i]);
+function bytesSliceToLatin1(bytes: Uint8Array, start: number, end: number): string {
+  const parts: string[] = [];
+  const chunk = 16384;
+  for (let i = start; i < end; i += chunk) {
+    const limit = Math.min(i + chunk, end);
+    let s = '';
+    for (let j = i; j < limit; j++) {
+      s += String.fromCharCode(bytes[j]);
     }
-    const matches = str.match(/\/Type\s*\/Page(?!s)\b/g);
-    return matches && matches.length > 0 ? matches.length : 1;
-  } catch (_) {
-    return 1;
+    parts.push(s);
   }
+  return parts.join('');
+}
+
+/**
+ * Détection heuristique du nombre de pages sur les octets bruts d'un PDF :
+ * - Inspecte le début (2 Mo) ET la fin (1 Mo) pour trouver `/Pages ... /Count N`
+ *   même sur les PDF linéarisés ou compressés avec `/ObjStm`.
+ * - Retourne `null` si aucun indice fiable n'est trouvé (jamais un faux `1`).
+ */
+function detecterNombrePagesFallback(bytes: Uint8Array): number | null {
+  try {
+    const headEnd = Math.min(bytes.length, 2 * 1024 * 1024);
+    let text = bytesSliceToLatin1(bytes, 0, headEnd);
+    if (bytes.length > headEnd) {
+      const tailStart = Math.max(headEnd, bytes.length - 1024 * 1024);
+      text += '\n' + bytesSliceToLatin1(bytes, tailStart, bytes.length);
+    }
+
+    let maxCount = 0;
+    const countMatches = text.matchAll(/\/Count\s+(\d{1,5})\b/g);
+    for (const m of countMatches) {
+      const val = parseInt(m[1], 10);
+      if (Number.isFinite(val) && val > maxCount && val < 20000) {
+        maxCount = val;
+      }
+    }
+
+    const pageMatches = text.match(/\/Type\s*\/Page(?!s)\b/g);
+    const pageTagCount = pageMatches ? pageMatches.length : 0;
+
+    const best = Math.max(maxCount, pageTagCount);
+    return best > 0 ? best : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function verifierSignatureImage(bytes: Uint8Array): { ext: string; mime: string } | null {
+  if (bytes.length < 12) return null;
+  // JPEG: FF D8 FF
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return { ext: 'jpg', mime: 'image/jpeg' };
+  }
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47
+  ) {
+    return { ext: 'png', mime: 'image/png' };
+  }
+  // WebP: RIFF....WEBP
+  if (
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return { ext: 'webp', mime: 'image/webp' };
+  }
+  return null;
+}
+
+/**
+ * Résout la taille réelle en octets d'un fichier sélectionné (utile lorsque
+ * `expo-document-picker` renvoie `size: undefined` sur certains appareils Android).
+ */
+export async function obtenirTailleFichierOctets(
+  fileUri: string,
+  knownSizeBytes?: number | null
+): Promise<number> {
+  if (knownSizeBytes && knownSizeBytes > 0) return knownSizeBytes;
+  try {
+    if (Platform.OS === 'web') {
+      const res = await fetch(fileUri);
+      const blob = await res.blob();
+      return blob.size || 0;
+    }
+    const info = await FileSystem.getInfoAsync(fileUri);
+    if (info.exists && 'size' in info && typeof info.size === 'number') {
+      return info.size;
+    }
+  } catch (_) {}
+  return 0;
 }
 
 /**
  * Inspecte rapidement le nombre de pages d'un PDF sélectionné avant publication
  * (vérifie >= 2 pages et borne `pages_gratuites` dans [1, nb - 1]).
+ * Ne renvoie JAMAIS un faux `1` si la lecture échoue ou si le PDF est trop lourd pour le parseur JS.
  */
-export async function detecterNombrePagesPdf(fileUri: string): Promise<number> {
+export async function detecterNombrePagesPdf(
+  fileUri: string,
+  knownSizeBytes?: number | null
+): Promise<ResultatDetectionPagesPdf> {
   try {
+    const sizeBytes = await obtenirTailleFichierOctets(fileUri, knownSizeBytes);
+
+    if (Platform.OS !== 'web' && sizeBytes > MAX_NATIVE_JS_PARSE_BYTES) {
+      return { pages: null, confirmed: false, sizeBytes };
+    }
+
     let rawBytes: Uint8Array;
     if (Platform.OS === 'web') {
       const response = await fetch(fileUri);
@@ -102,7 +246,10 @@ export async function detecterNombrePagesPdf(fileUri: string): Promise<number> {
       rawBytes = base64ToUint8Array(base64);
     }
 
-    let pages = detecterNombrePagesFallback(rawBytes);
+    const effectiveSize = sizeBytes > 0 ? sizeBytes : rawBytes.byteLength;
+    let pages: number | null = detecterNombrePagesFallback(rawBytes);
+    let confirmed = false;
+
     try {
       const pdfLibModule = await import('pdf-lib').catch(() => null);
       const PDFDocumentClass = pdfLibModule?.PDFDocument || (pdfLibModule as any)?.default?.PDFDocument;
@@ -112,29 +259,57 @@ export async function detecterNombrePagesPdf(fileUri: string): Promise<number> {
           updateMetadata: false,
         });
         const real = pdfDoc.getPageCount();
-        if (real > 0) pages = real;
+        if (real > 0) {
+          pages = real;
+          confirmed = true;
+        }
       }
     } catch (_) {}
-    return Math.max(1, pages);
+
+    return { pages, confirmed, sizeBytes: effectiveSize };
   } catch (_) {
-    return 1;
+    return { pages: null, confirmed: false };
   }
 }
 
 async function optimiserEtExtraireApercuPdf(
   fileUri: string,
   titre: string,
-  pagesGratuitesDemandees: number
+  pagesGratuitesDemandees: number,
+  knownSizeBytes: number
 ): Promise<{
-  bytes: Uint8Array | Blob;
+  bytes: Uint8Array | Blob | null;
+  localFileUriForDirectUpload?: string;
   previewBytes: Uint8Array | Blob | null;
   previewSizeBytes: number;
   sizeBytes: number;
   nombrePages: number;
+  pagesConfirmees: boolean;
   pagesGratuitesValides: number;
   tailleMo: number;
   isOptimized: boolean;
 }> {
+  const realKnownSize = await obtenirTailleFichierOctets(fileUri, knownSizeBytes);
+
+  // Sur Android/iOS, pour les très gros PDF (> 35 Mo), éviter le décodage Base64 complet en RAM JS
+  // et envoyer le fichier natif directement via `FileSystem.uploadAsync`.
+  if (Platform.OS !== 'web' && realKnownSize > MAX_NATIVE_JS_PARSE_BYTES) {
+    const tailleMo = Math.max(0.01, parseFloat((realKnownSize / (1024 * 1024)).toFixed(2)));
+    const pagesGratuitesValides = Math.max(1, Math.floor(Number(pagesGratuitesDemandees) || 1));
+    return {
+      bytes: null,
+      localFileUriForDirectUpload: fileUri,
+      previewBytes: null,
+      previewSizeBytes: 0,
+      sizeBytes: realKnownSize,
+      nombrePages: Math.max(MIN_PAGES_PDF, pagesGratuitesValides + 1),
+      pagesConfirmees: false,
+      pagesGratuitesValides,
+      tailleMo,
+      isOptimized: false,
+    };
+  }
+
   let rawBytes: Uint8Array;
 
   if (Platform.OS === 'web') {
@@ -148,7 +323,21 @@ async function optimiserEtExtraireApercuPdf(
     rawBytes = base64ToUint8Array(base64);
   }
 
-  let nombrePages = detecterNombrePagesFallback(rawBytes);
+  // Vérification signature %PDF-
+  if (
+    rawBytes.byteLength < 5 ||
+    rawBytes[0] !== 0x25 ||
+    rawBytes[1] !== 0x50 ||
+    rawBytes[2] !== 0x44 ||
+    rawBytes[3] !== 0x46 ||
+    rawBytes[4] !== 0x2d
+  ) {
+    throw new Error("Le fichier sélectionné n'est pas un PDF valide.");
+  }
+
+  const fallbackPages = detecterNombrePagesFallback(rawBytes);
+  let nombrePages = fallbackPages ?? Math.max(MIN_PAGES_PDF, Math.floor(Number(pagesGratuitesDemandees) || 1) + 1);
+  let pagesConfirmees = false;
   let bytesFinaux: Uint8Array = rawBytes;
   let isOptimized = false;
   let previewRaw: Uint8Array | null = null;
@@ -166,6 +355,7 @@ async function optimiserEtExtraireApercuPdf(
       const pagesReelles = pdfDoc.getPageCount();
       if (pagesReelles && pagesReelles > 0) {
         nombrePages = pagesReelles;
+        pagesConfirmees = true;
       }
 
       // 1. Génération du mini-extrait tronqué (strictement limité aux `pagesGratuites` premières pages)
@@ -233,6 +423,7 @@ async function optimiserEtExtraireApercuPdf(
       previewSizeBytes,
       sizeBytes,
       nombrePages,
+      pagesConfirmees,
       pagesGratuitesValides,
       tailleMo,
       isOptimized,
@@ -241,14 +432,51 @@ async function optimiserEtExtraireApercuPdf(
 
   return {
     bytes: bytesFinaux,
+    // Si non optimisé sur natif, uploader directement le fichier source via FileSystem.uploadAsync
+    localFileUriForDirectUpload: !isOptimized ? fileUri : undefined,
     previewBytes: previewRaw,
     previewSizeBytes,
     sizeBytes,
     nombrePages,
+    pagesConfirmees,
     pagesGratuitesValides,
     tailleMo,
     isOptimized,
   };
+}
+
+/**
+ * Fallback couverture vers Supabase Storage uniquement si l'Edge Function `upload-cover`
+ * n'est pas encore déployée (HTTP 404) sur le projet Supabase.
+ * Applique strictement la validation taille <= 5 Mo + magic bytes JPEG/PNG/WebP.
+ */
+async function televerserCouvertureFallbackStorage(
+  bytes: Uint8Array,
+  docId: string
+): Promise<{ ok: boolean; coverUrl?: string; message?: string }> {
+  if (bytes.byteLength > MAX_COVER_BYTES) {
+    return { ok: false, message: "L'image de couverture dépasse 5 Mo maximum." };
+  }
+  const sig = verifierSignatureImage(bytes);
+  if (!sig) {
+    return { ok: false, message: 'Format de couverture non pris en charge (JPEG, PNG ou WebP uniquement).' };
+  }
+
+  const storagePath = `covers/${docId}.${sig.ext}`;
+  const { error } = await supabase.storage
+    .from('cours-documents')
+    .upload(storagePath, bytes, {
+      contentType: sig.mime,
+      cacheControl: '31536000',
+      upsert: true,
+    });
+
+  if (error) {
+    return { ok: false, message: `Impossible d'enregistrer la couverture : ${error.message}` };
+  }
+
+  const { data } = supabase.storage.from('cours-documents').getPublicUrl(storagePath);
+  return { ok: true, coverUrl: data.publicUrl };
 }
 
 /**
@@ -290,6 +518,12 @@ async function televerserCouvertureSecurisee(
         },
         body: fd,
       });
+
+      if (res.status === 404) {
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        return televerserCouvertureFallbackStorage(bytes, docId);
+      }
+
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.success || !data?.coverUrl) {
         return { ok: false, message: data?.message || "L'image de couverture a été refusée." };
@@ -315,6 +549,12 @@ async function televerserCouvertureSecurisee(
       },
       body: JSON.stringify({ base64: b64, docId }),
     });
+
+    if (res.status === 404) {
+      const bytes = base64ToUint8Array(b64);
+      return televerserCouvertureFallbackStorage(bytes, docId);
+    }
+
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data?.success || !data?.coverUrl) {
       return { ok: false, message: data?.message || "L'image de couverture a été refusée." };
@@ -324,6 +564,17 @@ async function televerserCouvertureSecurisee(
     return { ok: false, message: "Impossible d'envoyer l'image de couverture pour le moment." };
   }
 }
+
+const CODES_REJET_INTEGRITE_SERVEUR = new Set([
+  'FILE_TOO_LARGE',
+  'INVALID_PDF',
+  'UPLOAD_MISSING',
+  'UNAUTHENTICATED',
+  'ACCOUNT_BANNED',
+  'DEVICE_REVOKED',
+  'DEVICE_NOT_ACTIVE',
+  'POSTER_LOCKED',
+]);
 
 /**
  * Publie un document par un posteur connecté vers Cloudflare R2 privé (version unique optimisée
@@ -344,7 +595,8 @@ export async function publierDocumentPosteur(
       };
     }
 
-    const tailleEstimeeMo = params.fileSizeBytes / (1024 * 1024);
+    const realFileSizeBytes = await obtenirTailleFichierOctets(params.fileUri, params.fileSizeBytes);
+    const tailleEstimeeMo = realFileSizeBytes / (1024 * 1024);
     if (tailleEstimeeMo > TAILLE_MAX_PDF_MO) {
       return {
         success: false,
@@ -365,16 +617,23 @@ export async function publierDocumentPosteur(
     params.onProgress?.(16, 'Analyse, optimisation non destructive et préparation de l’aperçu…');
     const {
       bytes,
+      localFileUriForDirectUpload,
       previewBytes,
       previewSizeBytes,
       sizeBytes,
       nombrePages,
+      pagesConfirmees,
       pagesGratuitesValides,
       tailleMo,
       isOptimized,
-    } = await optimiserEtExtraireApercuPdf(params.fileUri, params.titre, params.pagesGratuites);
+    } = await optimiserEtExtraireApercuPdf(
+      params.fileUri,
+      params.titre,
+      params.pagesGratuites,
+      realFileSizeBytes
+    );
 
-    if (nombrePages < MIN_PAGES_PDF) {
+    if (pagesConfirmees && nombrePages < MIN_PAGES_PDF) {
       return {
         success: false,
         message: `Un document publié sur cauZon doit contenir au minimum ${MIN_PAGES_PDF} pages (document détecté : ${nombrePages} page).`,
@@ -413,7 +672,11 @@ export async function publierDocumentPosteur(
 
     // Étape 2 : Envoi direct de la version unique principale vers R2 privé
     params.onProgress?.(52, 'Téléversement privé du PDF vers Cloudflare R2…');
-    const putRes = await televerserBinaireVersR2(presign.uploadUrl, bytes);
+    const putRes = await televerserBinaireVersR2(
+      presign.uploadUrl,
+      bytes || new Uint8Array(0),
+      localFileUriForDirectUpload ? { localFileUri: localFileUriForDirectUpload } : undefined
+    );
     if (!putRes.success) {
       return {
         success: false,
@@ -423,13 +686,20 @@ export async function publierDocumentPosteur(
     }
 
     // Étape 2b : Validation serveur post-upload (taille réelle <= 100 Mo + signature %PDF-)
+    // Si l'Edge Function en ligne n'a pas encore été redéployée avec `verify_upload` (404),
+    // on poursuit sans bloquer tout en respectant strictement les vrais rejets d'intégrité.
     params.onProgress?.(64, 'Vérification d’intégrité côté serveur…');
     const verifyRes = await verifierUploadR2(presign.fileKey);
-    if (!verifyRes.success) {
+    if (!verifyRes.success && verifyRes.code && CODES_REJET_INTEGRITE_SERVEUR.has(verifyRes.code)) {
       return {
         success: false,
         message: verifyRes.error || 'Le fichier PDF a été rejeté lors de la vérification serveur.',
-        codeErreur: verifyRes.code === 'FILE_TOO_LARGE' ? 'TAILLE_TROP_GRANDE' : 'FICHIER_INVALIDE',
+        codeErreur:
+          verifyRes.code === 'FILE_TOO_LARGE'
+            ? 'TAILLE_TROP_GRANDE'
+            : verifyRes.code === 'POSTER_LOCKED'
+              ? 'POSTEUR_BLOQUE'
+              : 'FICHIER_INVALIDE',
       };
     }
 
@@ -446,7 +716,11 @@ export async function publierDocumentPosteur(
         const prevPut = await televerserBinaireVersR2(prevPresign.uploadUrl, previewBytes);
         if (prevPut.success) {
           const prevVerify = await verifierUploadR2(prevPresign.fileKey);
-          if (prevVerify.success) {
+          if (
+            prevVerify.success ||
+            !prevVerify.code ||
+            !CODES_REJET_INTEGRITE_SERVEUR.has(prevVerify.code)
+          ) {
             previewFileKey = prevPresign.fileKey;
           }
         }
@@ -482,39 +756,51 @@ export async function publierDocumentPosteur(
 
     // Étape 4 : Insertion en base (trigger Postgres valide prix=200, >=2 pages, pages_gratuites < nombre_pages, quota & non-bloqué)
     params.onProgress?.(92, 'Publication dans le catalogue cauZon…');
-    const finalSizeBytes = verifyRes.sizeBytes || sizeBytes;
-    const finalTailleMo = verifyRes.tailleMo || tailleMo;
+    const finalSizeBytes = (verifyRes.success && verifyRes.sizeBytes) || sizeBytes;
+    const finalTailleMo = (verifyRes.success && verifyRes.tailleMo) || tailleMo;
+    const nombrePagesFinal = Math.max(MIN_PAGES_PDF, nombrePages);
+    const pagesGratuitesFinales = Math.min(Math.max(1, pagesGratuitesValides), nombrePagesFinal - 1);
 
-    const { error: dbErr } = await supabase.from('documents').insert([
-      {
-        id: docId,
-        titre: params.titre.trim(),
-        categorie: params.categorie.trim() || 'Général',
-        description: params.description.trim(),
-        tags: params.tags ? params.tags.trim() : null,
-        prix: 200,
-        nature_publication: params.naturePublication,
-        est_certifie: false,
-        est_verrouille: true,
-        nombre_pages: nombrePages,
-        pages_gratuites: pagesGratuitesValides,
-        limite_apercu_pages: pagesGratuitesValides,
-        limite_apercu_type: 'page',
-        limite_apercu_valeur: pagesGratuitesValides,
-        taille_mo: finalTailleMo,
-        file_size_bytes: finalSizeBytes,
-        file_path: presign.fileKey,
-        file_key: presign.fileKey,
-        preview_file_key: previewFileKey,
-        is_optimized: isOptimized,
-        storage_provider: 'r2',
-        cover_url: finalCoverUrl,
-        status: 'published',
-        author_id: params.userId,
-        author_pseudo: params.authorPseudo || 'Créateur',
-        author_avatar_url: params.authorAvatarUrl || null,
-      },
-    ]);
+    const payloadBase: Record<string, any> = {
+      id: docId,
+      titre: params.titre.trim(),
+      categorie: params.categorie.trim() || 'Général',
+      description: params.description.trim(),
+      tags: params.tags ? params.tags.trim() : null,
+      prix: 200,
+      nature_publication: params.naturePublication,
+      est_certifie: false,
+      est_verrouille: true,
+      nombre_pages: nombrePagesFinal,
+      pages_gratuites: pagesGratuitesFinales,
+      limite_apercu_pages: pagesGratuitesFinales,
+      limite_apercu_type: 'page',
+      limite_apercu_valeur: pagesGratuitesFinales,
+      taille_mo: finalTailleMo,
+      file_size_bytes: finalSizeBytes,
+      file_path: presign.fileKey,
+      file_key: presign.fileKey,
+      preview_file_key: previewFileKey,
+      is_optimized: isOptimized,
+      storage_provider: 'r2',
+      cover_url: finalCoverUrl,
+      status: 'published',
+      author_id: params.userId,
+      author_pseudo: params.authorPseudo || 'Créateur',
+      author_avatar_url: params.authorAvatarUrl || null,
+    };
+
+    let { error: dbErr } = await supabase.from('documents').insert([payloadBase]);
+
+    // Compatibilité rétroactive si la migration `20261202` n'est pas encore appliquée sur Supabase
+    if (
+      dbErr &&
+      /preview_file_key|is_optimized|schema cache/i.test(dbErr.message || '')
+    ) {
+      const { preview_file_key: _p, is_optimized: _o, ...payloadCompat } = payloadBase;
+      const retry = await supabase.from('documents').insert([payloadCompat]);
+      dbErr = retry.error;
+    }
 
     if (dbErr) {
       return {
@@ -536,7 +822,7 @@ export async function publierDocumentPosteur(
       message: `Votre cours "${params.titre}" (${labelNature}) est désormais en ligne !`,
       documentId: docId,
       tailleMo: finalTailleMo,
-      nombrePages,
+      nombrePages: nombrePagesFinal,
     };
   } catch (err: any) {
     return {

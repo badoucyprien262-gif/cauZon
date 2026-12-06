@@ -81,7 +81,9 @@ export default function ModalePublicationPosteur({
 
   // Étape finale : pages gratuites en aperçu
   const [pagesGratuites, setPagesGratuites] = useState<number>(1);
-  const [totalDetectedPages, setTotalDetectedPages] = useState<number>(0);
+  const [totalDetectedPages, setTotalDetectedPages] = useState<number | null>(null);
+  const [pagesConfirmees, setPagesConfirmees] = useState<boolean>(false);
+  const [analysePdfEnCours, setAnalysePdfEnCours] = useState<boolean>(false);
 
   const [enCours, setEnCours] = useState(false);
   const [progression, setProgression] = useState(0);
@@ -101,7 +103,9 @@ export default function ModalePublicationPosteur({
       setCoverUri(null);
       setCoverFileSizeBytes(null);
       setPagesGratuites(1);
-      setTotalDetectedPages(0);
+      setTotalDetectedPages(null);
+      setPagesConfirmees(false);
+      setAnalysePdfEnCours(false);
       setEnCours(false);
       setProgression(0);
       setLibelleProgression('');
@@ -111,9 +115,13 @@ export default function ModalePublicationPosteur({
   const tailleFichierMo = fileSizeBytes > 0 ? fileSizeBytes / (1024 * 1024) : 0;
   const espaceRestantMo = Math.max(0, quotaActuelMo - espaceUtiliseMo);
   const tailleTropGrande = tailleFichierMo > TAILLE_MAX_PDF_MO;
-  const quotaDepasse = tailleFichierMo > espaceRestantMo;
-  const pagesInsuffisantes = totalDetectedPages > 0 && totalDetectedPages < MIN_PAGES_PDF;
-  const maxPagesGratuites = totalDetectedPages >= MIN_PAGES_PDF ? totalDetectedPages - 1 : 1;
+  const quotaDepasse = tailleFichierMo > 0 && tailleFichierMo > espaceRestantMo;
+  const pagesInsuffisantes =
+    pagesConfirmees && totalDetectedPages !== null && totalDetectedPages < MIN_PAGES_PDF;
+  const maxPagesGratuites =
+    totalDetectedPages !== null && totalDetectedPages >= MIN_PAGES_PDF
+      ? totalDetectedPages - 1
+      : 10;
 
   const choisirFichierPdf = async () => {
     try {
@@ -127,27 +135,39 @@ export default function ModalePublicationPosteur({
         setFileUri(file.uri);
         setFileName(file.name);
         setFileSizeBytes(file.size || 0);
-        setTotalDetectedPages(0);
+        setTotalDetectedPages(null);
+        setPagesConfirmees(false);
+        setAnalysePdfEnCours(true);
 
         if (!titre.trim()) {
           setTitre(file.name.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ').trim());
         }
 
-        detecterNombrePagesPdf(file.uri).then((nb) => {
-          setTotalDetectedPages(nb);
-          if (nb < MIN_PAGES_PDF) {
-            afficherToast(
-              `Un document publié doit contenir au minimum ${MIN_PAGES_PDF} pages (fichier détecté : ${nb} page).`,
-              'Document trop court',
-              'erreur'
-            );
-            setPagesGratuites(1);
-          } else {
-            setPagesGratuites((prev) => Math.min(Math.max(1, prev), nb - 1));
-          }
-        });
+        detecterNombrePagesPdf(file.uri, file.size)
+          .then((res) => {
+            if (res.sizeBytes && res.sizeBytes > 0 && (!file.size || file.size <= 0)) {
+              setFileSizeBytes(res.sizeBytes);
+            }
+            setTotalDetectedPages(res.pages);
+            setPagesConfirmees(res.confirmed);
+
+            if (res.confirmed && res.pages !== null && res.pages < MIN_PAGES_PDF) {
+              afficherToast(
+                `Un document publié doit contenir au minimum ${MIN_PAGES_PDF} pages (fichier détecté : ${res.pages} page).`,
+                'Document trop court',
+                'erreur'
+              );
+              setPagesGratuites(1);
+            } else if (res.pages !== null && res.pages >= MIN_PAGES_PDF) {
+              setPagesGratuites((prev) => Math.min(Math.max(1, prev), res.pages! - 1));
+            }
+          })
+          .finally(() => {
+            setAnalysePdfEnCours(false);
+          });
       }
     } catch (_) {
+      setAnalysePdfEnCours(false);
       afficherToast('Impossible de sélectionner le document PDF.', 'Erreur', 'erreur');
     }
   };
@@ -264,16 +284,16 @@ export default function ModalePublicationPosteur({
   };
 
   const avatarCreateur = authorAvatarUrl || photoProfil;
-  const pretAPublier = Boolean(
-    naturePublication &&
-      fileUri &&
-      !tailleTropGrande &&
-      !pagesInsuffisantes &&
-      !quotaDepasse &&
-      titre.trim().length >= 3 &&
-      description.trim().length >= 20 &&
-      !enCours
-  );
+  const elementsManquants: string[] = [];
+  if (!naturePublication) elementsManquants.push('choisir Commercial ou Bénévole');
+  if (!fileUri) elementsManquants.push('sélectionner un PDF');
+  if (tailleTropGrande) elementsManquants.push(`PDF ≤ ${TAILLE_MAX_PDF_MO} Mo`);
+  if (pagesInsuffisantes) elementsManquants.push(`au moins ${MIN_PAGES_PDF} pages`);
+  if (quotaDepasse) elementsManquants.push('quota d’espace insuffisant');
+  if (titre.trim().length < 3) elementsManquants.push('titre (3 car. min)');
+  if (description.trim().length < 20) elementsManquants.push('description (20 car. min)');
+
+  const pretAPublier = elementsManquants.length === 0 && !enCours;
 
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
@@ -352,8 +372,13 @@ export default function ModalePublicationPosteur({
                     {fileName}
                   </Text>
                   <Text style={styles.metaFichierTxt}>
-                    {tailleFichierMo.toFixed(1)} Mo
-                    {totalDetectedPages > 0 ? ` · ${totalDetectedPages} page${totalDetectedPages > 1 ? 's' : ''}` : ''} ·{' '}
+                    {tailleFichierMo > 0 ? `${tailleFichierMo.toFixed(1)} Mo` : 'PDF sélectionné'}
+                    {analysePdfEnCours
+                      ? ' · Analyse des pages…'
+                      : totalDetectedPages !== null && totalDetectedPages > 0
+                        ? ` · ${totalDetectedPages} page${totalDetectedPages > 1 ? 's' : ''}`
+                        : ''}{' '}
+                    ·{' '}
                     {tailleTropGrande
                       ? 'Dépasse 100 Mo ❌'
                       : pagesInsuffisantes
@@ -502,7 +527,9 @@ export default function ModalePublicationPosteur({
             <Text style={styles.labelSection}>7. Étape finale — Pages gratuites en aperçu *</Text>
             <Text style={styles.aideSection}>
               Définissez combien de premières pages les étudiants peuvent lire gratuitement avant le verrouillage (achat 200 FCFA ou VIP).
-              {totalDetectedPages > 0 ? ` Document détecté : ${totalDetectedPages} page${totalDetectedPages > 1 ? 's' : ''}.` : ''}
+              {totalDetectedPages !== null && totalDetectedPages > 0
+                ? ` Document détecté : ${totalDetectedPages} page${totalDetectedPages > 1 ? 's' : ''}.`
+                : ''}
             </Text>
             <View style={styles.cartePagesGratuites}>
               <View style={styles.stepperLigne}>
@@ -550,14 +577,25 @@ export default function ModalePublicationPosteur({
               </View>
             )}
 
+            {!enCours && elementsManquants.length > 0 && (
+              <View style={styles.bandeauManquants}>
+                <Ionicons name="information-circle-outline" size={16} color="#B45309" />
+                <Text style={styles.bandeauManquantsTxt}>
+                  À compléter pour publier : {elementsManquants.join(' · ')}
+                </Text>
+              </View>
+            )}
+
             <TouchableOpacity
               style={[styles.boutonPublier, !pretAPublier && styles.boutonDesactive]}
               onPress={handlePublier}
               activeOpacity={0.85}
-              disabled={!pretAPublier}
+              disabled={enCours}
             >
               <Ionicons name="paper-plane" size={18} color="#FFFFFF" style={{ marginRight: 8 }} />
-              <Text style={styles.boutonPublierTxt}>Publier le document sur cauZon</Text>
+              <Text style={styles.boutonPublierTxt}>
+                {enCours ? 'Publication en cours…' : 'Publier le document sur cauZon'}
+              </Text>
             </TouchableOpacity>
           </ScrollView>
         </View>
@@ -631,6 +669,8 @@ const getStyles = (c: any) =>
     pctProgression: { fontSize: 12, fontWeight: '900', color: c.primaire },
     barreFond: { height: 8, borderRadius: 4, backgroundColor: c.bordure, overflow: 'hidden' },
     barreRemplie: { height: 8, borderRadius: 4, backgroundColor: c.primaire },
+    bandeauManquants: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingVertical: 9, borderRadius: 12, backgroundColor: 'rgba(245, 158, 11, 0.12)', borderWidth: 1, borderColor: 'rgba(245, 158, 11, 0.4)', marginTop: 4 },
+    bandeauManquantsTxt: { flex: 1, fontSize: 11.5, fontWeight: '700', color: '#B45309', lineHeight: 16 },
     boutonPublier: { flexDirection: 'row', backgroundColor: c.primaire, borderRadius: 16, paddingVertical: 14, alignItems: 'center', justifyContent: 'center', marginTop: 8, marginBottom: 20 },
     boutonPublierTxt: { color: '#FFFFFF', fontWeight: '900', fontSize: 14 },
     boutonDesactive: { opacity: 0.45 },

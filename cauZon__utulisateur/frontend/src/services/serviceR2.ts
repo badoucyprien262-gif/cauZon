@@ -8,6 +8,8 @@
  *   tronqués (`document_preview`) afin de ne jamais exposer un PDF complet aux visiteurs.
  */
 
+import { Platform } from 'react-native';
+import * as FileSystem from 'expo-file-system/legacy';
 import { supabase } from '../lib/supabase';
 
 const R2_SIGNED_URL_FUNCTION = `${process.env.EXPO_PUBLIC_SUPABASE_URL}/functions/v1/r2-signed-url`;
@@ -257,15 +259,103 @@ export async function verifierUploadR2(fileKey: string): Promise<R2VerifyUploadR
   }
 }
 
+const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+function uint8ArrayToBase64(bytes: Uint8Array): string {
+  let out = '';
+  const len = bytes.length;
+  for (let i = 0; i < len; i += 3) {
+    const a = bytes[i];
+    const b = i + 1 < len ? bytes[i + 1] : 0;
+    const c = i + 2 < len ? bytes[i + 2] : 0;
+    const triple = (a << 16) | (b << 8) | c;
+    out += B64_CHARS[(triple >> 18) & 63];
+    out += B64_CHARS[(triple >> 12) & 63];
+    out += i + 1 < len ? B64_CHARS[(triple >> 6) & 63] : '=';
+    out += i + 2 < len ? B64_CHARS[triple & 63] : '=';
+  }
+  return out;
+}
+
+/**
+ * Envoie un fichier local natif (Android/iOS) vers une URL PUT pré-signée R2
+ * en binaire natif via `FileSystem.uploadAsync` (évite tout bug OkHttp / Uint8Array
+ * et limite la consommation RAM sur les gros PDF jusqu'à 100 Mo).
+ */
+export async function televerserFichierVersR2(
+  uploadUrl: string,
+  localFileUri: string,
+  contentType: string = 'application/pdf'
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const uploadResult = await FileSystem.uploadAsync(uploadUrl, localFileUri, {
+      httpMethod: 'PUT',
+      uploadType: FileSystem.FileSystemUploadType.BINARY_CONTENT,
+      headers: {
+        'Content-Type': contentType,
+      },
+    });
+    if (uploadResult.status < 200 || uploadResult.status >= 300) {
+      return {
+        success: false,
+        error: `L'envoi du document n'a pas pu aboutir (HTTP ${uploadResult.status}). Vérifiez votre connexion et réessayez.`,
+      };
+    }
+    return { success: true };
+  } catch (_) {
+    return {
+      success: false,
+      error: 'Connexion interrompue pendant l’envoi du document. Réessayez dès que votre réseau sera stable.',
+    };
+  }
+}
+
 export async function televerserBinaireVersR2(
   uploadUrl: string,
-  body: Blob | Uint8Array | ArrayBuffer
+  body: Blob | Uint8Array | ArrayBuffer,
+  options?: { localFileUri?: string; contentType?: string }
 ): Promise<{ success: boolean; error?: string }> {
+  const contentType = options?.contentType || 'application/pdf';
+
+  if (Platform.OS !== 'web') {
+    if (options?.localFileUri) {
+      return televerserFichierVersR2(uploadUrl, options.localFileUri, contentType);
+    }
+
+    let tempPath: string | null = null;
+    try {
+      const bytes =
+        body instanceof Uint8Array
+          ? body
+          : body instanceof ArrayBuffer
+            ? new Uint8Array(body)
+            : null;
+
+      if (bytes) {
+        const baseDir = FileSystem.cacheDirectory || FileSystem.documentDirectory || '';
+        tempPath = `${baseDir}cauzon_r2_put_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.pdf`;
+        await FileSystem.writeAsStringAsync(tempPath, uint8ArrayToBase64(bytes), {
+          encoding: FileSystem.EncodingType.Base64,
+        });
+        return await televerserFichierVersR2(uploadUrl, tempPath, contentType);
+      }
+    } catch (_) {
+      return {
+        success: false,
+        error: 'Impossible de préparer le fichier local pour le téléversement sécurisé.',
+      };
+    } finally {
+      if (tempPath) {
+        FileSystem.deleteAsync(tempPath, { idempotent: true }).catch(() => {});
+      }
+    }
+  }
+
   try {
     const res = await fetch(uploadUrl, {
       method: 'PUT',
       headers: {
-        'Content-Type': 'application/pdf',
+        'Content-Type': contentType,
       },
       body: body as any,
     });
@@ -273,7 +363,7 @@ export async function televerserBinaireVersR2(
     if (!res.ok) {
       return {
         success: false,
-        error: "L'envoi du document n'a pas pu aboutir. Vérifiez votre connexion et réessayez.",
+        error: `L'envoi du document n'a pas pu aboutir (HTTP ${res.status}). Vérifiez votre connexion et réessayez.`,
       };
     }
 

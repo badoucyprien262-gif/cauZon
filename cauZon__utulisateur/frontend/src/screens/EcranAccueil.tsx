@@ -110,10 +110,12 @@ export default function EcranAccueil() {
   const [documentPourAchat, setDocumentPourAchat] = useState<Document | null>(null);
   const [lotPourAchat, setLotPourAchat] = useState<LotDocumentAchat[] | undefined>(undefined);
 
-  // Appui long (2–4 s) & mode sélection multiple
+  // Appui long & mode sélection multiple
   const [docMenuAppuiLong, setDocMenuAppuiLong] = useState<Document | null>(null);
   const [modeSelection, setModeSelection] = useState(false);
   const [selectedDocIds, setSelectedDocIds] = useState<string[]>([]);
+  const [partageLotEnCours, setPartageLotEnCours] = useState(false);
+  const [acquisitionVipLotEnCours, setAcquisitionVipLotEnCours] = useState(false);
 
   // 🚀 Initialisation instantanée depuis le cache de préchargement
   const cacheInitial = getCacheAccueilInstantane();
@@ -595,6 +597,10 @@ export default function EcranAccueil() {
       }),
     [docsSelectionnes, utilisateur?.id, permanentDocIds]
   );
+  const docsPartageablesSelection = useMemo(
+    () => docsSelectionnes.filter((d) => !d.estImporte),
+    [docsSelectionnes]
+  );
   const capaciteBiblioMax = libraryStatus?.library_quota_limit ?? limiteStockage ?? 21;
   const occupeBiblio = libraryStatus?.library_count ?? (acquisitions.length + documentsImportes.length);
   const placesRestantesBiblio = libraryStatus?.available_slots ?? Math.max(0, capaciteBiblioMax - occupeBiblio);
@@ -604,6 +610,11 @@ export default function EcranAccueil() {
   const quitterSelection = useCallback(() => {
     setModeSelection(false);
     setSelectedDocIds([]);
+  }, []);
+
+  const activerSelectionDirecte = useCallback((doc: Document) => {
+    setModeSelection(true);
+    setSelectedDocIds((prev) => (prev.includes(doc.id) ? prev : [...prev, doc.id]));
   }, []);
 
   const toggleSelectionDocument = useCallback((doc: Document) => {
@@ -740,6 +751,183 @@ export default function EcranAccueil() {
     setModaleAchatVisible(true);
   };
 
+  const handlePartagerLotSelection = async () => {
+    if (partageLotEnCours) return;
+    if (docsPartageablesSelection.length === 0) {
+      afficherToast('Aucun document partageable dans votre sélection.', 'Partage', 'info');
+      return;
+    }
+    if (!utilisateur?.id) {
+      setMotifGating('partage');
+      setModaleGatingVisible(true);
+      return;
+    }
+
+    if (docsPartageablesSelection.length === 1) {
+      setPartageLotEnCours(true);
+      try {
+        await partagerDocument(docsPartageablesSelection[0]);
+        quitterSelection();
+      } finally {
+        setPartageLotEnCours(false);
+      }
+      return;
+    }
+
+    setPartageLotEnCours(true);
+    try {
+      const resultats = await Promise.all(
+        docsPartageablesSelection.map(async (doc) => {
+          const res = await genererLienPartageDocument(doc.id);
+          return { doc, res };
+        })
+      );
+      const valides = resultats.filter((r) => r.res.success && r.res.share_url);
+      if (valides.length === 0) {
+        afficherToast('Impossible de générer les liens de partage pour cette sélection.', 'Partage', 'erreur');
+        return;
+      }
+
+      const lignes = valides.map(
+        ({ doc, res }, index) => `${index + 1}. ${doc.titre}\n${res.share_url}`
+      );
+      const messageLot = `📚 Sélection de ${valides.length} documents sur cauZon :\n\n${lignes.join('\n\n')}`;
+      let partageNatifEffectue = false;
+
+      if (Platform.OS === 'web') {
+        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(messageLot).catch(() => {});
+        }
+        if (typeof navigator !== 'undefined' && typeof (navigator as any).share === 'function') {
+          try {
+            await (navigator as any).share({
+              title: `Sélection de ${valides.length} documents cauZon`,
+              text: messageLot,
+            });
+            partageNatifEffectue = true;
+          } catch (_) {}
+        }
+      } else {
+        try {
+          await Share.share({
+            title: `Sélection de ${valides.length} documents cauZon`,
+            message: messageLot,
+          });
+          partageNatifEffectue = true;
+        } catch (_) {}
+      }
+
+      quitterSelection();
+      afficherToast(
+        partageNatifEffectue
+          ? `${valides.length} liens cauZon prêts à être envoyés à vos camarades !`
+          : `${valides.length} liens cauZon copiés dans le presse-papiers !`,
+        'Partage groupé',
+        'succes'
+      );
+    } finally {
+      setPartageLotEnCours(false);
+    }
+  };
+
+  const handleAcquerirLotVipSelection = async () => {
+    if (acquisitionVipLotEnCours) return;
+    if (docsAchetablesSelection.length === 0) {
+      afficherToast(
+        'Les documents sélectionnés vous appartiennent déjà ou sont déjà dans votre bibliothèque.',
+        'Sélection',
+        'info'
+      );
+      return;
+    }
+
+    const eligible = await verifierEligibiliteAchat({
+      utilisateur,
+      estConnecteGoogle,
+      afficherToast,
+      onDeclencherAuth: (m) => {
+        setMotifGating(m || 'vip');
+        setModaleGatingVisible(true);
+      },
+      motif: 'vip',
+    });
+    if (!eligible) return;
+
+    if (!estVip || creditsAbonnementRestants <= 0) {
+      afficherToast(
+        'Aucun crédit d’acquisition VIP disponible. Vous pouvez acheter ce lot à l’acte ou activer le Pass VIP.',
+        'Pass VIP',
+        'info'
+      );
+      return;
+    }
+
+    if (docsAchetablesSelection.length > creditsAbonnementRestants) {
+      afficherToast(
+        `Il vous reste ${creditsAbonnementRestants} crédit${creditsAbonnementRestants > 1 ? 's' : ''} VIP pour ${docsAchetablesSelection.length} documents sélectionnés. Réduisez la sélection ou achetez le lot à l'acte.`,
+        'Crédits VIP insuffisants 👑',
+        'info'
+      );
+      return;
+    }
+
+    if (docsAchetablesSelection.length > placesRestantesBiblio) {
+      afficherToast(
+        placesRestantesBiblio === 0
+          ? `Votre bibliothèque est pleine (${occupeBiblio}/${capaciteBiblioMax}). Ajoutez +21 places (1 500 FCFA) ou libérez de la place.`
+          : `Il ne reste que ${placesRestantesBiblio} place${placesRestantesBiblio > 1 ? 's' : ''} dans votre bibliothèque pour ${docsAchetablesSelection.length} documents sélectionnés.`,
+        'Capacité insuffisante 📦',
+        'erreur'
+      );
+      setStorageModalVisible(true);
+      return;
+    }
+
+    setAcquisitionVipLotEnCours(true);
+    try {
+      const { acquerirDocumentVIP } = require('../services/serviceDocument');
+      let acquisCount = 0;
+      let extensionDemandee = false;
+      let dernierMessageErreur = '';
+
+      for (const doc of docsAchetablesSelection) {
+        const res = await acquerirDocumentVIP(doc.id);
+        if (res.success) {
+          acquisCount += 1;
+          debloquerDocument(doc.id);
+        } else {
+          dernierMessageErreur = res.message || '';
+          if (res.proposeExtension) {
+            extensionDemandee = true;
+            break;
+          }
+          break;
+        }
+      }
+
+      await rafraichirDroitsUtilisateur();
+      loadDocuments();
+      quitterSelection();
+
+      if (acquisCount > 0) {
+        notifierSuccesAvecBoutonBiblio(
+          'vip',
+          'Bibliothèque VIP 👑',
+          acquisCount === 1
+            ? `1 document a été ajouté à votre bibliothèque VIP. Consultable avec ou sans connexion.`
+            : `${acquisCount} documents ont été ajoutés à votre bibliothèque VIP. Consultables avec ou sans connexion.`
+        );
+      } else if (extensionDemandee) {
+        afficherToast(dernierMessageErreur || 'Votre bibliothèque est pleine.', 'Bibliothèque pleine 📦', 'erreur');
+        setStorageModalVisible(true);
+      } else if (dernierMessageErreur) {
+        afficherToast(dernierMessageErreur, 'Acquisition VIP', 'info');
+      }
+    } finally {
+      setAcquisitionVipLotEnCours(false);
+    }
+  };
+
   const handleUnlock = async (docId: string, docPrix: number) => {
     const docCible = documents.find((d) => d.id === docId);
 
@@ -843,6 +1031,7 @@ export default function EcranAccueil() {
       modeSelection={modeSelection}
       estSelectionne={selectedDocIds.includes(item.id)}
       onToggleSelection={toggleSelectionDocument}
+      onActiverSelectionDirecte={activerSelectionDirecte}
       onLongPressMenu={(doc) => setDocMenuAppuiLong(doc)}
       onPartagerDirect={partagerDocument}
       onPress={() =>
@@ -1522,7 +1711,7 @@ export default function EcranAccueil() {
         }}
       />
 
-      {/* Barre flottante de sélection multiple (Achat groupé N x 200 F + Rappel VIP dès 4 docs + Sortie rapide) */}
+      {/* Barre flottante de sélection multiple (Acheter / Acquérir VIP / Partager en lot + Sortie rapide) */}
       {modeSelection && (
         <View
           style={{
@@ -1544,13 +1733,29 @@ export default function EcranAccueil() {
             gap: 8,
           }}
         >
-          {/* En-tête : compteur + croix de sortie immédiate */}
-          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+          {/* En-tête : compteur + bouton Annuler */}
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
             <Text style={{ fontSize: 13.5, fontWeight: '900', color: couleurs.texte }}>
               {selectedDocIds.length} document{selectedDocIds.length > 1 ? 's' : ''} sélectionné{selectedDocIds.length > 1 ? 's' : ''}
             </Text>
-            <TouchableOpacity onPress={quitterSelection} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} accessibilityLabel="Quitter la sélection">
-              <Ionicons name="close-circle" size={22} color={couleurs.texteSecondaire} />
+            <TouchableOpacity
+              onPress={quitterSelection}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityLabel="Quitter la sélection"
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 4,
+                paddingHorizontal: 10,
+                paddingVertical: 5,
+                borderRadius: 10,
+                borderWidth: 1,
+                borderColor: couleurs.bordure,
+                backgroundColor: couleurs.fond,
+              }}
+            >
+              <Ionicons name="close" size={14} color={couleurs.texteSecondaire} />
+              <Text style={{ fontSize: 12, fontWeight: '800', color: couleurs.texte }}>Annuler</Text>
             </TouchableOpacity>
           </View>
 
@@ -1610,27 +1815,70 @@ export default function EcranAccueil() {
             </View>
           )}
 
-          {/* Actions : Annuler (bas gauche) + Acheter N x 200 F */}
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+          {/* Actions groupées : Partager + Acquérir VIP (si VIP avec crédits) + Acheter N x 200 F */}
+          <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
             <TouchableOpacity
-              onPress={quitterSelection}
+              onPress={handlePartagerLotSelection}
+              disabled={partageLotEnCours || docsPartageablesSelection.length === 0}
               style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 5,
                 paddingVertical: 11,
-                paddingHorizontal: 14,
+                paddingHorizontal: 13,
                 borderRadius: 12,
                 borderWidth: 1.5,
-                borderColor: couleurs.bordure,
+                borderColor: couleurs.primaire,
                 backgroundColor: couleurs.fond,
+                opacity: partageLotEnCours || docsPartageablesSelection.length === 0 ? 0.5 : 1,
               }}
             >
-              <Text style={{ fontSize: 13, fontWeight: '800', color: couleurs.texte }}>Annuler</Text>
+              {partageLotEnCours ? (
+                <ActivityIndicator size="small" color={couleurs.primaire} />
+              ) : (
+                <Ionicons name="share-social-outline" size={16} color={couleurs.primaire} />
+              )}
+              <Text style={{ fontSize: 13, fontWeight: '800', color: couleurs.primaire }}>
+                Partager
+              </Text>
             </TouchableOpacity>
+
+            {estVip && creditsAbonnementRestants > 0 && docsAchetablesSelection.length > 0 && (
+              <TouchableOpacity
+                onPress={handleAcquerirLotVipSelection}
+                disabled={acquisitionVipLotEnCours}
+                style={{
+                  flex: 1,
+                  minWidth: 120,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 5,
+                  paddingVertical: 11,
+                  paddingHorizontal: 12,
+                  borderRadius: 12,
+                  backgroundColor: '#B45309',
+                  opacity: acquisitionVipLotEnCours ? 0.65 : 1,
+                }}
+              >
+                {acquisitionVipLotEnCours ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Ionicons name="sparkles" size={15} color="#FAF6EB" />
+                )}
+                <Text style={{ fontSize: 13, fontWeight: '900', color: '#FAF6EB' }} numberOfLines={1}>
+                  Acquérir VIP ({docsAchetablesSelection.length})
+                </Text>
+              </TouchableOpacity>
+            )}
 
             <TouchableOpacity
               onPress={handleAcheterLotSelection}
               disabled={docsAchetablesSelection.length === 0}
               style={{
                 flex: 1,
+                minWidth: 130,
                 flexDirection: 'row',
                 alignItems: 'center',
                 justifyContent: 'center',
@@ -1643,8 +1891,8 @@ export default function EcranAccueil() {
               }}
             >
               <Ionicons name="cart" size={16} color="#FFFFFF" />
-              <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#FFFFFF' }}>
-                Acheter ({montantLotSelection.toLocaleString('fr-FR')} FCFA)
+              <Text style={{ fontSize: 13, fontWeight: '900', color: '#FFFFFF' }} numberOfLines={1}>
+                Acheter ({montantLotSelection.toLocaleString('fr-FR')} F)
               </Text>
             </TouchableOpacity>
           </View>
