@@ -35,14 +35,14 @@ export default function TransitionPage({ children, style, delay = 0 }: Transitio
         duration: ANIMATIONS.duration.page,
         delay,
         easing: ANIMATIONS.easing.naturel,
-        useNativeDriver: true,
+        useNativeDriver: Platform.OS !== 'web',
       }),
       Animated.timing(animTranslateY, {
         toValue: 0,
         duration: ANIMATIONS.duration.page,
         delay,
         easing: ANIMATIONS.easing.naturel,
-        useNativeDriver: true,
+        useNativeDriver: Platform.OS !== 'web',
       }),
     ]).start();
   }, [delay, isReduced]);

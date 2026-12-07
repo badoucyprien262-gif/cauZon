@@ -54,11 +54,27 @@ function BanniereInstallationPwaTopWeb() {
 
   const [modaleIosVisible, setModaleIosVisible] = useState<boolean>(false);
   const [imageChargee, setImageChargee] = useState<boolean>(true);
+  const [fermee, setFermee] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return window.localStorage?.getItem('CAUZON_PWA_TOP_BANNER_DISMISSED') === '1';
+    } catch {
+      return false;
+    }
+  });
 
   // Détection d'appareil iOS Safari
   const estIos = typeof navigator !== 'undefined' &&
-    /iPad|iPhone|iPod/.test(navigator.userAgent) &&
+    (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
+      (/Macintosh/.test(navigator.userAgent) && typeof navigator.maxTouchPoints === 'number' && navigator.maxTouchPoints > 1)) &&
     !(window as any).MSStream;
+
+  const handleFermerBanniere = () => {
+    setFermee(true);
+    try {
+      window.localStorage?.setItem('CAUZON_PWA_TOP_BANNER_DISMISSED', '1');
+    } catch {}
+  };
 
   useEffect(() => {
     if (typeof window === 'undefined' || estInstalle) return;
@@ -109,8 +125,8 @@ function BanniereInstallationPwaTopWeb() {
     };
   }, [estInstalle]);
 
-  // Si l'application est déjà installée en mode standalone, ne rien afficher
-  if (estInstalle) {
+  // Si l'application est déjà installée en mode standalone ou bannière fermée par l'utilisateur
+  if (estInstalle || fermee) {
     return null;
   }
 
@@ -191,12 +207,12 @@ function BanniereInstallationPwaTopWeb() {
               style={[styles.subtitle, { color: couleurs.texteSecondaire }]}
               numberOfLines={1}
             >
-              Accès rapide & révision hors-ligne
+              {estIos ? 'Partager → Sur l’écran d’accueil' : 'Accès rapide & révision hors-ligne'}
             </Text>
           </View>
         </View>
 
-        {/* Bouton d'action Installer avec micro-interaction tactile */}
+        {/* Bouton d'action Installer + fermeture discrète */}
         <View style={styles.rightSection}>
           <BoutonTactile
             style={[styles.installButton, { backgroundColor: '#7F011F' }]}
@@ -204,8 +220,22 @@ function BanniereInstallationPwaTopWeb() {
             activeOpacity={0.85}
           >
             <Ionicons name="cloud-download-outline" size={14} color="#FFFFFF" />
-            <Text style={styles.installButtonText}>Installer</Text>
+            <Text style={styles.installButtonText}>{estIos ? 'Installer iOS' : 'Installer'}</Text>
           </BoutonTactile>
+          <TouchableOpacity
+            onPress={handleFermerBanniere}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            accessibilityLabel="Fermer la bannière d'installation"
+            style={{
+              marginLeft: 6,
+              padding: 4,
+              borderRadius: 12,
+              justifyContent: 'center',
+              alignItems: 'center',
+            }}
+          >
+            <Ionicons name="close" size={18} color={couleurs.texteSecondaire} />
+          </TouchableOpacity>
         </View>
       </View>
 

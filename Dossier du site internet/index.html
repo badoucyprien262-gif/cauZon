@@ -107,7 +107,7 @@
 
         <!-- Bouton d'action principal (CTA) : Accéder à l'application -->
         <div class="hidden sm:flex items-center gap-3">
-          <a href="https://app.cauzon.ci" target="_blank" rel="noopener noreferrer" class="px-5 py-2.5 rounded-xl bg-[#FAF6EB] text-[#6B1124] hover:bg-white font-extrabold text-sm shadow-md hover:shadow-lg hover:scale-105 active:scale-95 transition-all flex items-center gap-2">
+          <a href="https://app.cauzon.ci" data-role="web-app-open" class="px-5 py-2.5 rounded-xl bg-[#FAF6EB] text-[#6B1124] hover:bg-white font-extrabold text-sm shadow-md hover:shadow-lg hover:scale-105 active:scale-95 transition-all flex items-center gap-2">
             <svg class="w-4 h-4 text-[#6B1124]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14 5l7 7m0 0l-7 7m7-7H3"/>
             </svg>
@@ -132,11 +132,11 @@
       <a href="#tarifs" class="block py-2 text-base font-semibold text-[#FAF6EB] hover:text-amber-300">Tarifs / VIP</a>
       <a href="#contact" class="block py-2 text-base font-semibold text-[#FAF6EB] hover:text-amber-300">Contact</a>
       <div class="pt-2">
-        <a href="https://app.cauzon.ci" target="_blank" rel="noopener noreferrer" class="w-full py-3.5 rounded-xl bg-[#FAF6EB] text-[#6B1124] font-extrabold text-sm shadow text-center flex items-center justify-center gap-2">
+        <a href="https://app.cauzon.ci" data-role="web-app-open" class="w-full py-3.5 rounded-xl bg-[#FAF6EB] text-[#6B1124] font-extrabold text-sm shadow text-center flex items-center justify-center gap-2">
           <svg class="w-4 h-4 text-[#6B1124]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14 5l7 7m0 0l-7 7m7-7H3"/>
           </svg>
-          <span>Accéder à l'application Web</span>
+          <span>Accéder à l'application cauZon</span>
         </a>
       </div>
     </div>
@@ -153,8 +153,8 @@
     <div class="relative max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
       <div class="grid lg:grid-cols-12 gap-12 lg:gap-8 items-center">
         
-        <!-- Colonne Gauche : Titres d'impact & Doubles CTA -->
-        <div class="lg:col-span-7 space-y-7 text-center lg:text-left">
+        <!-- Colonne Gauche : Titres d'impact & Doubles CTA intelligents (Android / iOS / PC) -->
+        <div class="lg:col-span-7 space-y-6 text-center lg:text-left">
           
           <!-- Badge d'introduction -->
           <div class="inline-flex items-center gap-2.5 px-4 py-1.5 rounded-full bg-white/10 backdrop-blur-md border border-white/20 text-xs font-semibold tracking-wide text-[#FAF6EB]">
@@ -169,38 +169,54 @@
 
           <!-- Sous-titre valorisant -->
           <p class="text-lg sm:text-xl text-[#FAF6EB]/90 max-w-2xl font-light leading-relaxed">
-            Accédez à vos polycopiés, fiches de révision et supports de cours même sans connexion Internet.
+            Accédez à vos polycopiés, fiches de révision et supports de cours même sans connexion Internet — la même expérience complète sur Android, iPhone et PC.
           </p>
 
-          <!-- 2 Boutons d'action (CTA) -->
-          <div class="flex flex-col sm:flex-row items-center justify-center lg:justify-start gap-4 pt-2">
-            <!-- CTA 1 Principal : Ouvrir l'application Web -->
-            <a href="https://app.cauzon.ci" target="_blank" rel="noopener noreferrer" class="w-full sm:w-auto px-8 py-4 rounded-2xl bg-gold-gradient text-[#3D0613] font-extrabold text-base hover:opacity-95 flex items-center justify-center gap-3 shadow-xl glow-gold hover:scale-105 active:scale-95 transition-all">
-              <svg class="w-5 h-5 text-[#3D0613]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M21 12a9 9 0 01-9 9m9-9a9 9 0 00-9-9m9 9H3m9 9a9 9 0 01-9-9m9 9c1.657 0 3-4.03 3-9s-1.343-9-3-9m0 18c-1.657 0-3-4.03-3-9s1.343-9 3-9m-9 9a9 9 0 019-9"/>
-              </svg>
-              <span>Ouvrir l'application Web</span>
+          <!-- Indicateur discret d'appareil détecté -->
+          <p id="device-guidance-banner" class="hidden text-xs font-semibold text-amber-200 tracking-wide"></p>
+
+          <!-- 2 Boutons d'action (CTA adaptés automatiquement selon l'appareil) -->
+          <div class="flex flex-col sm:flex-row items-center justify-center lg:justify-start gap-4 pt-1">
+            <!-- CTA 1 Principal (Android -> APK R2 / iOS & PC -> app.cauzon.ci) -->
+            <a id="hero-cta-primary" href="https://app.cauzon.ci" class="w-full sm:w-auto px-7 py-4 rounded-2xl bg-gold-gradient text-[#3D0613] font-extrabold text-base hover:opacity-95 flex flex-col sm:flex-row items-center justify-center gap-2 shadow-xl glow-gold hover:scale-105 active:scale-95 transition-all">
+              <span id="hero-cta-primary-label">Ouvrir l'application cauZon</span>
+              <span id="hero-cta-primary-badge" class="hidden text-[10px] bg-[#3D0613]/15 text-[#3D0613] px-2 py-0.5 rounded-full font-extrabold"></span>
             </a>
 
-            <!-- CTA 2 Secondaire : Télécharger l'APK Android (avec mention) -->
-            <a href="https://play.google.com/store/apps/details?id=com.cauzon.app" target="_blank" rel="noopener noreferrer" class="w-full sm:w-auto px-7 py-4 rounded-2xl bg-[#FAF6EB] hover:bg-white text-[#6B1124] font-extrabold text-base flex flex-col sm:flex-row items-center justify-center gap-2 shadow-xl hover:scale-105 active:scale-95 transition-all">
-              <div class="flex items-center gap-2">
-                <svg class="w-5 h-5 text-[#6B1124]" viewBox="0 0 24 24" fill="currentColor">
-                  <path d="M17.523 15.3414c-.5511 0-.9993-.4486-.9993-.9997s.4482-.9993.9993-.9993c.551 0 .9993.4482.9993.9993.0001.5511-.4483.9997-.9993.9997m-11.046 0c-.5511 0-.9993-.4486-.9993-.9997s.4482-.9993.9993-.9993c.5511 0 .9993.4482.9993.9993 0 .5511-.4482.9997-.9993.9997m11.4045-6.02l1.9973-3.4592a.416.416 0 00-.1523-.5676.416.416 0 00-.5676.1523l-2.0223 3.503C15.5902 8.4116 13.8533 8.125 12 8.125s-3.5902.2866-5.1366.8249L4.8411 5.4469a.416.416 0 00-.5676-.1523.416.416 0 00-.1523.5676l1.9973 3.4592C2.6889 11.1867.3432 14.6589 0 18.75h24c-.3432-4.0911-2.6889-7.5633-6.1185-9.4286"/>
-                </svg>
-                <span>Télécharger l'APK Android</span>
-              </div>
-              <span class="text-[10px] bg-[#6B1124]/10 text-[#6B1124] px-2 py-0.5 rounded-full font-bold">
-                Version mobile optimisée
+            <!-- CTA 2 Secondaire -->
+            <a id="hero-cta-secondary" href="https://pub-921156881e4c40c69c49e96f83c127a4.r2.dev/releases/cauzon-latest.apk" data-role="apk-download" download="cauzon-latest.apk" class="w-full sm:w-auto px-7 py-4 rounded-2xl bg-[#FAF6EB] hover:bg-white text-[#6B1124] font-extrabold text-base flex flex-col sm:flex-row items-center justify-center gap-2 shadow-xl hover:scale-105 active:scale-95 transition-all">
+              <span id="hero-cta-secondary-label">Télécharger l'APK Android</span>
+              <span id="hero-cta-secondary-badge" class="text-[10px] bg-[#6B1124]/10 text-[#6B1124] px-2 py-0.5 rounded-full font-bold">
+                Téléchargement direct
               </span>
             </a>
           </div>
 
+          <!-- Aide discrète Android (affichée automatiquement sur Android) -->
+          <div id="android-install-tip" class="hidden text-left bg-white/10 border border-white/20 rounded-2xl p-4 text-xs text-[#FAF6EB]/90 leading-relaxed max-w-xl mx-auto lg:mx-0">
+            <strong class="text-amber-300">📱 Installation rapide sur Android :</strong>
+            Après le téléchargement de <code class="bg-black/25 px-1.5 py-0.5 rounded">cauzon-latest.apk</code>, ouvrez le fichier dans vos notifications et autorisez l'installation depuis votre navigateur si Android vous le demande.
+          </div>
+
+          <!-- Guide visuel iOS Safari 2 étapes (affiché automatiquement sur iPhone / iPad) -->
+          <div id="ios-install-guide" class="hidden text-left bg-white/10 border border-amber-300/35 rounded-2xl p-4 space-y-2.5 text-xs text-[#FAF6EB] max-w-xl mx-auto lg:mx-0">
+            <div class="font-extrabold text-amber-300 text-sm">
+              🍎 Installer cauZon sur votre iPhone / iPad (Safari — 10 secondes)
+            </div>
+            <ol class="space-y-1.5 list-decimal pl-4 text-[#FAF6EB]/90 leading-relaxed">
+              <li>Touchez <strong>« Ouvrir l'application cauZon »</strong> ci-dessus dans Safari.</li>
+              <li>Touchez le bouton <strong>Partager</strong> (icône carré avec flèche vers le haut) puis <strong>« Sur l'écran d'accueil »</strong> → <strong>« Ajouter »</strong>.</li>
+            </ol>
+            <div class="text-[11px] text-amber-200/90">
+              Vous profitez ainsi du plein écran natif et de vos cours hors-ligne, identiques à l'application Android.
+            </div>
+          </div>
+
           <!-- Puces de réassurance étudiante -->
-          <div class="pt-4 grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs text-[#FAF6EB]/90 font-medium">
+          <div class="pt-3 grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs text-[#FAF6EB]/90 font-medium">
             <div class="flex items-center gap-2">
-              <span class="text-amber-400 font-bold text-sm">🎁</span>
-              <span>1er Document 100% Offert</span>
+              <span class="text-amber-400 font-bold text-sm">👁️</span>
+              <span>Aperçu gratuit sur chaque cours</span>
             </div>
             <div class="flex items-center gap-2">
               <span class="text-[#10B981] font-bold text-sm">⚡</span>
@@ -208,7 +224,7 @@
             </div>
             <div class="flex items-center gap-2 col-span-2 sm:col-span-1">
               <span class="text-amber-400 font-bold text-sm">💳</span>
-              <span>Wave, Orange & Moov</span>
+              <span>Wave, Orange, MTN & Moov</span>
             </div>
           </div>
 
@@ -219,7 +235,7 @@
           <div class="phone-mockup">
             <div class="phone-notch"></div>
             
-            <a href="https://app.cauzon.ci" target="_blank" rel="noopener noreferrer" class="phone-screen group" title="Cliquer pour ouvrir l'application CauZon">
+            <a href="https://app.cauzon.ci" data-role="web-app-open" class="phone-screen group" title="Cliquer pour ouvrir l'application CauZon">
               <img src="assets/app-mockup.png" alt="Interface utilisateur réelle de l'application CauZon" class="w-full h-full object-cover">
               <div class="absolute inset-0 bg-black/0 group-hover:bg-black/10 transition-colors flex items-end justify-center pb-6 pointer-events-none">
                 <span class="px-4 py-2 rounded-full bg-[#6B1124]/90 backdrop-blur-md text-white text-xs font-bold shadow-lg opacity-0 group-hover:opacity-100 transition-opacity">
@@ -382,7 +398,7 @@
           </div>
 
           <div class="pt-4">
-            <a href="https://app.cauzon.ci" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-2 px-6 py-3.5 rounded-xl bg-[#6B1124] text-white font-extrabold text-sm shadow-md hover:bg-[#520B1B] hover:scale-105 transition-all">
+            <a href="https://app.cauzon.ci" data-role="web-app-open" class="inline-flex items-center gap-2 px-6 py-3.5 rounded-xl bg-[#6B1124] text-white font-extrabold text-sm shadow-md hover:bg-[#520B1B] hover:scale-105 transition-all">
               <span>Explorer le catalogue CauZon</span>
               <span>→</span>
             </a>
@@ -411,10 +427,10 @@
               <div class="space-y-1">
                 <span class="text-[10px] font-bold uppercase text-[#6B1124] tracking-wider">Droit Privé • Licence 2</span>
                 <h5 class="font-bold text-sm text-gray-900">Droit des Obligations & Contrats (Fiches + Annales)</h5>
-                <span class="text-xs text-gray-500">38 pages • Certifié conforme</span>
+                <span class="text-xs text-gray-500">38 pages • Aperçu gratuit inclus</span>
               </div>
               <span class="px-3 py-1 bg-white text-[#6B1124] font-extrabold text-xs rounded-xl border border-[#6B1124]/20 shadow-sm">
-                100 FCFA
+                200 FCFA
               </span>
             </div>
 
@@ -425,7 +441,7 @@
                 <span class="text-xs text-gray-500">45 pages • Avec corrigés</span>
               </div>
               <span class="px-3 py-1 bg-white text-[#6B1124] font-extrabold text-xs rounded-xl border border-[#6B1124]/20 shadow-sm">
-                100 FCFA
+                200 FCFA
               </span>
             </div>
 
@@ -436,14 +452,14 @@
                 <span class="text-xs text-gray-500">52 pages • Schémas inclus</span>
               </div>
               <span class="px-3 py-1 bg-white text-[#6B1124] font-extrabold text-xs rounded-xl border border-[#6B1124]/20 shadow-sm">
-                100 FCFA
+                200 FCFA
               </span>
             </div>
           </div>
 
           <div class="pt-2 text-center">
             <span class="text-xs text-gray-500">
-              Plus de 2 500 documents répertoriés et optimisés pour la lecture mobile.
+              Tarif public unique : 200 FCFA / document ou inclus dans le Pass VIP (1 000 FCFA / 30 jours).
             </span>
           </div>
         </div>
@@ -458,13 +474,13 @@
       
       <div class="text-center max-w-3xl mx-auto space-y-4">
         <span class="text-xs font-extrabold uppercase tracking-widest text-[#6B1124] bg-[#6B1124]/10 px-3.5 py-1.5 rounded-full">
-          Tarifs Transparents & Équitables
+          Tarifs Officiels Transparents
         </span>
         <h2 class="font-display text-3xl sm:text-4xl font-extrabold text-gray-900 tracking-tight">
           Des formules claires, adaptées à votre budget étudiant
         </h2>
         <p class="text-gray-600 font-light text-base sm:text-lg">
-          Démarrez gratuitement, achetez vos cours à l'unité ou profitez du catalogue complet avec le Pass VIP.
+          Consultez l'aperçu gratuit de chaque cours, achetez à l'unité, activez le Pass VIP ou publiez vos propres cours pour gagner 50 FCFA par acquisition.
         </p>
       </div>
 
@@ -474,83 +490,30 @@
           🛡️
         </div>
         <p class="leading-relaxed">
-          <strong class="text-[#6B1124] font-bold">Protection stricte des droits d'auteur :</strong> En accord avec nos enseignants et établissements partenaires, l'ensemble des cours, fiches et annales sont protégés et consultables <strong>exclusivement en lecture sécurisée au sein de l'application cauZon</strong> (avec synchronisation hors-ligne chiffrée in-app). Tout téléchargement, extraction ou partage externe de fichiers bruts est formellement interdit et neutralisé.
+          <strong class="text-[#6B1124] font-bold">Protection stricte des droits d'auteur :</strong> En accord avec nos enseignants, posteurs et établissements partenaires, l'ensemble des cours, fiches et annales sont protégés et consultables <strong>exclusivement en lecture sécurisée au sein de l'application cauZon</strong> (avec synchronisation hors-ligne chiffrée in-app). Tout téléchargement, extraction ou partage externe de fichiers bruts est formellement interdit et neutralisé.
         </p>
       </div>
 
-      <!-- Grille des 4 Modalités d'Accès Officieuses -->
+      <!-- Grille des 4 Modalités Officielles cauZon -->
       <div class="mt-14 max-w-7xl mx-auto grid sm:grid-cols-2 lg:grid-cols-4 gap-6 items-stretch">
         
-        <!-- Modalité 1 : Offre de Bienvenue (0 FCFA) -->
-        <div class="pricing-card bg-[#FAF6EB] p-7 rounded-3xl border border-[#6B1124]/15 flex flex-col justify-between space-y-6 shadow-sm hover:shadow-md transition-shadow">
-          <div class="space-y-5">
-            <div class="flex items-center justify-between">
-              <span class="text-[11px] font-bold uppercase tracking-wider text-[#6B1124] bg-[#6B1124]/10 px-2.5 py-1 rounded-full">
-                🎁 Bienvenue
-              </span>
-              <span class="text-xs text-gray-500 font-medium">1er cours offert</span>
-            </div>
-
-            <div>
-              <h3 class="font-display text-xl font-extrabold text-gray-900">Offre Découverte</h3>
-              <p class="text-xs text-gray-600 mt-1">Débloquez votre premier cours complet sans débourser un centime.</p>
-            </div>
-
-            <div class="flex items-baseline gap-1.5">
-              <span class="font-display text-4xl font-black text-gray-900">0</span>
-              <span class="text-base font-bold text-gray-600">FCFA</span>
-              <span class="text-[11px] text-gray-500">/ permanent</span>
-            </div>
-
-            <ul class="space-y-3 text-xs text-gray-700 pt-4 border-t border-[#6B1124]/10">
-              <li class="flex items-start gap-2.5">
-                <span class="text-[#10B981] font-bold text-sm">✓</span>
-                <span><strong>1er cours au choix débloqué à 100%</strong> de façon permanente</span>
-              </li>
-              <li class="flex items-start gap-2.5">
-                <span class="text-[#10B981] font-bold text-sm">✓</span>
-                <span>Strictement rattaché à l'appareil de l'utilisateur</span>
-              </li>
-              <li class="flex items-start gap-2.5">
-                <span class="text-[#10B981] font-bold text-sm">✓</span>
-                <span>Lecture intégrale en ligne et hors-ligne in-app</span>
-              </li>
-              <li class="flex items-start gap-2.5">
-                <span class="text-[#10B981] font-bold text-sm">✓</span>
-                <span>Aperçu gratuit des premières pages du catalogue</span>
-              </li>
-              <li class="flex items-start gap-2.5">
-                <span class="text-[#10B981] font-bold text-sm">✓</span>
-                <span>Séquestré in-app (sans extraction externe)</span>
-              </li>
-            </ul>
-          </div>
-
-          <div class="pt-4">
-            <a href="https://app.cauzon.ci" target="_blank" rel="noopener noreferrer" class="w-full py-3 rounded-xl bg-white text-[#6B1124] border-2 border-[#6B1124] hover:bg-[#6B1124] hover:text-white font-extrabold text-xs shadow-sm hover:shadow transition-all text-center flex items-center justify-center gap-1.5">
-              <span>Profiter du cours gratuit</span>
-              <span>→</span>
-            </a>
-          </div>
-        </div>
-
-        <!-- Modalité 2 : Achat à l'acte (100 FCFA / doc) -->
+        <!-- Modalité 1 : Achat à l'acte (200 FCFA / doc) -->
         <div class="pricing-card bg-[#FAF6EB] p-7 rounded-3xl border border-[#6B1124]/20 flex flex-col justify-between space-y-6 shadow-sm hover:shadow-md transition-shadow">
           <div class="space-y-5">
             <div class="flex items-center justify-between">
               <span class="text-[11px] font-bold uppercase tracking-wider text-emerald-800 bg-emerald-100 px-2.5 py-1 rounded-full">
-                📚 À la carte
+                📚 À l'unité / Lot
               </span>
-              <span class="text-xs text-gray-500 font-medium">À l'unité</span>
+              <span class="text-xs text-gray-500 font-medium">À vie</span>
             </div>
 
             <div>
               <h3 class="font-display text-xl font-extrabold text-gray-900">Achat à l'acte</h3>
-              <p class="text-xs text-gray-600 mt-1">Acquérez définitivement vos cours et annales spécifiques.</p>
+              <p class="text-xs text-gray-600 mt-1">Acquérez définitivement vos cours et annales à l'unité ou en lot.</p>
             </div>
 
             <div class="flex items-baseline gap-1.5">
-              <span class="font-display text-4xl font-black text-gray-900">100</span>
+              <span class="font-display text-4xl font-black text-gray-900">200</span>
               <span class="text-base font-bold text-gray-600">FCFA</span>
               <span class="text-[11px] text-gray-500">/ document</span>
             </div>
@@ -558,36 +521,36 @@
             <ul class="space-y-3 text-xs text-gray-700 pt-4 border-t border-[#6B1124]/10">
               <li class="flex items-start gap-2.5">
                 <span class="text-[#10B981] font-bold text-sm">✓</span>
-                <span><strong>Accès permanent et exclusif à vie</strong> au document</span>
+                <span><strong>Aperçu gratuit (≥ 1 page)</strong> avant tout achat</span>
               </li>
               <li class="flex items-start gap-2.5">
                 <span class="text-[#10B981] font-bold text-sm">✓</span>
-                <span>Accessible toute l'année, <strong>avec ou sans Pass VIP</strong></span>
+                <span><strong>Accès permanent à vie</strong>, avec ou sans Pass VIP</span>
               </li>
               <li class="flex items-start gap-2.5">
                 <span class="text-[#10B981] font-bold text-sm">✓</span>
-                <span>Rattaché définitivement à votre bibliothèque permanente</span>
+                <span>Achat groupé par sélection multiple (N × 200 FCFA)</span>
               </li>
               <li class="flex items-start gap-2.5">
                 <span class="text-[#10B981] font-bold text-sm">✓</span>
-                <span>Lecture hors-ligne chiffrée illimitée (0 data)</span>
+                <span>Lecture hors-ligne sécurisée in-app (0 data)</span>
               </li>
               <li class="flex items-start gap-2.5">
                 <span class="text-[#10B981] font-bold text-sm">✓</span>
-                <span>Consultable uniquement au sein de cauZon (aucun export)</span>
+                <span>Inclus dans votre bibliothèque (21 places de base)</span>
               </li>
             </ul>
           </div>
 
           <div class="pt-4">
-            <a href="https://app.cauzon.ci" target="_blank" rel="noopener noreferrer" class="w-full py-3 rounded-xl bg-[#6B1124] text-white hover:bg-[#520B1B] font-extrabold text-xs shadow-md transition-all text-center flex items-center justify-center gap-1.5">
+            <a href="https://app.cauzon.ci" data-role="web-app-open" class="w-full py-3 rounded-xl bg-[#6B1124] text-white hover:bg-[#520B1B] font-extrabold text-xs shadow-md transition-all text-center flex items-center justify-center gap-1.5">
               <span>Choisir un cours</span>
               <span>→</span>
             </a>
           </div>
         </div>
 
-        <!-- Modalité 3 : Pass VIP Mensuel (500 FCFA / 30 jours) [FEATURED] -->
+        <!-- Modalité 2 : Pass VIP Mensuel (1 000 FCFA / 30 jours) [FEATURED] -->
         <div class="pricing-card bg-hero-header text-[#FAF6EB] p-7 rounded-3xl border-2 border-amber-400/60 shadow-xl flex flex-col justify-between space-y-6 relative overflow-hidden">
           
           <!-- Badge VIP Populaire -->
@@ -600,17 +563,17 @@
           <div class="space-y-5">
             <div>
               <span class="text-[11px] font-bold uppercase tracking-wider text-amber-300 bg-white/10 px-2.5 py-1 rounded-full">
-                Catalogue Global
+                Pass Étudiant
               </span>
             </div>
 
             <div>
               <h3 class="font-display text-xl font-extrabold text-white">Pass VIP Mensuel</h3>
-              <p class="text-xs text-[#FAF6EB]/80 mt-1">L'accès illimité pour réviser tous vos semestres sans restriction.</p>
+              <p class="text-xs text-[#FAF6EB]/80 mt-1">La formule la plus rentable dès 5 documents par mois.</p>
             </div>
 
             <div class="flex items-baseline gap-1.5">
-              <span class="font-display text-4xl font-black text-amber-300">500</span>
+              <span class="font-display text-4xl font-black text-amber-300">1 000</span>
               <span class="text-base font-bold text-[#FAF6EB]">FCFA</span>
               <span class="text-[11px] text-[#FAF6EB]/70">/ 30 jours</span>
             </div>
@@ -618,83 +581,128 @@
             <ul class="space-y-3 text-xs text-[#FAF6EB]/90 pt-4 border-t border-white/15">
               <li class="flex items-start gap-2.5">
                 <span class="text-amber-400 font-bold text-sm">★</span>
-                <span><strong>Accès illimité à l'intégralité du catalogue</strong></span>
+                <span><strong>10 acquisitions VIP incluses</strong> (lecture hors-ligne 30 j)</span>
               </li>
               <li class="flex items-start gap-2.5">
                 <span class="text-amber-400 font-bold text-sm">★</span>
-                <span>Lecture sans limite pendant toute la durée active du pass</span>
+                <span><strong>Consultation libre</strong> de l'intégralité du catalogue en ligne</span>
               </li>
               <li class="flex items-start gap-2.5">
                 <span class="text-amber-400 font-bold text-sm">★</span>
-                <span>Mise hors-ligne in-app sur tous vos appareils</span>
+                <span><strong>Import de vos PDF personnels</strong> dans votre coffre-fort Cloud</span>
               </li>
               <li class="flex items-start gap-2.5">
                 <span class="text-amber-400 font-bold text-sm">★</span>
-                <span><strong>Bascule VIP → Achat permanent</strong> pour 100 F à tout moment</span>
+                <span><strong>Bascule VIP → Achat permanent</strong> pour 200 F à tout moment</span>
               </li>
               <li class="flex items-start gap-2.5">
                 <span class="text-amber-400 font-bold text-sm">★</span>
-                <span>Reverrouillage à l'expiration si non acheté à vie</span>
+                <span>Sans prélèvement automatique à l'expiration</span>
               </li>
             </ul>
           </div>
 
           <div class="pt-4">
-            <a href="https://app.cauzon.ci" target="_blank" rel="noopener noreferrer" class="w-full py-3 rounded-xl bg-gold-gradient text-[#3D0613] hover:opacity-95 font-black text-xs shadow-lg glow-gold hover:scale-105 active:scale-95 transition-all text-center flex items-center justify-center gap-1.5">
+            <a href="https://app.cauzon.ci" data-role="web-app-open" class="w-full py-3 rounded-xl bg-gold-gradient text-[#3D0613] hover:opacity-95 font-black text-xs shadow-lg glow-gold hover:scale-105 active:scale-95 transition-all text-center flex items-center justify-center gap-1.5">
               <span>Activer le Pass VIP</span>
               <span>⚡</span>
             </a>
           </div>
         </div>
 
-        <!-- Modalité 4 : Extension de Stockage (+75 Docs / 1 000 FCFA) -->
+        <!-- Modalité 3 : Extensions de Capacité (1 500 FCFA) -->
         <div class="pricing-card bg-[#FAF6EB] p-7 rounded-3xl border border-[#6B1124]/15 flex flex-col justify-between space-y-6 shadow-sm hover:shadow-md transition-shadow">
           <div class="space-y-5">
             <div class="flex items-center justify-between">
               <span class="text-[11px] font-bold uppercase tracking-wider text-amber-800 bg-amber-100 px-2.5 py-1 rounded-full">
-                📁 Cloud Personnel
+                📁 Extensions
               </span>
               <span class="text-xs text-gray-500 font-medium">Cumulable</span>
             </div>
 
             <div>
-              <h3 class="font-display text-xl font-extrabold text-gray-900">Pack Stockage</h3>
-              <p class="text-xs text-gray-600 mt-1">Importez et centralisez tous vos polycopiés et PDF personnels.</p>
+              <h3 class="font-display text-xl font-extrabold text-gray-900">Pack Extension</h3>
+              <p class="text-xs text-gray-600 mt-1">Agrandissez votre bibliothèque ou votre espace créateur.</p>
             </div>
 
             <div class="flex items-baseline gap-1.5">
-              <span class="font-display text-4xl font-black text-gray-900">1 000</span>
+              <span class="font-display text-4xl font-black text-gray-900">1 500</span>
               <span class="text-base font-bold text-gray-600">FCFA</span>
-              <span class="text-[11px] text-gray-500">/ pack (+75 docs)</span>
+              <span class="text-[11px] text-gray-500">/ extension</span>
             </div>
 
             <ul class="space-y-3 text-xs text-gray-700 pt-4 border-t border-[#6B1124]/10">
               <li class="flex items-start gap-2.5">
                 <span class="text-[#10B981] font-bold text-sm">✓</span>
-                <span><strong>+75 documents personnels</strong> ajoutés à votre coffre-fort</span>
+                <span><strong>Bibliothèque : +21 documents</strong> supplémentaires (base 21)</span>
               </li>
               <li class="flex items-start gap-2.5">
                 <span class="text-[#10B981] font-bold text-sm">✓</span>
-                <span>Importation et synchronisation Cloud sécurisée</span>
+                <span><strong>Espace Posteur : +400 Mo</strong> de stockage Cloud (base 400 Mo)</span>
               </li>
               <li class="flex items-start gap-2.5">
                 <span class="text-[#10B981] font-bold text-sm">✓</span>
-                <span>Espace privé, chiffré et strictement confidentiel</span>
+                <span>Stockage privé synchronisé entre vos 2 appareils actifs</span>
               </li>
               <li class="flex items-start gap-2.5">
                 <span class="text-[#10B981] font-bold text-sm">✓</span>
-                <span>Lecture fluide sur smartphone, tablette et PC</span>
-              </li>
-              <li class="flex items-start gap-2.5">
-                <span class="text-[#10B981] font-bold text-sm">✓</span>
-                <span>Packs cumulables à volonté (+75, +150, +225...)</span>
+                <span>Extensions cumulables à tout moment selon vos besoins</span>
               </li>
             </ul>
           </div>
 
           <div class="pt-4">
-            <a href="https://app.cauzon.ci" target="_blank" rel="noopener noreferrer" class="w-full py-3 rounded-xl bg-white text-[#6B1124] border-2 border-[#6B1124] hover:bg-[#6B1124] hover:text-white font-extrabold text-xs shadow-sm hover:shadow transition-all text-center flex items-center justify-center gap-1.5">
+            <a href="https://app.cauzon.ci" data-role="web-app-open" class="w-full py-3 rounded-xl bg-white text-[#6B1124] border-2 border-[#6B1124] hover:bg-[#6B1124] hover:text-white font-extrabold text-xs shadow-sm hover:shadow transition-all text-center flex items-center justify-center gap-1.5">
               <span>Étendre mon espace</span>
+              <span>→</span>
+            </a>
+          </div>
+        </div>
+
+        <!-- Modalité 4 : Espace Posteur / Créateur (+50 FCFA / acquisition) -->
+        <div class="pricing-card bg-[#FAF6EB] p-7 rounded-3xl border border-[#6B1124]/15 flex flex-col justify-between space-y-6 shadow-sm hover:shadow-md transition-shadow">
+          <div class="space-y-5">
+            <div class="flex items-center justify-between">
+              <span class="text-[11px] font-bold uppercase tracking-wider text-[#6B1124] bg-[#6B1124]/10 px-2.5 py-1 rounded-full">
+                🎓 Posteurs
+              </span>
+              <span class="text-xs text-gray-500 font-medium">Créateurs</span>
+            </div>
+
+            <div>
+              <h3 class="font-display text-xl font-extrabold text-gray-900">Espace Posteur</h3>
+              <p class="text-xs text-gray-600 mt-1">Partagez vos meilleurs cours & annales et générez des revenus.</p>
+            </div>
+
+            <div class="flex items-baseline gap-1.5">
+              <span class="font-display text-4xl font-black text-emerald-700">+50</span>
+              <span class="text-base font-bold text-gray-600">FCFA</span>
+              <span class="text-[11px] text-gray-500">/ acquisition</span>
+            </div>
+
+            <ul class="space-y-3 text-xs text-gray-700 pt-4 border-t border-[#6B1124]/10">
+              <li class="flex items-start gap-2.5">
+                <span class="text-[#10B981] font-bold text-sm">✓</span>
+                <span><strong>Mode Commercial : +50 FCFA</strong> par achat ou acquisition VIP</span>
+              </li>
+              <li class="flex items-start gap-2.5">
+                <span class="text-[#10B981] font-bold text-sm">✓</span>
+                <span><strong>Mode Bénévole</strong> disponible (contribution solidaire 0 F)</span>
+              </li>
+              <li class="flex items-start gap-2.5">
+                <span class="text-[#10B981] font-bold text-sm">✓</span>
+                <span><strong>400 Mo offerts</strong> à l'activation (PDF ≤ 100 Mo, ≥ 2 pages)</span>
+              </li>
+              <li class="flex items-start gap-2.5">
+                <span class="text-[#10B981] font-bold text-sm">✓</span>
+                <span>Retrait Mobile Money sécurisé dès <strong>5 000 FCFA</strong></span>
+              </li>
+            </ul>
+          </div>
+
+          <div class="pt-4">
+            <a href="https://app.cauzon.ci" data-role="web-app-open" class="w-full py-3 rounded-xl bg-white text-[#6B1124] border-2 border-[#6B1124] hover:bg-[#6B1124] hover:text-white font-extrabold text-xs shadow-sm hover:shadow transition-all text-center flex items-center justify-center gap-1.5">
+              <span>Ouvrir mon Espace Posteur</span>
               <span>→</span>
             </a>
           </div>
@@ -833,19 +841,19 @@
           <h4 class="text-sm font-bold text-white uppercase tracking-wider">Accès Direct</h4>
           <ul class="space-y-2 text-xs text-[#FAF6EB]/70">
             <li>
-              <a href="https://app.cauzon.ci" target="_blank" rel="noopener noreferrer" class="hover:text-amber-300 transition-colors flex items-center gap-1.5">
-                <span>Application Web</span>
-                <span>↗</span>
+              <a href="https://app.cauzon.ci" data-role="web-app-open" class="hover:text-amber-300 transition-colors flex items-center gap-1.5">
+                <span>Application Web / PWA (iOS & PC)</span>
+                <span>→</span>
               </a>
             </li>
             <li>
-              <a href="https://play.google.com/store/apps/details?id=com.cauzon.app" target="_blank" rel="noopener noreferrer" class="hover:text-amber-300 transition-colors flex items-center gap-1.5">
+              <a href="https://pub-921156881e4c40c69c49e96f83c127a4.r2.dev/releases/cauzon-latest.apk" data-role="apk-download" download="cauzon-latest.apk" class="hover:text-amber-300 transition-colors flex items-center gap-1.5">
                 <span>Télécharger l'APK Android</span>
-                <span>↗</span>
+                <span>↓</span>
               </a>
             </li>
             <li>
-              <span class="text-amber-300 font-medium">Version iOS : Compatible PWA directe</span>
+              <span class="text-amber-300 font-medium">iPhone / iPad : Safari → Sur l'écran d'accueil</span>
             </li>
           </ul>
         </div>
@@ -929,26 +937,26 @@
 
           <h4 class="font-bold text-gray-900 pt-2">3. Modalités Financières, Tarifs et Règles d'Accès</h4>
           <p>
-            L'accès aux ressources est régi par quatre modalités claires et transparentes :
+            L'accès aux ressources est régi par quatre modalités officielles, claires et transparentes :
           </p>
           <ul class="space-y-2 text-xs list-disc pl-5">
             <li>
-              <strong>Offre de Bienvenue (0 FCFA) :</strong> Déblocage intégral et permanent du premier cours choisi par l'étudiant à la création de son compte. Cette offre est gratuite, non transférable et strictement rattachée à l'appareil de l'utilisateur (sans possibilité d'extraction externe).
+              <strong>Achat à l'acte (200 FCFA par document) :</strong> Chaque cours dispose d'un aperçu gratuit d'au moins 1 page avant achat. L'achat à l'acte (individuel ou en lot N × 200 FCFA) confère un droit d'accès permanent et à vie au document au sein de votre bibliothèque cauZon, <strong>que vous soyez abonné ou non au Pass VIP</strong>, avec lecture hors-ligne sécurisée in-app.
             </li>
             <li>
-              <strong>Achat à l'acte (100 FCFA par document) :</strong> Confère un droit d'accès permanent, exclusif et à vie au document spécifique au sein de l'application. Ce document reste accessible à tout moment de l'année, <strong>que l'utilisateur soit abonné ou non au Pass VIP</strong>, sans droit de téléchargement externe.
+              <strong>Abonnement Pass VIP Mensuel (1 000 FCFA / 30 jours) :</strong> Inclut <strong>10 acquisitions VIP</strong> consultables hors-ligne, la consultation libre du catalogue en ligne pendant 30 jours et l'import de vos propres PDF personnels. À l'expiration du Pass VIP, les documents VIP se reverrouillent automatiquement tant que le pass n'est pas renouvelé (les documents achetés à l'acte restent définitivement ouverts). Vous pouvez basculer un document VIP en accès permanent à tout moment pour 200 FCFA.
             </li>
             <li>
-              <strong>Abonnement Pass VIP Mensuel (500 FCFA / 30 jours) :</strong> Confère un droit d'accès global et illimité à l'intégralité du catalogue pendant toute la période active de 30 jours. À l'expiration du Pass VIP, les documents consultés au titre de cet abonnement se reverrouillent automatiquement, à l'exception de ceux ayant fait l'objet d'un achat à l'acte. L'abonné VIP conserve à tout moment la faculté de transférer un document VIP en accès permanent définitif pour 100 FCFA.
+              <strong>Extensions de Capacité (1 500 FCFA) :</strong> Permet d'étendre au choix la capacité de votre bibliothèque de <strong>+21 documents</strong> (au-delà des 21 places de base) ou votre espace de publication posteur de <strong>+400 Mo</strong> (au-delà des 400 Mo de base).
             </li>
             <li>
-              <strong>Extension de Stockage Personnel (1 000 FCFA / pack de +75 documents) :</strong> Permet aux étudiants d'importer et de synchroniser leurs propres cours et fiches personnelles dans leur coffre-fort Cloud sécurisé CauZon.
+              <strong>Espace Posteur / Créateur :</strong> Les créateurs publiant en mode commercial perçoivent <strong>+50 FCFA</strong> par acquisition unique (retrait Mobile Money dès 5 000 FCFA). Un mode bénévole solidaire (0 FCFA de rémunération posteur) est également disponible.
             </li>
           </ul>
 
           <h4 class="font-bold text-gray-900 pt-2">4. Paiements Mobile Money & Sécurité des Transactions</h4>
           <p>
-            Les transactions sont opérées via la passerelle agréée <strong>FeexPay</strong> (prenant en charge Wave, Orange Money, MTN MoMo, Moov Money et Cartes Bancaires). Les paiements sont chiffrés, conformes aux normes de sécurité PCI-DSS et s'effectuent sans aucun prélèvement automatique imprévu.
+            Les transactions sont traitées via une <strong>passerelle de paiement Mobile Money agréée</strong> (Wave, Orange Money, MTN MoMo, Moov Money et Cartes Bancaires). Les paiements sont chiffrés, conformes aux normes de sécurité PCI-DSS et s'effectuent sans aucun prélèvement automatique imprévu.
           </p>
         </div>
 
@@ -960,7 +968,7 @@
           </p>
           <h4 class="font-bold text-gray-900 pt-2">1. Données Collectées & Minimisation</h4>
           <p>
-            Nous collectons uniquement les informations strictement nécessaires au bon fonctionnement de votre compte : adresse email (via Google OAuth sécurisé), nom d'affichage et identifiant technique anonymisé d'appareil (Device ID) servant à la synchronisation du cache hors-ligne et à la protection contre la fraude de l'offre de bienvenue.
+            Nous collectons uniquement les informations strictement nécessaires au bon fonctionnement de votre compte : adresse email (via Google OAuth sécurisé), nom d'affichage et identifiant technique anonymisé d'appareil (Device ID) servant à la synchronisation du cache hors-ligne et à la sécurité de votre compte (jusqu'à 2 appareils actifs simultanément).
           </p>
           <h4 class="font-bold text-gray-900 pt-2">2. Confidentialité des Documents Personnels</h4>
           <p>
@@ -983,9 +991,6 @@
 
     </div>
   </div>
-
-  <!-- SDK Supabase (requis pour le tunnel Auth Google) -->
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
 
   <!-- Scripts interactifs CauZon -->
   <script src="script.js"></script>

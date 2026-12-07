@@ -1083,7 +1083,7 @@ export default function EcranBibliotheque() {
                   return (
                     <Pressable
                       key={doc.id}
-                      delayLongPress={Platform.OS === 'web' ? 600 : 500}
+                      delayLongPress={500}
                       onLongPress={() => {
                         lastLongPressLibAtRef.current = Date.now();
                         if (Platform.OS !== 'web') {
@@ -1091,9 +1091,14 @@ export default function EcranBibliotheque() {
                             Vibration.vibrate(25);
                           } catch (_) {}
                         }
+                        const estWebTactile =
+                          Platform.OS === 'web' &&
+                          typeof navigator !== 'undefined' &&
+                          (/iPhone|iPad|iPod|Android/i.test(navigator.userAgent || '') ||
+                            (typeof navigator.maxTouchPoints === 'number' && navigator.maxTouchPoints > 0 && typeof window !== 'undefined' && window.innerWidth < 1024));
                         if (modeSelection) {
                           toggleSelectionLibDoc(doc);
-                        } else if (Platform.OS !== 'web') {
+                        } else if (Platform.OS !== 'web' || estWebTactile) {
                           setModeSelection(true);
                           setSelectedLibIds((prev) =>
                             prev.includes(doc.id) ? prev : [...prev, doc.id]
@@ -1116,7 +1121,15 @@ export default function EcranBibliotheque() {
                         styles.docItemCard,
                         estVerrouilleVip && styles.docItemCardLocked,
                         estSelectionne && { borderWidth: 2, borderColor: couleurs.primaire },
-                        pressed && { opacity: 0.94 },
+                        pressed && { opacity: 0.94, transform: [{ scale: 0.99 }] },
+                        Platform.OS === 'web' && ({
+                          touchAction: 'manipulation',
+                          cursor: 'pointer',
+                          WebkitTapHighlightColor: 'transparent',
+                          WebkitTouchCallout: 'none',
+                          WebkitUserSelect: 'none',
+                          userSelect: 'none',
+                        } as any),
                       ]}
                     >
                       <View style={styles.docItemInfo}>

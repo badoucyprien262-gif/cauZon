@@ -1,10 +1,13 @@
 // ==============================================================================
-// 🛠️ CauZon — Post-Export Script pour le Web
+// 🛠️ CauZon — Post-Export Script pour le Web (Parité PWA / APK)
 // Fichier : scripts/post-export-web.js
 //
-// 1. Injecte la police Ionicons encodée en Base64 dans dist/index.html
-//    → Garantit le rendu des icônes sans requête réseau, CORS ou 404
-// 2. Copie vercel.json dans dist/ pour le routage SPA
+// 1. Copie Ionicons.ttf en asset statique immuable (`/assets/fonts/Ionicons.ttf`)
+//    avec `<link rel="preload">` (fini l'injection Base64 de 507 Ko dans index.html)
+// 2. Diffère `pdf.min.js` et `/pdf-lib.min.js` (`defer`) pour un démarrage rapide en 3G/4G
+// 3. Injecte des styles tactiles propres sans `!important` sur `transform` (zéro conflit Animated.View)
+// 4. Versionne automatiquement `dist/sw.js` à chaque build pour purger les vieux caches
+// 5. Copie manifest, icônes, SEO, PDFium WASM et vercel.json dans dist/
 // ==============================================================================
 
 const fs = require('fs');
@@ -12,17 +15,28 @@ const path = require('path');
 
 const rootDir = path.resolve(__dirname, '..');
 const distDir = path.join(rootDir, 'dist');
+const distAssetsDir = path.join(distDir, 'assets');
+const distFontsDir = path.join(distAssetsDir, 'fonts');
 const htmlFile = path.join(distDir, 'index.html');
+const buildStamp = Date.now().toString(36);
+const swCacheVersion = `cauzon-shell-${buildStamp}`;
 
-console.log('🚀 [CauZon Post-Export Web] Début du post-traitement...');
+console.log(`🚀 [CauZon Post-Export Web] Début du post-traitement (version ${swCacheVersion})...`);
+
+if (!fs.existsSync(distAssetsDir)) {
+  fs.mkdirSync(distAssetsDir, { recursive: true });
+}
+if (!fs.existsSync(distFontsDir)) {
+  fs.mkdirSync(distFontsDir, { recursive: true });
+}
 
 // ────────────────────────────────────────────────────────────────────────────
-// 1. Injection de la police Ionicons en Base64 dans dist/index.html
+// 1. Copie statique de la police Ionicons.ttf (mise en cache immutable 1 an)
+//    + Injection propre dans dist/index.html (HTML léger < 15 Ko)
 // ────────────────────────────────────────────────────────────────────────────
 if (fs.existsSync(htmlFile)) {
   let html = fs.readFileSync(htmlFile, 'utf8');
 
-  // Localisation dynamique du fichier Ionicons.ttf (le nom contient un hash)
   const fontsDir = path.join(
     rootDir,
     'node_modules/@expo/vector-icons/build/vendor/react-native-vector-icons/Fonts'
@@ -37,17 +51,21 @@ if (fs.existsSync(htmlFile)) {
 
     if (ioniconsFile) {
       const ttfPath = path.join(fontsDir, ioniconsFile);
-      const base64Font = fs.readFileSync(ttfPath).toString('base64');
+      const destTtfPath = path.join(distFontsDir, 'Ionicons.ttf');
+      fs.copyFileSync(ttfPath, destTtfPath);
+      const sizeKo = Math.round(fs.statSync(destTtfPath).size / 1024);
 
-      fontFaceStyle = `<style id="cauzon-vector-icons-web-fonts">` +
+      fontFaceStyle =
+        `<link rel="preload" href="/assets/fonts/Ionicons.ttf" as="font" type="font/ttf" crossorigin>` +
+        `<style id="cauzon-vector-icons-web-fonts">` +
         `@font-face{` +
         `font-family:'Ionicons';` +
-        `src:url('data:font/truetype;charset=utf-8;base64,${base64Font}')format('truetype');` +
-        `font-display:block;` +
+        `src:url('/assets/fonts/Ionicons.ttf') format('truetype');` +
+        `font-display:swap;` +
         `}` +
         `</style>`;
 
-      console.log(`✅ Police Ionicons trouvée : ${ioniconsFile} (${Math.round(base64Font.length / 1024)} Ko Base64)`);
+      console.log(`✅ Police Ionicons copiée en asset statique : /assets/fonts/Ionicons.ttf (${sizeKo} Ko, zéro bloat Base64 dans index.html)`);
     } else {
       console.warn('⚠️ Aucun fichier Ionicons*.ttf trouvé dans', fontsDir);
     }
@@ -55,22 +73,24 @@ if (fs.existsSync(htmlFile)) {
     console.warn('⚠️ Dossier Fonts introuvable :', fontsDir);
   }
 
-  // Suppression d'un éventuel bloc résiduel existant avant ré-injection
+  // Suppression d'éventuels blocs résiduels avant ré-injection
+  html = html.replace(/<link rel="preload" href="\/assets\/fonts\/Ionicons\.ttf"[^>]*>/i, '');
   html = html.replace(/<style id="cauzon-vector-icons-web-fonts">[\s\S]*?<\/style>/i, '');
   html = html.replace(/<style id="cauzon-scroll-fix">[\s\S]*?<\/style>/i, '');
 
-  // 🚀 Déblocage du scroll sur le Web : Remplacer "overflow: hidden" de expo-reset
-  // et autoriser explicitement le défilement vertical tactile sur iOS Safari, Chrome Android & Desktop
+  // Déblocage propre du scroll vertical tactile sur iOS Safari, Chrome Android & Desktop
   html = html.replace(
     /body\s*\{\s*overflow:\s*hidden;\s*\}/i,
     'body { overflow-y: auto !important; -webkit-overflow-scrolling: touch !important; }'
   );
 
+  // Styles tactiles propres : PAS de `transform: scale(...) !important` ni `transition: ... !important`
+  // pour laisser React Native Animated / Pressable animer avec la même fluidité que sur APK.
   const scrollFixStyle = `<style id="cauzon-scroll-fix">` +
     `:root {` +
     ` --cauzon-duree-btn: 140ms;` +
-    ` --cauzon-duree-carte: 200ms;` +
-    ` --cauzon-duree-page: 280ms;` +
+    ` --cauzon-duree-carte: 180ms;` +
+    ` --cauzon-duree-page: 260ms;` +
     ` --cauzon-courbe-naturelle: cubic-bezier(0.22, 1, 0.36, 1);` +
     `}` +
     `html, body {` +
@@ -85,7 +105,13 @@ if (fs.existsSync(htmlFile)) {
     ` -moz-user-select: none !important;` +
     ` -ms-user-select: none !important;` +
     ` user-select: none !important;` +
+    ` -webkit-touch-callout: none !important;` +
     ` overscroll-behavior-y: none !important;` +
+    `}` +
+    `input, textarea {` +
+    ` -webkit-user-select: text !important;` +
+    ` user-select: text !important;` +
+    ` -webkit-touch-callout: default !important;` +
     `}` +
     `#root {` +
     ` display: flex !important;` +
@@ -98,48 +124,23 @@ if (fs.existsSync(htmlFile)) {
     ` overflow-y: auto !important;` +
     ` touch-action: auto !important;` +
     ` -webkit-overflow-scrolling: touch !important;` +
-    ` user-select: none !important;` +
     ` overscroll-behavior-y: none !important;` +
     `}` +
-    `/* Empêcher React Native Web de tuer le défilement mobile */` +
+    `/* Empêcher React Native Web de bloquer le défilement mobile */` +
     `div[style*="touch-action: none"] {` +
     ` touch-action: pan-y !important;` +
     `}` +
-    `/* 🚀 Micro-interactions tactiles : suppression du délai de 300ms au tap */` +
-    `button, [role="button"], .cauzon-btn, .cauzon-card, a, [tabindex="0"] {` +
+    `/* Micro-interactions tactiles : suppression du délai 300ms au tap & halo natif mobile */` +
+    `button, [role="button"], a, [tabindex="0"] {` +
     ` touch-action: manipulation !important;` +
     ` -webkit-tap-highlight-color: transparent !important;` +
+    ` -webkit-touch-callout: none !important;` +
+    ` cursor: pointer;` +
     `}` +
-    `/* ⚡ Boutons : compression active:scale-96, durée 140ms, courbe naturelle */` +
-    `button:not(:disabled), [role="button"]:not([aria-disabled="true"]), .cauzon-btn {` +
-    ` touch-action: manipulation !important;` +
-    ` -webkit-tap-highlight-color: transparent !important;` +
-    ` will-change: transform, opacity;` +
-    ` transition: transform var(--cauzon-duree-btn) var(--cauzon-courbe-naturelle), opacity var(--cauzon-duree-btn) var(--cauzon-courbe-naturelle) !important;` +
+    `button:disabled, [role="button"][aria-disabled="true"] {` +
+    ` cursor: default;` +
     `}` +
-    `button:not(:disabled):active, [role="button"]:not([aria-disabled="true"]):active, .cauzon-btn:active {` +
-    ` transform: scale(0.96) !important;` +
-    `}` +
-    `/* 📑 Cartes documentaires : compression active:scale-98, durée 200ms, courbe naturelle */` +
-    `.cauzon-card {` +
-    ` touch-action: manipulation !important;` +
-    ` -webkit-tap-highlight-color: transparent !important;` +
-    ` will-change: transform, opacity;` +
-    ` transition: transform var(--cauzon-duree-carte) var(--cauzon-courbe-naturelle), opacity var(--cauzon-duree-carte) var(--cauzon-courbe-naturelle) !important;` +
-    `}` +
-    `.cauzon-card:active {` +
-    ` transform: scale(0.98) !important;` +
-    `}` +
-    `/* 🎬 Transition de page fluide : fondu + léger glissement vertical 280ms */` +
-    `@keyframes cauzonPageTransition {` +
-    ` from { opacity: 0; transform: translateY(14px); }` +
-    ` to { opacity: 1; transform: translateY(0); }` +
-    `}` +
-    `.cauzon-page-transition {` +
-    ` animation: cauzonPageTransition var(--cauzon-duree-page) var(--cauzon-courbe-naturelle) forwards !important;` +
-    ` will-change: transform, opacity !important;` +
-    `}` +
-    `/* ⚓ Stabilité absolue de la barre de navigation inférieure (zéro saut / clignotement) */` +
+    `/* Stabilité absolue de la barre de navigation inférieure (zéro saut / clignotement) */` +
     `div[style*="borderTopWidth"][style*="bottom: 0"],` +
     `div[style*="border-top-width"][style*="bottom: 0px"],` +
     `nav[role="navigation"] {` +
@@ -155,7 +156,7 @@ if (fs.existsSync(htmlFile)) {
     ` -webkit-backface-visibility: hidden !important;` +
     ` contain: layout paint !important;` +
     `}` +
-    `/* ♿ Accessibilité & Performance : Respect strict de prefers-reduced-motion (Zéro transition: all) */` +
+    `/* Accessibilité & Performance : respect strict de prefers-reduced-motion */` +
     `@media (prefers-reduced-motion: reduce) {` +
     ` *, *::before, *::after {` +
     `  animation-duration: 0.001ms !important;` +
@@ -192,7 +193,7 @@ if (fs.existsSync(htmlFile)) {
     ` height: auto !important;` +
     ` flex-shrink: 0 !important;` +
     `}` +
-    `/* 🛡️ Sécurité DRM cauZon : Blocage absolu de la copie et du téléchargement */` +
+    `/* Sécurité DRM cauZon : Blocage copie et téléchargement */` +
     `.cauzon-mobile-scroll-container, .cauzon-pdf-scroll-container, .cauzon-page-wrapper, canvas {` +
     ` -webkit-touch-callout: none !important;` +
     ` -webkit-user-select: none !important;` +
@@ -212,10 +213,8 @@ if (fs.existsSync(htmlFile)) {
   // ────────────────────────────────────────────────────────────────────────────
   // Injection Pack Référencement & SEO Google, Open Graph, Schema.org et PWA
   // ────────────────────────────────────────────────────────────────────────────
-  // Assurer la langue française sur la balise html
   html = html.replace(/<html(\s[^>]*)?>/i, '<html lang="fr">');
 
-  // Nettoyer les balises SEO / Meta existantes pour éviter les doublons lors de l'export
   html = html.replace(/<title>[\s\S]*?<\/title>/i, '');
   html = html.replace(/<meta\s+name=["']description["'][^>]*>/gi, '');
   html = html.replace(/<meta\s+name=["']keywords["'][^>]*>/gi, '');
@@ -228,11 +227,13 @@ if (fs.existsSync(htmlFile)) {
   html = html.replace(/<!-- PWA & Haute Résolution[\s\S]*?<meta name="apple-mobile-web-app-title" content="cauZon">\n?/i, '');
   html = html.replace(/<!-- 🔍 Métadonnées SEO Essentielles[\s\S]*?<script src="https:\/\/accounts\.google\.com\/gsi\/client" async defer><\/script>\n?/i, '');
   html = html.replace(/<script id="cauzon-security-shield">[\s\S]*?<\/script>/i, '');
+  html = html.replace(/<script id="cauzon-sw-registration">[\s\S]*?<\/script>/i, '');
+  html = html.replace(/<script id="cauzon-pwa-early-capture">[\s\S]*?<\/script>/i, '');
 
   const fullSeoAndPwaBlock = `\n    <!-- 🔍 Métadonnées SEO Essentielles Google -->\n` +
     `    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes, viewport-fit=cover">\n` +
     `    <title>cauZon — Bibliothèque Universitaire & Excellence Académique en Côte d'Ivoire</title>\n` +
-    `    <meta name="description" content="Accédez à la plateforme cauZon : annales d'examens, fiches de révision universitaires, cours certifiés et bibliothèque numérique pour étudiants en Côte d'Ivoire.">\n` +
+    `    <meta name="description" content="Accédez à la plateforme cauZon : annales d'examens, fiches de révision universitaires, cours certifiés et bibliothèque numérique hors-ligne pour étudiants en Côte d'Ivoire.">\n` +
     `    <meta name="keywords" content="cauZon, cauzon, causon, cauzon ci, cauzon app, bibliothèque universitaire cote d'ivoire, annales examens abidjan, fiches de révision, cours université Abidjan, sujets BAC CI, BEPC CI">\n` +
     `    <meta name="robots" content="index, follow">\n` +
     `    <link rel="canonical" href="https://app.cauzon.ci">\n` +
@@ -242,18 +243,18 @@ if (fs.existsSync(htmlFile)) {
     `    <meta property="og:site_name" content="cauZon">\n` +
     `    <meta property="og:url" content="https://app.cauzon.ci">\n` +
     `    <meta property="og:title" content="cauZon — Excellence Académique">\n` +
-    `    <meta property="og:description" content="Accédez à vos cours, fiches de révision et bibliothèque universitaire en ligne.">\n` +
-    `    <meta property="og:image" content="https://app.cauzon.ci/icon.png">\n` +
-    `    <meta property="og:image:secure_url" content="https://app.cauzon.ci/icon.png">\n` +
+    `    <meta property="og:description" content="Accédez à vos cours, fiches de révision et bibliothèque universitaire hors-ligne sur cauZon.">\n` +
+    `    <meta property="og:image" content="https://app.cauzon.ci/og-preview.png">\n` +
+    `    <meta property="og:image:secure_url" content="https://app.cauzon.ci/og-preview.png">\n` +
     `    <meta property="og:image:type" content="image/png">\n` +
     `    <meta property="og:image:width" content="1200">\n` +
     `    <meta property="og:image:height" content="630">\n` +
-    `    <meta property="og:image:alt" content="Logo de la plateforme cauZon">\n` +
+    `    <meta property="og:image:alt" content="Plateforme académique cauZon">\n` +
     `\n    <!-- 🐦 Twitter Card -->\n` +
     `    <meta name="twitter:card" content="summary_large_image">\n` +
     `    <meta name="twitter:title" content="cauZon — Excellence Académique en Côte d'Ivoire">\n` +
-    `    <meta name="twitter:description" content="Accédez à vos cours, fiches de révision et bibliothèque universitaire en ligne sur cauZon.">\n` +
-    `    <meta name="twitter:image" content="https://app.cauzon.ci/icon.png">\n` +
+    `    <meta name="twitter:description" content="Accédez à vos cours, fiches de révision et bibliothèque universitaire hors-ligne sur cauZon.">\n` +
+    `    <meta name="twitter:image" content="https://app.cauzon.ci/og-preview.png">\n` +
     `\n    <!-- 📱 PWA & Haute Résolution Android & iOS Icons -->\n` +
     `    <link rel="manifest" href="/manifest.json">\n` +
     `    <link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon.png">\n` +
@@ -280,10 +281,10 @@ if (fs.existsSync(htmlFile)) {
     `          "operatingSystem": "All",\n` +
     `          "inLanguage": "fr",\n` +
     `          "logo": "https://app.cauzon.ci/icon.png",\n` +
-    `          "description": "Plateforme acad\u00e9mique num\u00e9rique et biblioth\u00e8que pour \u00e9tudiants universitaires en C\u00f4te d'Ivoire.",\n` +
+    `          "description": "Plateforme acad\u00e9mique num\u00e9rique et biblioth\u00e8que hors-ligne pour \u00e9tudiants universitaires en C\u00f4te d'Ivoire (200 FCFA/doc, Pass VIP 1 000 FCFA/30j).",\n` +
     `          "offers": {\n` +
     `            "@type": "Offer",\n` +
-    `            "price": "100",\n` +
+    `            "price": "200",\n` +
     `            "priceCurrency": "XOF"\n` +
     `          }\n` +
     `        },\n` +
@@ -310,12 +311,10 @@ if (fs.existsSync(htmlFile)) {
     `    </script>\n` +
     `\n    <!-- Google Identity Services (GIS) Web -->\n` +
     `    <script src="https://accounts.google.com/gsi/client" async defer></script>\n` +
-    `\n    <!-- Moteur de Rendu Vectoriel PDF.js pour Consultation Web Directe -->\n` +
-    `    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js"></script>\n` +
-    `    <!-- Bibliothèque PDF-lib pour Sécurisation Paywall Desktop (hors bundle Metro) -->\n` +
-    `    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.9/pdf-lib.min.js"></script>\n`;
+    `\n    <!-- Moteurs PDF différés (ne bloquent jamais le premier rendu sur 3G/4G) -->\n` +
+    `    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js" defer></script>\n` +
+    `    <script src="/pdf-lib.min.js" defer></script>\n`;
 
-  // Injection dans le <head>
   const earlyPwaPromptScript = `<script id="cauzon-pwa-early-capture">` +
     `window.__cauzonDeferredPrompt=null;` +
     `window.addEventListener('beforeinstallprompt',function(e){` +
@@ -331,24 +330,23 @@ if (fs.existsSync(htmlFile)) {
   let headInjections = fullSeoAndPwaBlock + scrollFixStyle + earlyPwaPromptScript;
   if (fontFaceStyle) {
     headInjections += fontFaceStyle;
-    console.log('✅ Police Ionicons injectée en Base64 dans dist/index.html.');
   }
 
   html = html.replace('</head>', headInjections + '</head>');
-  console.log('✅ Pack Référencement & SEO Google, Open Graph et Schema.org injecté dans dist/index.html.');
+  console.log('✅ Pack SEO, Open Graph, Schema.org (200 FCFA) et scripts PDF différés injectés.');
 
-  // 🚀 Enregistrement du Service Worker PWA cauZon
+  // Enregistrement du Service Worker PWA cauZon avec mise à jour automatique propre
   const swScript = `<script id="cauzon-sw-registration">` +
     `if('serviceWorker' in navigator){` +
     `window.addEventListener('load',function(){` +
-    `navigator.serviceWorker.register('/sw.js',{scope:'/'})` +
-    `.then(function(reg){console.log('✅ [PWA] Service Worker cauZon actif. Scope:',reg.scope);})` +
+    `navigator.serviceWorker.register('/sw.js',{scope:'/',updateViaCache:'none'})` +
+    `.then(function(reg){reg.update().catch(function(){});})` +
     `.catch(function(err){console.warn('⚠️ [PWA] Échec enregistrement Service Worker:',err);});` +
     `});` +
     `}` +
     `</script>`;
 
-  // 🛡️ Bouclier Anti-Fuite Web cauZon (Neutralisation de Ctrl+P et Ctrl+S)
+  // Bouclier Anti-Fuite Web cauZon (Neutralisation de Ctrl+P et Ctrl+S)
   const securityScript = `<script id="cauzon-security-shield">` +
     `window.addEventListener('keydown',function(e){` +
     `if((e.ctrlKey||e.metaKey)&&(e.key==='p'||e.key==='P'||e.key==='s'||e.key==='S')){` +
@@ -358,10 +356,9 @@ if (fs.existsSync(htmlFile)) {
     `</script>`;
 
   html = html.replace('</body>', swScript + securityScript + '</body>');
-  console.log('🚀 [PWA] Enregistrement Service Worker injecté dans dist/index.html.');
-  console.log('🛡️ [Sécurité] Bouclier Anti-Inspection et Anti-Fuite Web injecté.');
 
   fs.writeFileSync(htmlFile, html, 'utf8');
+  console.log(`✅ dist/index.html finalisé (${Math.round(fs.statSync(htmlFile).size / 1024)} Ko).`);
 } else {
   console.warn('⚠️ dist/index.html introuvable — build expo manquant ?');
 }
@@ -369,12 +366,6 @@ if (fs.existsSync(htmlFile)) {
 // ────────────────────────────────────────────────────────────────────────────
 // 2. Copie du manifest PWA et des icônes haute résolution dans dist/
 // ────────────────────────────────────────────────────────────────────────────
-const distAssetsDir = path.join(distDir, 'assets');
-if (!fs.existsSync(distAssetsDir)) {
-  fs.mkdirSync(distAssetsDir, { recursive: true });
-}
-
-// Copie du manifest.json
 const sourceManifest = fs.existsSync(path.join(rootDir, 'web', 'manifest.json'))
   ? path.join(rootDir, 'web', 'manifest.json')
   : path.join(rootDir, 'manifest.json');
@@ -384,7 +375,6 @@ if (fs.existsSync(sourceManifest)) {
   console.log('✅ Manifest PWA copié dans dist/manifest.json.');
 }
 
-// Copie des icônes haute résolution et assets SEO Open Graph dans dist/assets/ et dist/
 const iconFiles = [
   'icon-192.png',
   'icon-512.png',
@@ -406,7 +396,7 @@ iconFiles.forEach(iconName => {
 console.log('✅ Icônes haute résolution et aperçu Open Graph synchronisés dans dist/.');
 
 // ────────────────────────────────────────────────────────────────────────────
-// 2-bis. Copie des fichiers SEO Google (robots.txt et sitemap.xml)
+// 2-bis. Copie des fichiers SEO Google + Versionnement automatique de dist/sw.js
 // ────────────────────────────────────────────────────────────────────────────
 const publicDir = path.join(rootDir, 'public');
 [
@@ -415,19 +405,25 @@ const publicDir = path.join(rootDir, 'public');
   'google0a16ebf370de0768.html',
   'politique-de-confidentialite.html',
   'confidentialite.html',
-  'sw.js'
 ].forEach(fileName => {
   const src = path.join(publicDir, fileName);
   if (fs.existsSync(src)) {
     fs.copyFileSync(src, path.join(distDir, fileName));
     console.log(`✅ Fichier ${fileName} copié dans dist/${fileName}.`);
-  } else {
-    console.warn(`⚠️ Fichier ${fileName} introuvable dans public/.`);
   }
 });
 
+const swSrc = path.join(publicDir, 'sw.js');
+if (fs.existsSync(swSrc)) {
+  const swContent = fs
+    .readFileSync(swSrc, 'utf8')
+    .replace(/__CAUZON_SW_VERSION__/g, swCacheVersion);
+  fs.writeFileSync(path.join(distDir, 'sw.js'), swContent, 'utf8');
+  console.log(`✅ Service Worker versionné copié dans dist/sw.js (${swCacheVersion}).`);
+}
+
 // ────────────────────────────────────────────────────────────────────────────
-// 2-bis. Copie des binaires WebAssembly (.wasm) pour EmbedPDF / PDFium
+// 2-ter. Copie des binaires WebAssembly (.wasm) pour EmbedPDF / PDFium + pdf-lib
 // ────────────────────────────────────────────────────────────────────────────
 const wasmCandidates = [
   path.join(rootDir, 'node_modules/@embedpdf/pdfium/dist/pdfium.wasm'),
@@ -438,12 +434,11 @@ for (const wasmPath of wasmCandidates) {
   if (fs.existsSync(wasmPath)) {
     fs.copyFileSync(wasmPath, path.join(distDir, 'pdfium.wasm'));
     fs.copyFileSync(wasmPath, path.join(distAssetsDir, 'pdfium.wasm'));
-    console.log(`✅ Binaire WebAssembly PDFium synchronisé depuis ${path.relative(rootDir, wasmPath)} (${Math.round(fs.statSync(wasmPath).size / 1024)} Ko)`);
+    console.log(`✅ Binaire WebAssembly PDFium synchronisé (${Math.round(fs.statSync(wasmPath).size / 1024)} Ko)`);
     break;
   }
 }
 
-// Copie locale de pdf-lib.min.js pour découpage autonome hors-ligne
 const pdfLibSource = path.join(rootDir, 'node_modules/pdf-lib/dist/pdf-lib.min.js');
 const pdfLibPublic = path.join(rootDir, 'public/pdf-lib.min.js');
 if (fs.existsSync(pdfLibSource)) {
@@ -476,12 +471,9 @@ try {
   console.warn('⚠️ Erreur copie vercel.json :', e.message);
 }
 
-// ────────────────────────────────────────────────────────────────────────────
-// 4. Nettoyage : suppression du script temporaire scan-icons.js si existant
-// ────────────────────────────────────────────────────────────────────────────
 const scanScript = path.join(__dirname, 'scan-icons.js');
 if (fs.existsSync(scanScript)) {
   try { fs.unlinkSync(scanScript); } catch (_) {}
 }
 
-console.log('🎉 [CauZon Post-Export Web] Terminé avec succès (PWA + Icônes HD + Ionicons) !');
+console.log(`🎉 [CauZon Post-Export Web] Terminé avec succès (${swCacheVersion}) !`);

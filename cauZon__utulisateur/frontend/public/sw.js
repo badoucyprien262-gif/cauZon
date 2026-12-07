@@ -1,40 +1,44 @@
 /**
  * ==============================================================================
- * 🚀 cauZon — Service Worker PWA (Cache App Shell & Relecture PDF Hors-Ligne)
+ * 🚀 cauZon — Service Worker PWA (App Shell Rapide, Versionné & Étanchéité Stricte)
  * Fichier : public/sw.js
+ *
+ * Règles d'architecture :
+ *  1. JAMAIS de mise en cache des API Supabase (*.supabase.co), des fonctions (/api/)
+ *     ni des PDF privés Cloudflare R2 (*.r2.cloudflarestorage.com) :
+ *     -> Le stockage hors-ligne des PDF est exclusivement géré par IndexedDB
+ *        cloisonné par `userId` (`gestionnaireCachePdf.ts`), zéro fuite inter-comptes.
+ *  2. Purge automatique de tous les anciens caches (y compris `cauzon-pdf-documents-v1`)
+ *     à chaque nouveau déploiement via le tag de version injecté au build.
+ *  3. Navigation HTML en Network-First (timeout 4s) pour des mises à jour immédiates
+ *     et un démarrage instantané hors-ligne (Bibliothèque accessible sans réseau).
+ *  4. Assets statiques hashés (/_expo/, /assets/, polices, icônes, couvertures R2 publiques)
+ *     en Cache-First / Stale-While-Revalidate pour une fluidité identique à l'APK.
  * ==============================================================================
  */
 
-const CACHE_SHELL_NAME = 'cauzon-shell-v2';
-const CACHE_DOCS_NAME = 'cauzon-pdf-documents-v1';
+const CACHE_SHELL_NAME = '__CAUZON_SW_VERSION__';
+const CACHE_COVERS_NAME = 'cauzon-public-covers-v1';
+const PUBLIC_R2_COVERS_HOST = 'pub-921156881e4c40c69c49e96f83c127a4.r2.dev';
 
-// Ressources critiques de l'App Shell à précharger à l'installation
 const ASSETS_APP_SHELL = [
   '/',
   '/index.html',
   '/manifest.json',
-  '/favicon.png',
-  '/icon.png',
+  '/assets/fonts/Ionicons.ttf',
   '/assets/icon-192.png',
   '/assets/icon-512.png',
   '/assets/apple-touch-icon.png',
-  '/icon-192.png',
-  '/icon-512.png',
-  '/apple-touch-icon.png',
-  'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js',
-  'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.worker.min.js',
+  '/favicon.png',
 ];
 
-// ─── 1. Étape d'installation : Mise en cache robuste du Shell ─────────────────
+// ─── 1. Installation : pré-cache minimal de l'App Shell ───────────────────────
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_SHELL_NAME).then(async (cache) => {
-      console.log('📦 [SW] Pré-mise en cache du shell applicatif cauZon...');
       await Promise.allSettled(
         ASSETS_APP_SHELL.map((url) =>
-          cache.add(url).catch((err) => {
-            console.warn(`⚠️ [SW] Asset optionnel non préchargé (${url}) :`, err?.message || err);
-          })
+          cache.add(new Request(url, { cache: 'reload' })).catch(() => {})
         )
       );
     })
@@ -42,147 +46,112 @@ self.addEventListener('install', (event) => {
   self.skipWaiting();
 });
 
-// ─── 2. Étape d'activation : Nettoyage des anciens caches ─────────────────────
+// ─── 2. Activation : purge stricte des anciens caches (et de l'ancien cache PDF SW) ─
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) => {
-      return Promise.all(
+    caches.keys().then((keys) =>
+      Promise.all(
         keys.map((key) => {
-          if (key !== CACHE_SHELL_NAME && key !== CACHE_DOCS_NAME) {
-            console.log('🧹 [SW] Suppression de l\'ancien cache obsolète :', key);
+          if (key !== CACHE_SHELL_NAME && key !== CACHE_COVERS_NAME) {
             return caches.delete(key);
           }
+          return Promise.resolve();
         })
-      );
-    })
+      )
+    )
   );
   self.clients.claim();
 });
 
-// ─── 3. Stratégie de capture réseau & Cache PDF Hors-Ligne ────────────────────
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
+});
+
+// ─── 3. Routage réseau strict ─────────────────────────────────────────────────
 self.addEventListener('fetch', (event) => {
   const request = event.request;
-  const url = new URL(request.url);
+  if (request.method !== 'GET') return;
 
-  // Ignorer les requêtes non-GET (POST webhooks, RPCs, uploads)
-  if (request.method !== 'GET') {
+  let url;
+  try {
+    url = new URL(request.url);
+  } catch (_) {
     return;
   }
 
-  // Ne pas intercepter les requêtes internes Chrome-extension
-  if (!url.protocol.startsWith('http')) {
-    return;
-  }
+  if (!url.protocol.startsWith('http')) return;
 
-  // 📄 A. Stratégie dédiée aux documents PDF (Cloudflare R2 & Supabase Storage)
-  // Permet la relecture hors-ligne des cours et épreuves déjà consultés
-  const isPdfRequest =
+  // 🚫 A. INTERDICTION ABSOLUE de cacher Supabase, R2 privé, API serverless ou PDFs
+  const isForbiddenForSwCache =
+    url.hostname.endsWith('.supabase.co') ||
+    url.hostname.includes('r2.cloudflarestorage.com') ||
+    url.pathname.startsWith('/api/') ||
+    url.pathname.includes('/storage/v1/object/') ||
+    url.pathname.includes('/functions/v1/') ||
+    url.pathname.includes('/rest/v1/') ||
+    url.pathname.includes('/auth/v1/') ||
     url.pathname.endsWith('.pdf') ||
     url.searchParams.has('response-content-type') ||
-    request.headers.get('accept')?.includes('application/pdf') ||
-    url.pathname.includes('/storage/v1/object/public/') ||
-    url.pathname.includes('/storage/v1/object/sign/') ||
-    url.pathname.includes('/storage/v1/object/authenticated/') ||
-    url.pathname.includes('documents_utilisateurs') ||
-    url.pathname.includes('cours-documents') ||
-    url.hostname.includes('r2.cloudflarestorage.com');
+    (request.headers.get('accept') || '').includes('application/pdf');
 
-  if (isPdfRequest) {
+  if (isForbiddenForSwCache) {
+    // Laisser passer directement au réseau (zéro interception, zéro cache partagé)
+    return;
+  }
+
+  // 🖼️ B. Couvertures publiques R2 (immutable, sans données privées) : Cache-First
+  if (url.hostname === PUBLIC_R2_COVERS_HOST && url.pathname.startsWith('/covers/')) {
     event.respondWith(
-      (async () => {
-        const docsCache = await caches.open(CACHE_DOCS_NAME);
-
-        // Clé normalisée (sans les paramètres temporaires de signature d'URL pour matching hors-ligne)
-        const cleanPathKey = new Request(url.origin + url.pathname, { method: 'GET' });
-        // 🎯 Ignorer les paramètres dynamiques (?token=..., ?t=...) pour matching immédiat hors-ligne
-        const cachedResponse =
-          (await docsCache.match(cleanPathKey, { ignoreSearch: true })) ||
-          (await docsCache.match(request, { ignoreSearch: true })) ||
-          (await caches.match(cleanPathKey, { ignoreSearch: true })) ||
-          (await caches.match(request, { ignoreSearch: true }));
-
-        if (cachedResponse) {
-          console.log('⚡ [SW] PDF servi instantanément depuis le cache hors-ligne :', url.pathname);
-          return cachedResponse;
+      caches.open(CACHE_COVERS_NAME).then(async (cache) => {
+        const cached = await cache.match(request);
+        if (cached) return cached;
+        const response = await fetch(request);
+        if (response && response.ok) {
+          cache.put(request, response.clone()).catch(() => {});
         }
-
-        try {
-          const networkResponse = await fetch(request);
-          if (networkResponse && networkResponse.status === 200) {
-            // Mettre en cache pour relecture hors-ligne future
-            try {
-              await docsCache.put(cleanPathKey, networkResponse.clone());
-              await docsCache.put(request, networkResponse.clone());
-            } catch (errPut) {
-              console.warn('⚠️ [SW] Erreur mise en cache PDF 200 :', errPut);
-            }
-          } else if (networkResponse && networkResponse.status === 206) {
-            // Requête partielle : récupérer en tâche de fond le PDF complet (status 200) pour l'accès hors-ligne
-            fetch(request.url, { headers: { Accept: 'application/pdf' } })
-              .then(async (fullRes) => {
-                if (fullRes && fullRes.status === 200) {
-                  await docsCache.put(cleanPathKey, fullRes.clone());
-                  await docsCache.put(request, fullRes.clone());
-                }
-              })
-              .catch(() => {});
-          }
-          return networkResponse;
-        } catch (error) {
-          console.warn('⚠️ [SW] Réseau indisponible pour le PDF, tentative fallback cache direct...');
-          const fallback =
-            (await docsCache.match(cleanPathKey, { ignoreSearch: true })) ||
-            (await docsCache.match(request, { ignoreSearch: true })) ||
-            (await caches.match(cleanPathKey, { ignoreSearch: true })) ||
-            (await caches.match(request, { ignoreSearch: true }));
-          if (fallback) return fallback;
-          throw error;
-        }
-      })()
+        return response;
+      })
     );
     return;
   }
 
-  // 🌐 B. Stratégie pour la navigation (HTML SPA) : Fallback immédiat si réseau indisponible ou timeout 1.5s
+  // 🌐 C. Navigation SPA (HTML) : Network-First (timeout 4 s), fallback App Shell hors-ligne
   if (request.mode === 'navigate') {
     event.respondWith(
       (async () => {
         const shellCache = await caches.open(CACHE_SHELL_NAME);
-        const matchCachedShell = async () => {
-          return (
-            (await shellCache.match('/index.html')) ||
-            (await shellCache.match('/')) ||
-            (await caches.match('/index.html')) ||
-            (await caches.match('/'))
-          );
-        };
+        const isRootShellPath = url.pathname === '/' || url.pathname === '/index.html';
 
-        // Course rapide : réseau vs timeout 1500ms
         try {
-          const timeoutPromise = new Promise((resolve) => setTimeout(() => resolve(null), 1500));
-          const networkPromise = fetch(request).catch(() => null);
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), 4000);
+          const networkResponse = await fetch(request, {
+            cache: 'no-cache',
+            signal: controller.signal,
+          });
+          clearTimeout(timeoutId);
 
-          const response = await Promise.race([networkPromise, timeoutPromise]);
-          if (response && response.ok) {
-            // Rafraîchir l'index du cache en arrière-plan
-            shellCache.put('/index.html', response.clone()).catch(() => {});
-            return response;
+          if (networkResponse && networkResponse.ok) {
+            // Ne mettre à jour `/index.html` qu'à partir de la racine (jamais depuis /c/ ou /share/)
+            if (isRootShellPath) {
+              shellCache.put('/index.html', networkResponse.clone()).catch(() => {});
+            }
+            return networkResponse;
           }
         } catch (_) {}
 
-        // Fallback immédiat vers l'App Shell mis en cache (mode avion / hors-ligne instantané)
-        const cachedShell = await matchCachedShell();
-        if (cachedShell) {
-          console.log('⚡ [SW] App Shell servi instantanément hors-ligne (mode avion / réseau coupé)');
-          return cachedShell;
-        }
+        const cachedShell =
+          (await shellCache.match('/index.html')) ||
+          (await shellCache.match('/'));
+        if (cachedShell) return cachedShell;
 
-        // Dernier recours : retenter le réseau sans timeout
         try {
           return await fetch(request);
-        } catch (err) {
+        } catch (_) {
           return new Response(
-            '<!DOCTYPE html><html><head><meta charset="utf-8"><title>cauZon Hors-ligne</title></head><body><h3>cauZon est prêt hors-ligne</h3><p>Veuillez recharger la page.</p></body></html>',
+            '<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>cauZon — Hors-ligne</title></head><body style="font-family:system-ui,sans-serif;background:#FAF6EB;color:#6B1124;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center;"><div><h2>cauZon est temporairement hors-ligne</h2><p>Vérifiez votre connexion puis rechargez la page.</p></div></body></html>',
             { headers: { 'Content-Type': 'text/html; charset=utf-8' } }
           );
         }
@@ -191,44 +160,56 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 🎨 C. Stratégie pour les assets statiques (JS, CSS, Polices, Images) : Stale-While-Revalidate
+  // ⚡ D. Assets statiques même origine (bundles /_expo/, /assets/, polices, wasm, images)
+  const isSameOrigin = url.origin === self.location.origin;
+  const isHashedBundle = isSameOrigin && url.pathname.startsWith('/_expo/');
   const isStaticAsset =
-    url.pathname.startsWith('/assets/') ||
-    url.pathname.endsWith('.js') ||
-    url.pathname.endsWith('.css') ||
-    url.pathname.endsWith('.woff2') ||
-    url.pathname.endsWith('.ttf') ||
-    url.pathname.endsWith('.png') ||
-    url.pathname.endsWith('.jpg') ||
-    url.pathname.endsWith('.jpeg') ||
-    url.pathname.endsWith('.svg') ||
-    url.pathname.endsWith('.wasm') ||
-    url.hostname.includes('cdnjs.cloudflare.com');
+    isSameOrigin &&
+    (url.pathname.startsWith('/assets/') ||
+      url.pathname.endsWith('.js') ||
+      url.pathname.endsWith('.css') ||
+      url.pathname.endsWith('.woff2') ||
+      url.pathname.endsWith('.woff') ||
+      url.pathname.endsWith('.ttf') ||
+      url.pathname.endsWith('.png') ||
+      url.pathname.endsWith('.jpg') ||
+      url.pathname.endsWith('.jpeg') ||
+      url.pathname.endsWith('.webp') ||
+      url.pathname.endsWith('.svg') ||
+      url.pathname.endsWith('.wasm') ||
+      url.pathname === '/manifest.json');
 
-  if (isStaticAsset) {
+  if (isHashedBundle) {
+    // Bundles hashés immuables : Cache-First pour démarrage instantané
     event.respondWith(
-      caches.match(request).then((cached) => {
-        const fetchPromise = fetch(request)
-          .then((networkResponse) => {
-            if (networkResponse && networkResponse.status === 200) {
-              const responseToCache = networkResponse.clone();
-              caches.open(CACHE_SHELL_NAME).then((cache) => {
-                cache.put(request, responseToCache);
-              });
-            }
-            return networkResponse;
-          })
-          .catch(() => cached);
-
-        return cached || fetchPromise;
+      caches.open(CACHE_SHELL_NAME).then(async (cache) => {
+        const cached = await cache.match(request);
+        if (cached) return cached;
+        const response = await fetch(request);
+        if (response && response.ok) {
+          cache.put(request, response.clone()).catch(() => {});
+        }
+        return response;
       })
     );
     return;
   }
 
-  // Comportement par défaut : passage direct au réseau avec fallback cache
-  event.respondWith(
-    fetch(request).catch(() => caches.match(request))
-  );
+  if (isStaticAsset && url.pathname !== '/sw.js') {
+    // Autres assets statiques locaux : Stale-While-Revalidate
+    event.respondWith(
+      caches.open(CACHE_SHELL_NAME).then(async (cache) => {
+        const cached = await cache.match(request);
+        const networkPromise = fetch(request)
+          .then((networkResponse) => {
+            if (networkResponse && networkResponse.ok) {
+              cache.put(request, networkResponse.clone()).catch(() => {});
+            }
+            return networkResponse;
+          })
+          .catch(() => cached);
+        return cached || networkPromise;
+      })
+    );
+  }
 });
-

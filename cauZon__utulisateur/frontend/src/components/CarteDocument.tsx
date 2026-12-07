@@ -76,7 +76,7 @@ export default function CarteDocument({
       toValue: ANIMATIONS.scale.carteActive,
       duration: ANIMATIONS.duration.carte,
       easing: ANIMATIONS.easing.naturel,
-      useNativeDriver: true,
+      useNativeDriver: Platform.OS !== 'web',
     }).start();
   };
 
@@ -86,9 +86,15 @@ export default function CarteDocument({
       toValue: 1,
       duration: ANIMATIONS.duration.carte,
       easing: ANIMATIONS.easing.naturel,
-      useNativeDriver: true,
+      useNativeDriver: Platform.OS !== 'web',
     }).start();
   };
+
+  const estWebTactile =
+    Platform.OS === 'web' &&
+    typeof navigator !== 'undefined' &&
+    (/iPhone|iPad|iPod|Android/i.test(navigator.userAgent || '') ||
+      (typeof navigator.maxTouchPoints === 'number' && navigator.maxTouchPoints > 0 && typeof window !== 'undefined' && window.innerWidth < 1024));
 
   const handleCardPress = () => {
     // Empêche l'ouverture accidentelle du document juste après un appui long
@@ -113,7 +119,7 @@ export default function CarteDocument({
       onToggleSelection(document);
       return;
     }
-    if (Platform.OS !== 'web' && onActiverSelectionDirecte) {
+    if ((Platform.OS !== 'web' || estWebTactile) && onActiverSelectionDirecte) {
       onActiverSelectionDirecte(document);
       return;
     }
@@ -156,9 +162,12 @@ export default function CarteDocument({
             touchAction: 'manipulation',
             cursor: 'pointer',
             WebkitTapHighlightColor: 'transparent',
+            WebkitTouchCallout: 'none',
+            WebkitUserSelect: 'none',
+            userSelect: 'none',
           } as any),
         ]}
-        delayLongPress={Platform.OS === 'web' ? 600 : 500}
+        delayLongPress={500}
         onPressIn={handlePressIn}
         onPressOut={handlePressOut}
         onPress={handleCardPress}

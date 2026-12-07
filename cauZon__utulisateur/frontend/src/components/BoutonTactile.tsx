@@ -48,7 +48,7 @@ export default function BoutonTactile({
       toValue: scaleActive,
       duration: duree,
       easing: ANIMATIONS.easing.naturel,
-      useNativeDriver: true,
+      useNativeDriver: Platform.OS !== 'web',
     }).start();
 
     if (onPressIn) onPressIn(e);
@@ -64,7 +64,7 @@ export default function BoutonTactile({
       toValue: 1,
       duration: duree,
       easing: ANIMATIONS.easing.naturel,
-      useNativeDriver: true,
+      useNativeDriver: Platform.OS !== 'web',
     }).start();
 
     if (onPressOut) onPressOut(e);
