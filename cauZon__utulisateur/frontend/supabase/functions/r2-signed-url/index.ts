@@ -12,9 +12,9 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.0";
 
-const R2_ACCOUNT_ID = Deno.env.get("R2_ACCOUNT_ID") || "";
-const R2_ACCESS_KEY_ID = Deno.env.get("R2_ACCESS_KEY_ID") || "";
-const R2_SECRET_ACCESS_KEY = Deno.env.get("R2_SECRET_ACCESS_KEY") || "";
+const R2_ACCOUNT_ID = (Deno.env.get("R2_ACCOUNT_ID") || "").trim();
+const R2_ACCESS_KEY_ID = (Deno.env.get("R2_ACCESS_KEY_ID") || "").trim();
+const R2_SECRET_ACCESS_KEY = (Deno.env.get("R2_SECRET_ACCESS_KEY") || "").trim();
 const R2_BUCKET_NAME = (Deno.env.get("R2_BUCKET_NAME") || "cauzon-docs").trim().replace(/^\/+|\/+$/g, "");
 const RAW_R2_ENDPOINT = (
   Deno.env.get("R2_ENDPOINT") ||
@@ -83,6 +83,34 @@ async function sha256Hex(message: string): Promise<string> {
   return sha256HexBytes(new TextEncoder().encode(message));
 }
 
+function isPdfSignature(bytes: Uint8Array): boolean {
+  return (
+    bytes.byteLength >= 5 &&
+    bytes[0] === 0x25 && // %
+    bytes[1] === 0x50 && // P
+    bytes[2] === 0x44 && // D
+    bytes[3] === 0x46 && // F
+    bytes[4] === 0x2d    // -
+  );
+}
+
+function sanitizeDiagnosticDetail(raw: unknown): string {
+  let msg = raw instanceof Error ? `${raw.name}: ${raw.message}` : String(raw || "erreur inconnue");
+  const secrets = [R2_SECRET_ACCESS_KEY, R2_ACCESS_KEY_ID, SUPABASE_SERVICE_ROLE_KEY].filter(
+    (s) => s && s.length >= 6
+  );
+  for (const s of secrets) {
+    msg = msg.split(s).join("[REDACTED]");
+  }
+  msg = msg
+    .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, "Bearer [REDACTED]")
+    .replace(/X-Amz-Signature=[0-9a-f]+/gi, "X-Amz-Signature=[REDACTED]")
+    .replace(/Signature=[0-9a-f]+/gi, "Signature=[REDACTED]")
+    .replace(/\s+/g, " ")
+    .trim();
+  return msg.slice(0, 180) || "erreur interne";
+}
+
 function buildR2CanonicalUri(host: string, fileKey: string): string {
   const encodedKey = encodeS3Path(fileKey);
   if (R2_BUCKET_NAME && host.toLowerCase().startsWith(`${R2_BUCKET_NAME.toLowerCase()}.`)) {
@@ -100,66 +128,101 @@ async function putObjectR2Direct(
   fileKey: string,
   bytes: Uint8Array,
   contentType: string = "application/pdf"
-): Promise<{ ok: boolean; status?: number; error?: string }> {
-  const now = new Date();
-  const amzDate = now.toISOString().replace(/[:\-]|\.\d{3}/g, "").slice(0, 15) + "Z";
-  const dateStamp = amzDate.slice(0, 8);
-  const region = "auto";
-  const service = "s3";
+): Promise<{ ok: boolean; status?: number; stage?: string; error?: string }> {
+  let host = "";
+  let canonicalUri = "";
+  let payloadHash = "";
+  let amzDate = "";
+  let authorization = "";
 
-  const host = new URL(R2_ENDPOINT).host;
-  const canonicalUri = buildR2CanonicalUri(host, fileKey);
-  const payloadHash = await sha256HexBytes(bytes);
+  try {
+    const now = new Date();
+    amzDate = now.toISOString().replace(/[:\-]|\.\d{3}/g, "").slice(0, 15) + "Z";
+    const dateStamp = amzDate.slice(0, 8);
+    const region = "auto";
+    const service = "s3";
 
-  const canonicalHeaders =
-    `content-type:${contentType}\n` +
-    `host:${host}\n` +
-    `x-amz-content-sha256:${payloadHash}\n` +
-    `x-amz-date:${amzDate}\n`;
+    host = new URL(R2_ENDPOINT).host;
+    canonicalUri = buildR2CanonicalUri(host, fileKey);
+    payloadHash = await sha256HexBytes(bytes);
 
-  const signedHeaders = "content-type;host;x-amz-content-sha256;x-amz-date";
+    const canonicalHeaders =
+      `content-type:${contentType}\n` +
+      `host:${host}\n` +
+      `x-amz-content-sha256:${payloadHash}\n` +
+      `x-amz-date:${amzDate}\n`;
 
-  const canonicalRequest = [
-    "PUT",
-    canonicalUri,
-    "",
-    canonicalHeaders,
-    signedHeaders,
-    payloadHash,
-  ].join("\n");
+    const signedHeaders = "content-type;host;x-amz-content-sha256;x-amz-date";
 
-  const credentialScope = `${dateStamp}/${region}/${service}/aws4_request`;
-  const stringToSign = [
-    "AWS4-HMAC-SHA256",
-    amzDate,
-    credentialScope,
-    await sha256Hex(canonicalRequest),
-  ].join("\n");
+    const canonicalRequest = [
+      "PUT",
+      canonicalUri,
+      "",
+      canonicalHeaders,
+      signedHeaders,
+      payloadHash,
+    ].join("\n");
 
-  const kDate = await hmac(new TextEncoder().encode(`AWS4${R2_SECRET_ACCESS_KEY}`), dateStamp);
-  const kRegion = await hmac(kDate, region);
-  const kService = await hmac(kRegion, service);
-  const kSigning = await hmac(kService, "aws4_request");
-  const signature = toHex(await hmac(kSigning, stringToSign));
+    const credentialScope = `${dateStamp}/${region}/${service}/aws4_request`;
+    const stringToSign = [
+      "AWS4-HMAC-SHA256",
+      amzDate,
+      credentialScope,
+      await sha256Hex(canonicalRequest),
+    ].join("\n");
 
-  const authorization =
-    `AWS4-HMAC-SHA256 Credential=${R2_ACCESS_KEY_ID}/${credentialScope}, ` +
-    `SignedHeaders=${signedHeaders}, Signature=${signature}`;
+    const kDate = await hmac(new TextEncoder().encode(`AWS4${R2_SECRET_ACCESS_KEY}`), dateStamp);
+    const kRegion = await hmac(kDate, region);
+    const kService = await hmac(kRegion, service);
+    const kSigning = await hmac(kService, "aws4_request");
+    const signature = toHex(await hmac(kSigning, stringToSign));
 
-  const res = await fetch(`${R2_ENDPOINT}${canonicalUri}`, {
-    method: "PUT",
-    headers: {
-      "Content-Type": contentType,
-      "x-amz-content-sha256": payloadHash,
-      "x-amz-date": amzDate,
-      Authorization: authorization,
-    },
-    body: bytes,
-  });
+    authorization =
+      `AWS4-HMAC-SHA256 Credential=${R2_ACCESS_KEY_ID}/${credentialScope}, ` +
+      `SignedHeaders=${signedHeaders}, Signature=${signature}`;
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      status: 0,
+      stage: "sign_r2",
+      error: sanitizeDiagnosticDetail(err),
+    };
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(`${R2_ENDPOINT}${canonicalUri}`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": contentType,
+        "x-amz-content-sha256": payloadHash,
+        "x-amz-date": amzDate,
+        Authorization: authorization,
+      },
+      body: bytes,
+    });
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      status: 0,
+      stage: "r2_fetch",
+      error: `${host || "R2"} — ${sanitizeDiagnosticDetail(err)}`,
+    };
+  }
 
   if (!res.ok) {
     const txt = await res.text().catch(() => "");
-    return { ok: false, status: res.status, error: `HTTP ${res.status} ${txt.slice(0, 120)}` };
+    const xmlCode = txt.match(/<Code>([^<]{1,60})<\/Code>/i)?.[1] || "";
+    const xmlMsg = txt.match(/<Message>([^<]{1,120})<\/Message>/i)?.[1] || "";
+    const summary = xmlCode
+      ? `${xmlCode}${xmlMsg ? `: ${xmlMsg}` : ""}`
+      : sanitizeDiagnosticDetail(txt.slice(0, 120));
+    return {
+      ok: false,
+      status: res.status,
+      stage: "r2_http",
+      error: `HTTP ${res.status}${summary ? ` (${summary})` : ""}`,
+    };
   }
   return { ok: true, status: res.status };
 }
@@ -234,12 +297,17 @@ serve(async (req: Request): Promise<Response> => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "POST") return json({ success: false, error: "Requête non autorisée." }, 405);
 
+  let currentStage = "init";
+  let isProxyRequest = false;
+
   try {
+    currentStage = "config_check";
     if (!R2_ENDPOINT || !R2_ACCESS_KEY_ID || !R2_SECRET_ACCESS_KEY || !R2_BUCKET_NAME) {
       return json(
         {
           success: false,
           code: "R2_NOT_CONFIGURED",
+          stage: currentStage,
           error: "Le stockage sécurisé R2 n'est pas configuré sur le serveur.",
         },
         503
@@ -247,6 +315,7 @@ serve(async (req: Request): Promise<Response> => {
     }
 
     // 1. Authentification (optionnelle pour aperçu public, stricte pour lecture complète / envoi)
+    currentStage = "auth";
     const authHeader = req.headers.get("Authorization") || "";
     const token = authHeader.replace(/^Bearer\s+/i, "").trim();
     let user: { id: string } | null = null;
@@ -312,14 +381,17 @@ serve(async (req: Request): Promise<Response> => {
     const isMultipartProxyUpload = reqContentType.includes("multipart/form-data");
 
     if (isRawProxyUpload || isMultipartProxyUpload) {
+      isProxyRequest = true;
+      currentStage = "proxy_auth";
       if (!user) {
-        return json({ success: false, code: "UNAUTHENTICATED", error: "Connectez-vous pour envoyer un document." }, 401);
+        return json({ success: false, code: "UNAUTHENTICATED", stage: currentStage, error: "Connectez-vous pour envoyer un document." }, 401);
       }
       if (!isAdmin && !deviceAuthorized) {
         return json(
           {
             success: false,
             code: "DEVICE_NOT_ACTIVE",
+            stage: currentStage,
             error: "Cet appareil n'est pas autorisé sur votre compte cauZon (2 appareils actifs maximum).",
           },
           403
@@ -329,6 +401,7 @@ serve(async (req: Request): Promise<Response> => {
       let proxyKey = "";
       let pdfBytes: Uint8Array | null = null;
 
+      currentStage = "read_body";
       if (isRawProxyUpload) {
         const rawHeaderKey = (req.headers.get("x-cauzon-file-key") || "").trim();
         try {
@@ -343,6 +416,7 @@ serve(async (req: Request): Promise<Response> => {
             {
               success: false,
               code: "PROXY_SIZE_LIMIT",
+              stage: currentStage,
               error: "Ce fichier dépasse 18 Mo : vérifiez la règle CORS du bucket R2 pour l'envoi direct.",
             },
             413
@@ -356,15 +430,47 @@ serve(async (req: Request): Promise<Response> => {
           proxyKey.startsWith(`personal/${user.id}/`);
 
         if (!proxyKey || !ownerAllowed) {
-          return json({ success: false, code: "FORBIDDEN", error: "Clé de fichier non autorisée." }, 403);
+          return json({ success: false, code: "FORBIDDEN", stage: currentStage, error: "Clé de fichier non autorisée." }, 403);
         }
 
-        pdfBytes = new Uint8Array(await req.arrayBuffer());
+        try {
+          pdfBytes = new Uint8Array(await req.arrayBuffer());
+        } catch (readErr: unknown) {
+          const detail = sanitizeDiagnosticDetail(readErr);
+          console.error("[r2-signed-url] Échec lecture corps binaire proxy_upload :", detail);
+          return json(
+            {
+              success: false,
+              code: "PROXY_BODY_READ_ERROR",
+              stage: currentStage,
+              detail,
+              error: `Impossible de lire le fichier PDF transmis au relais sécurisé (${detail}).`,
+            },
+            400
+          );
+        }
       } else {
-        const form = await req.formData();
+        let form: FormData;
+        try {
+          form = await req.formData();
+        } catch (formErr: unknown) {
+          const detail = sanitizeDiagnosticDetail(formErr);
+          console.error("[r2-signed-url] Échec parsing multipart proxy_upload :", detail);
+          return json(
+            {
+              success: false,
+              code: "PROXY_BODY_READ_ERROR",
+              stage: currentStage,
+              detail,
+              error: `Impossible de lire le formulaire PDF transmis au relais sécurisé (${detail}).`,
+            },
+            400
+          );
+        }
+
         const formAction = String(form.get("action") || "").toLowerCase();
         if (formAction !== "proxy_upload") {
-          return json({ success: false, code: "INVALID_ACTION", error: "Action multipart non reconnue." }, 400);
+          return json({ success: false, code: "INVALID_ACTION", stage: currentStage, error: "Action multipart non reconnue." }, 400);
         }
 
         proxyKey = String(form.get("fileKey") || "").replace(/^\/+/, "");
@@ -375,60 +481,82 @@ serve(async (req: Request): Promise<Response> => {
           proxyKey.startsWith(`personal/${user.id}/`);
 
         if (!proxyKey || !ownerAllowed) {
-          return json({ success: false, code: "FORBIDDEN", error: "Clé de fichier non autorisée." }, 403);
+          return json({ success: false, code: "FORBIDDEN", stage: currentStage, error: "Clé de fichier non autorisée." }, 403);
         }
 
         const filePart = form.get("file");
         if (!(filePart instanceof Blob)) {
-          return json({ success: false, code: "MISSING_FILE", error: "Fichier PDF manquant." }, 400);
+          return json({ success: false, code: "MISSING_FILE", stage: currentStage, error: "Fichier PDF manquant." }, 400);
         }
         if (filePart.size < 64) {
-          return json({ success: false, code: "INVALID_PDF", error: "Le fichier PDF est vide ou endommagé." }, 400);
+          return json({ success: false, code: "INVALID_PDF", stage: currentStage, error: "Le fichier PDF est vide ou endommagé." }, 400);
         }
         if (filePart.size > MAX_PROXY_UPLOAD_BYTES) {
           return json(
             {
               success: false,
               code: "PROXY_SIZE_LIMIT",
+              stage: currentStage,
               error: "Ce fichier dépasse 18 Mo : vérifiez la règle CORS du bucket R2 pour l'envoi direct.",
             },
             413
           );
         }
 
-        pdfBytes = new Uint8Array(await filePart.arrayBuffer());
+        try {
+          pdfBytes = new Uint8Array(await filePart.arrayBuffer());
+        } catch (partErr: unknown) {
+          const detail = sanitizeDiagnosticDetail(partErr);
+          console.error("[r2-signed-url] Échec lecture Blob multipart proxy_upload :", detail);
+          return json(
+            {
+              success: false,
+              code: "PROXY_BODY_READ_ERROR",
+              stage: currentStage,
+              detail,
+              error: `Impossible de lire le contenu du PDF (${detail}).`,
+            },
+            400
+          );
+        }
       }
 
+      currentStage = "validate_pdf";
       if (!pdfBytes || pdfBytes.byteLength < 64) {
-        return json({ success: false, code: "INVALID_PDF", error: "Le fichier PDF est vide ou endommagé." }, 400);
+        return json({ success: false, code: "INVALID_PDF", stage: currentStage, error: "Le fichier PDF est vide ou endommagé." }, 400);
       }
       if (pdfBytes.byteLength > MAX_PROXY_UPLOAD_BYTES) {
         return json(
           {
             success: false,
             code: "PROXY_SIZE_LIMIT",
+            stage: currentStage,
             error: "Ce fichier dépasse 18 Mo : vérifiez la règle CORS du bucket R2 pour l'envoi direct.",
           },
           413
         );
       }
 
-      const sig = new TextDecoder("latin1").decode(pdfBytes.subarray(0, 5));
-      if (sig !== "%PDF-") {
-        return json({ success: false, code: "INVALID_PDF", error: "Le fichier envoyé n'est pas un PDF valide." }, 400);
+      if (!isPdfSignature(pdfBytes)) {
+        return json({ success: false, code: "INVALID_PDF", stage: currentStage, error: "Le fichier envoyé n'est pas un PDF valide." }, 400);
       }
 
+      currentStage = "r2_put";
       const putDirect = await putObjectR2Direct(proxyKey, pdfBytes, "application/pdf");
       if (!putDirect.ok) {
-        console.error("[r2-signed-url] Échec proxy_upload vers R2 :", putDirect.error);
+        const failStage = putDirect.stage || currentStage;
+        const failDetail = sanitizeDiagnosticDetail(putDirect.error || "échec inconnu");
+        console.error(`[r2-signed-url] Échec proxy_upload (${failStage}) :`, failDetail);
         return json(
           {
             success: false,
-            code: "R2_PROXY_PUT_FAILED",
+            code: putDirect.status ? "R2_PROXY_PUT_FAILED" : "R2_PROXY_NETWORK_ERROR",
+            stage: failStage,
             r2Status: putDirect.status || 0,
+            detail: failDetail,
             error: putDirect.status
-              ? `Le stockage sécurisé a refusé l'enregistrement (R2 HTTP ${putDirect.status}). Vérifiez le bucket et les clés R2.`
-              : "Le stockage sécurisé n'a pas pu enregistrer ce fichier pour le moment. Réessayez.",
+              ? `Le stockage sécurisé a refusé l'enregistrement (R2 HTTP ${putDirect.status} — ${failDetail}).`
+              : `Impossible de joindre Cloudflare R2 depuis le relais sécurisé (${failStage} — ${failDetail}).`,
           },
           502
         );
@@ -684,8 +812,7 @@ serve(async (req: Request): Promise<Response> => {
       const headProbe = await fetch(rangeUrl, { method: "GET", headers: { Range: "bytes=0-7" } });
       if (headProbe.ok) {
         const headBuf = new Uint8Array(await headProbe.arrayBuffer());
-        const sig = new TextDecoder("latin1").decode(headBuf.subarray(0, 5));
-        if (sig !== "%PDF-") {
+        if (!isPdfSignature(headBuf)) {
           return await rejectAndCleanup("INVALID_PDF", "Le fichier envoyé n'est pas un document PDF valide.");
         }
       }
@@ -890,8 +1017,19 @@ serve(async (req: Request): Promise<Response> => {
       ttlSeconds: ttl,
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
-    console.error("💥 [r2-signed-url] :", message);
-    return json({ success: false, error: "Impossible d'ouvrir ce document pour le moment. Vérifiez votre connexion." }, 500);
+    const detail = sanitizeDiagnosticDetail(err);
+    console.error(`💥 [r2-signed-url] stage=${currentStage} :`, detail);
+    return json(
+      {
+        success: false,
+        code: isProxyRequest ? "PROXY_INTERNAL_ERROR" : "INTERNAL_ERROR",
+        stage: currentStage,
+        detail,
+        error: isProxyRequest
+          ? `Erreur interne du relais sécurisé (${currentStage}) : ${detail}`
+          : "Impossible d'ouvrir ce document pour le moment. Vérifiez votre connexion.",
+      },
+      500
+    );
   }
 });

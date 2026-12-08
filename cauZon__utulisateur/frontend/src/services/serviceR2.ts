@@ -440,6 +440,8 @@ async function televerserViaProxyR2(
       const data = (await res.json().catch(() => ({}))) as {
         success?: boolean;
         code?: string;
+        stage?: string;
+        detail?: string;
         error?: string;
         r2Status?: number;
       };
@@ -453,6 +455,9 @@ async function televerserViaProxyR2(
         }
         const detailServeur = data?.error || `Erreur serveur HTTP ${res.status}`;
         const codeServeur = data?.code || `PROXY_HTTP_${res.status}`;
+        const stageInfo = data?.stage ? `, étape ${data.stage}` : '';
+        const extraDetail =
+          data?.detail && !detailServeur.includes(data.detail) ? ` — ${data.detail}` : '';
         return {
           success: false,
           status: res.status,
@@ -460,8 +465,8 @@ async function televerserViaProxyR2(
           rawEdgeError: data?.error,
           error:
             res.status === 502 && data?.r2Status
-              ? `${detailServeur} (code ${codeServeur}).`
-              : `${detailServeur} (${codeServeur}, HTTP ${res.status}).`,
+              ? `${detailServeur} (code ${codeServeur}${stageInfo}).`
+              : `${detailServeur}${extraDetail} (${codeServeur}${stageInfo}, HTTP ${res.status}).`,
         };
       }
       return { success: true, status: res.status };
