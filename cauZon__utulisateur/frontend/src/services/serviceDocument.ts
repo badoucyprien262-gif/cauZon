@@ -1501,6 +1501,52 @@ export const genererLienPartageDocument = async (documentId: string): Promise<Sh
   }
 };
 
+const SHARE_PREVIEW_WARM_BASE = 'https://app.cauzon.ci/api/share-preview';
+
+/**
+ * Pré-réchauffe silencieusement le cache Edge Vercel de `api/share-preview` et la couverture R2
+ * dès la génération d'un lien `/c/<code>` afin que WhatsApp affiche la vignette instantanément
+ * même en cas d'envoi rapide (ne bloque jamais l'ouverture du partage au-delà de `maxWaitMs`).
+ */
+export const prechaufferApercuPartage = async (
+  shortCode?: string | null,
+  options?: { batchCount?: number; coverUrl?: string | null; maxWaitMs?: number }
+): Promise<void> => {
+  const cleanCode = (shortCode || '').trim();
+  if (!cleanCode) return;
+
+  const batchSuffix =
+    options?.batchCount && options.batchCount > 1
+      ? `&n=${Math.min(50, Math.floor(options.batchCount))}`
+      : '';
+  const previewUrl = `${SHARE_PREVIEW_WARM_BASE}?code=${encodeURIComponent(cleanCode)}&from=site${batchSuffix}`;
+  const coverUrl =
+    typeof options?.coverUrl === 'string' && /^https:\/\//i.test(options.coverUrl.trim())
+      ? options.coverUrl.trim()
+      : null;
+
+  const warmPromise = Promise.allSettled([
+    fetch(previewUrl, {
+      method: 'GET',
+      headers: { 'x-cauzon-warm': '1' },
+    }).catch(() => {}),
+    coverUrl
+      ? fetch(coverUrl, {
+          method: Platform.OS === 'web' ? 'GET' : 'HEAD',
+          ...(Platform.OS === 'web' ? { mode: 'no-cors' as RequestMode } : {}),
+        }).catch(() => {})
+      : Promise.resolve(),
+  ]);
+
+  const maxWaitMs = Math.max(0, options?.maxWaitMs ?? 350);
+  if (maxWaitMs === 0) return;
+
+  await Promise.race([
+    warmPromise.then(() => undefined),
+    new Promise<void>((resolve) => setTimeout(resolve, maxWaitMs)),
+  ]);
+};
+
 export const resoudreLienPartageDocument = async (token: string): Promise<ResolvedShareLink> => {
   try {
     const cleanToken = (token || '').trim();

@@ -172,6 +172,63 @@ export default function ModalePublicationPosteur({
     }
   };
 
+  /**
+   * Sur Web/PWA, redimensionne et compresse proprement la couverture en JPEG
+   * (max 1200 px de large, ~80-200 Ko) afin d'assurer un affichage instantané
+   * dans le catalogue ET dans les aperçus WhatsApp (plafond recommandé <= 300 Ko).
+   */
+  const compresserCouvertureWebSiNecessaire = async (
+    uri: string,
+    originalSize: number | null
+  ): Promise<{ uri: string; sizeBytes: number | null }> => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined' || typeof document === 'undefined') {
+      return { uri, sizeBytes: originalSize };
+    }
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new window.Image();
+        el.crossOrigin = 'anonymous';
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('image_load_failed'));
+        el.src = uri;
+      });
+
+      const maxWidth = 1200;
+      const maxHeight = 675;
+      let targetW = img.naturalWidth || img.width || maxWidth;
+      let targetH = img.naturalHeight || img.height || maxHeight;
+
+      if (targetW > maxWidth || targetH > maxHeight) {
+        const ratio = Math.min(maxWidth / targetW, maxHeight / targetH);
+        targetW = Math.max(1, Math.round(targetW * ratio));
+        targetH = Math.max(1, Math.round(targetH * ratio));
+      }
+
+      const canvas = document.createElement('canvas');
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return { uri, sizeBytes: originalSize };
+
+      ctx.fillStyle = '#6B1124';
+      ctx.fillRect(0, 0, targetW, targetH);
+      ctx.drawImage(img, 0, 0, targetW, targetH);
+
+      const blob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.78)
+      );
+      if (!blob || blob.size <= 0) return { uri, sizeBytes: originalSize };
+      if (originalSize && blob.size >= originalSize && originalSize <= 250 * 1024) {
+        return { uri, sizeBytes: originalSize };
+      }
+
+      const optimizedUri = URL.createObjectURL(blob);
+      return { uri: optimizedUri, sizeBytes: blob.size };
+    } catch (_) {
+      return { uri, sizeBytes: originalSize };
+    }
+  };
+
   const choisirCouverture = async () => {
     try {
       if (Platform.OS !== 'web') {
@@ -185,22 +242,23 @@ export default function ModalePublicationPosteur({
         mediaTypes: ImagePicker.MediaTypeOptions.Images,
         allowsEditing: true,
         aspect: [16, 9],
-        quality: 0.8,
+        quality: 0.72,
       });
       if (!result.canceled && result.assets?.[0]?.uri) {
         const asset = result.assets[0];
         const maxCoverBytes = TAILLE_MAX_COUVERTURE_MO * 1024 * 1024;
-        const sizeBytes = asset.fileSize || (asset as any).file?.size || null;
-        if (sizeBytes && sizeBytes > maxCoverBytes) {
+        const rawSizeBytes = asset.fileSize || (asset as any).file?.size || null;
+        if (rawSizeBytes && rawSizeBytes > maxCoverBytes) {
           afficherToast(
-            `L'image choisie dépasse ${TAILLE_MAX_COUVERTURE_MO} Mo (${(sizeBytes / (1024 * 1024)).toFixed(1)} Mo). Choisissez une image plus légère.`,
+            `L'image choisie dépasse ${TAILLE_MAX_COUVERTURE_MO} Mo (${(rawSizeBytes / (1024 * 1024)).toFixed(1)} Mo). Choisissez une image plus légère.`,
             'Couverture trop lourde',
             'erreur'
           );
           return;
         }
-        setCoverUri(asset.uri);
-        setCoverFileSizeBytes(sizeBytes);
+        const optimized = await compresserCouvertureWebSiNecessaire(asset.uri, rawSizeBytes);
+        setCoverUri(optimized.uri);
+        setCoverFileSizeBytes(optimized.sizeBytes);
       }
     } catch (_) {
       afficherToast("Impossible de sélectionner l'image.", 'Erreur', 'erreur');

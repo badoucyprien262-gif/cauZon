@@ -58,6 +58,7 @@ import {
   getCacheAccueilInstantane, 
   mapperDbDocVersDocument,
   genererLienPartageDocument,
+  prechaufferApercuPartage,
 } from '../services/serviceDocument';
 import { aDejaReponduInviteNotification } from '../services/serviceNotifications';
 import { supabase } from '../lib/supabase';
@@ -641,6 +642,11 @@ export default function EcranAccueil() {
         afficherToast(res.message || 'Impossible de générer le lien de partage.', 'Partage', 'erreur');
         return;
       }
+      // Pré-réchauffage instantané du cache Edge Vercel + couverture R2 pour un aperçu WhatsApp immédiat
+      await prechaufferApercuPartage(res.short_code || res.token, {
+        coverUrl: doc.coverUrl || (doc as any).cover_url || null,
+        maxWaitMs: 350,
+      });
       const extraitDesc = (doc.description || '').replace(/\s+/g, ' ').trim();
       const descCourte = extraitDesc
         ? extraitDesc.length > 90
@@ -798,6 +804,14 @@ export default function EcranAccueil() {
         afficherToast('Impossible de générer les liens de partage pour cette sélection.', 'Partage', 'erreur');
         return;
       }
+
+      // Pré-réchauffer l'aperçu du 1er document du lot (avec `?n=N`) avant l'ouverture de WhatsApp
+      const premier = valides[0];
+      await prechaufferApercuPartage(premier.res.short_code || premier.res.token, {
+        batchCount: valides.length,
+        coverUrl: premier.doc.coverUrl || (premier.doc as any).cover_url || null,
+        maxWaitMs: 350,
+      });
 
       // Le 1er lien embarque `?n=N` pour que WhatsApp affiche la couverture du 1er document + le total de la sélection
       const lignes = valides.map(({ doc, res }, index) => {

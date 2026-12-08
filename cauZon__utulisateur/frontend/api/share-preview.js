@@ -209,11 +209,12 @@ module.exports = async function handler(req, res) {
   const fallbackImage = fromSite ? FALLBACK_SITE_OG_IMAGE : FALLBACK_APP_OG_IMAGE;
 
   const doc = lookupToken ? await resolveSharedDocument(lookupToken) : null;
+  const isWarmRequest = String(req.headers['x-cauzon-warm'] || '') === '1';
 
   // 3. Lien expiré, remplacé par un nouveau partage ou invalide :
   //    - Navigateur humain : redirection directe 302 vers le catalogue cauZon
-  //    - Crawler social : réponse générique catalogue + `Cache-Control: no-store`
-  if (!doc && !isSocialBot && !forcePreview) {
+  //    - Crawler social / pré-réchauffage : réponse générique catalogue + `Cache-Control: no-store`
+  if (!doc && !isSocialBot && !forcePreview && !isWarmRequest) {
     res.statusCode = 302;
     res.setHeader('Location', `${APP_BASE_URL}/`);
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
@@ -234,7 +235,6 @@ module.exports = async function handler(req, res) {
       : `${docTitle} — cauZon`
     : DEFAULT_TITLE;
   const description = buildDescription(doc, batchCount);
-  const hasRealCover = Boolean(doc && typeof doc.cover_url === 'string' && /^https?:\/\//i.test(doc.cover_url.trim()));
   const imageUrl = doc ? sanitizeImageUrl(doc.cover_url, fallbackImage) : fallbackImage;
   const imageMime = guessImageMime(imageUrl);
   const imageAlt = docTitle
@@ -289,7 +289,8 @@ module.exports = async function handler(req, res) {
   <meta property="og:image" content="${safeImage}" />
   <meta property="og:image:secure_url" content="${safeImage}" />
   <meta property="og:image:type" content="${safeImageMime}" />
-  ${hasRealCover ? '' : '<meta property="og:image:width" content="1200" />\n  <meta property="og:image:height" content="630" />'}
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
   <meta property="og:image:alt" content="${safeImageAlt}" />
 
   <meta name="twitter:card" content="summary_large_image" />
@@ -408,14 +409,16 @@ module.exports = async function handler(req, res) {
 
   res.statusCode = 200;
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader(
     'Cache-Control',
     doc
-      ? 'public, s-maxage=60, stale-while-revalidate=60'
+      ? 'public, max-age=0, s-maxage=120, stale-while-revalidate=300'
       : 'no-store, no-cache, must-revalidate'
   );
-  res.setHeader('Vary', 'User-Agent');
+  // Pas de `Vary: User-Agent` sur lien valide : permet au pré-réchauffage de remplir
+  // le cache Edge Vercel pour toutes les versions de WhatsApp / Telegram / Facebook.
   res.end(html);
 };

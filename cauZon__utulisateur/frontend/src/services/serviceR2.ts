@@ -365,10 +365,94 @@ export async function televerserFichierVersR2(
   }
 }
 
+const MAX_WEB_PROXY_UPLOAD_BYTES = 18 * 1024 * 1024;
+
+function extraireFileKeyDepuisUploadUrl(uploadUrl: string): string {
+  try {
+    const parsed = new URL(uploadUrl);
+    const segments = parsed.pathname.replace(/^\/+/, '').split('/').filter(Boolean);
+    if (segments.length >= 2) {
+      return decodeURIComponent(segments.slice(1).join('/'));
+    }
+  } catch (_) {}
+  return '';
+}
+
+function obtenirTailleBodyOctets(body: Blob | Uint8Array | ArrayBuffer): number {
+  if (typeof Blob !== 'undefined' && body instanceof Blob) return body.size;
+  if (body instanceof Uint8Array) return body.byteLength;
+  if (body instanceof ArrayBuffer) return body.byteLength;
+  return 0;
+}
+
+/**
+ * Repli serveur-à-serveur via `r2-signed-url` (`action: 'proxy_upload'`) pour Web/PWA
+ * lorsque le navigateur bloque le PUT direct vers Cloudflare R2 (CORS / réseau filtré).
+ * Limité aux PDF <= 18 Mo ; les gros fichiers jusqu'à 100 Mo passent par PUT direct R2.
+ */
+async function televerserViaProxyR2(
+  fileKey: string,
+  body: Blob | Uint8Array | ArrayBuffer,
+  contentType: string = 'application/pdf'
+): Promise<{ success: boolean; code?: string; error?: string }> {
+  try {
+    const { headers } = await getAuthAndDeviceHeaders();
+    const proxyHeaders: Record<string, string> = {};
+    if (headers['Authorization']) proxyHeaders['Authorization'] = headers['Authorization'];
+    if (headers['apikey']) proxyHeaders['apikey'] = headers['apikey'];
+    if (headers['x-device-fingerprint']) proxyHeaders['x-device-fingerprint'] = headers['x-device-fingerprint'];
+
+    const blob =
+      typeof Blob !== 'undefined' && body instanceof Blob
+        ? body
+        : new Blob([body as any], { type: contentType });
+
+    const fd = new FormData();
+    fd.append('action', 'proxy_upload');
+    fd.append('fileKey', fileKey);
+    fd.append('contentType', contentType);
+    fd.append('file', blob, fileKey.split('/').pop() || 'document.pdf');
+
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 120000) : null;
+    try {
+      const res = await fetch(R2_SIGNED_URL_FUNCTION, {
+        method: 'POST',
+        headers: proxyHeaders,
+        body: fd,
+        signal: controller?.signal,
+      });
+      if (timeoutId) clearTimeout(timeoutId);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        return {
+          success: false,
+          code: data?.code || `PROXY_HTTP_${res.status}`,
+          error: data?.error || "L'envoi sécurisé du document n'a pas pu aboutir.",
+        };
+      }
+      return { success: true };
+    } catch (err: any) {
+      if (timeoutId) clearTimeout(timeoutId);
+      return {
+        success: false,
+        code: err?.name === 'AbortError' ? 'PROXY_TIMEOUT' : 'PROXY_NETWORK_ERROR',
+        error: "Connexion interrompue pendant l'envoi sécurisé du document.",
+      };
+    }
+  } catch (_) {
+    return {
+      success: false,
+      code: 'PROXY_ERROR',
+      error: "Impossible de finaliser l'envoi sécurisé du document.",
+    };
+  }
+}
+
 export async function televerserBinaireVersR2(
   uploadUrl: string,
   body: Blob | Uint8Array | ArrayBuffer,
-  options?: { localFileUri?: string; contentType?: string }
+  options?: { localFileUri?: string; contentType?: string; fileKey?: string }
 ): Promise<{ success: boolean; code?: string; error?: string }> {
   const contentType = options?.contentType || 'application/pdf';
 
@@ -416,6 +500,7 @@ export async function televerserBinaireVersR2(
     try {
       const res = await fetch(uploadUrl, {
         method: 'PUT',
+        mode: 'cors',
         headers: {
           'Content-Type': contentType,
         },
@@ -436,11 +521,31 @@ export async function televerserBinaireVersR2(
     } catch (err: any) {
       if (timeoutId) clearTimeout(timeoutId);
       lastErr = err;
-      if (__DEV__) console.warn(`[serviceR2] fetch PUT tentative ${attempt + 1} échouée :`, err?.message || err);
+      try {
+        const u = new URL(uploadUrl);
+        const bucketSeg = u.pathname.replace(/^\/+/, '').split('/')[0] || '';
+        console.warn(`[serviceR2] PUT direct échoué (${u.origin}/${bucketSeg}, essai ${attempt + 1}) :`, err?.message || err);
+      } catch (_) {}
     }
 
     if (attempt === 0) {
-      await new Promise((r) => setTimeout(r, 1200));
+      await new Promise((r) => setTimeout(r, 900));
+    }
+  }
+
+  const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  const isAbort = lastErr?.name === 'AbortError';
+
+  // Filet de secours automatique Web/PWA : si le navigateur bloque le PUT direct R2 (CORS/réseau filtré)
+  // et que le fichier fait <= 18 Mo, basculer silencieusement sur l'upload serveur-à-serveur `proxy_upload`.
+  if (!isOffline && !isAbort && lastStatus === 0) {
+    const resolvedKey = options?.fileKey || extraireFileKeyDepuisUploadUrl(uploadUrl);
+    const bodySize = obtenirTailleBodyOctets(body);
+    if (resolvedKey && bodySize > 0 && bodySize <= MAX_WEB_PROXY_UPLOAD_BYTES) {
+      const proxyRes = await televerserViaProxyR2(resolvedKey, body, contentType);
+      if (proxyRes.success) {
+        return { success: true };
+      }
     }
   }
 
@@ -455,8 +560,6 @@ export async function televerserBinaireVersR2(
     };
   }
 
-  const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
-  const isAbort = lastErr?.name === 'AbortError';
   return {
     success: false,
     code: isOffline ? 'OFFLINE' : isAbort ? 'TIMEOUT' : 'CORS_OR_NETWORK',

@@ -15,9 +15,18 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.0";
 const R2_ACCOUNT_ID = Deno.env.get("R2_ACCOUNT_ID") || "";
 const R2_ACCESS_KEY_ID = Deno.env.get("R2_ACCESS_KEY_ID") || "";
 const R2_SECRET_ACCESS_KEY = Deno.env.get("R2_SECRET_ACCESS_KEY") || "";
-const R2_BUCKET_NAME = Deno.env.get("R2_BUCKET_NAME") || "cauzon-docs";
+const R2_BUCKET_NAME = (Deno.env.get("R2_BUCKET_NAME") || "cauzon-docs").trim().replace(/^\/+|\/+$/g, "");
+const RAW_R2_ENDPOINT = (
+  Deno.env.get("R2_ENDPOINT") ||
+  (R2_ACCOUNT_ID ? `https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com` : "")
+)
+  .trim()
+  .replace(/\/+$/, "");
 const R2_ENDPOINT =
-  Deno.env.get("R2_ENDPOINT") || `https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com`;
+  R2_BUCKET_NAME && RAW_R2_ENDPOINT.endsWith(`/${R2_BUCKET_NAME}`)
+    ? RAW_R2_ENDPOINT.slice(0, -(`/${R2_BUCKET_NAME}`.length))
+    : RAW_R2_ENDPOINT;
+const MAX_PROXY_UPLOAD_BYTES = 18 * 1024 * 1024; // 18 Mo max pour le repli serveur-à-serveur Web/PWA
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
@@ -65,9 +74,87 @@ async function hmac(key: ArrayBuffer | Uint8Array, message: string): Promise<Arr
   return crypto.subtle.sign("HMAC", cryptoKey, new TextEncoder().encode(message));
 }
 
-async function sha256Hex(message: string): Promise<string> {
-  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(message));
+async function sha256HexBytes(data: Uint8Array): Promise<string> {
+  const buf = await crypto.subtle.digest("SHA-256", data);
   return toHex(buf);
+}
+
+async function sha256Hex(message: string): Promise<string> {
+  return sha256HexBytes(new TextEncoder().encode(message));
+}
+
+/**
+ * Envoi direct serveur-à-serveur vers Cloudflare R2 privé (AWS SigV4 PUT).
+ * Utilisé par `action: 'proxy_upload'` comme filet de secours Web/PWA (<= 18 Mo)
+ * lorsque le navigateur bloque le PUT cross-origin.
+ */
+async function putObjectR2Direct(
+  fileKey: string,
+  bytes: Uint8Array,
+  contentType: string = "application/pdf"
+): Promise<{ ok: boolean; status?: number; error?: string }> {
+  const now = new Date();
+  const amzDate = now.toISOString().replace(/[:\-]|\.\d{3}/g, "").slice(0, 15) + "Z";
+  const dateStamp = amzDate.slice(0, 8);
+  const region = "auto";
+  const service = "s3";
+
+  const host = new URL(R2_ENDPOINT).host;
+  const encodedKey = encodeS3Path(fileKey);
+  const canonicalUri = `/${encodeRfc3986(R2_BUCKET_NAME)}/${encodedKey}`;
+  const payloadHash = await sha256HexBytes(bytes);
+
+  const canonicalHeaders =
+    `content-type:${contentType}\n` +
+    `host:${host}\n` +
+    `x-amz-content-sha256:${payloadHash}\n` +
+    `x-amz-date:${amzDate}\n`;
+
+  const signedHeaders = "content-type;host;x-amz-content-sha256;x-amz-date";
+
+  const canonicalRequest = [
+    "PUT",
+    canonicalUri,
+    "",
+    canonicalHeaders,
+    signedHeaders,
+    payloadHash,
+  ].join("\n");
+
+  const credentialScope = `${dateStamp}/${region}/${service}/aws4_request`;
+  const stringToSign = [
+    "AWS4-HMAC-SHA256",
+    amzDate,
+    credentialScope,
+    await sha256Hex(canonicalRequest),
+  ].join("\n");
+
+  const kDate = await hmac(new TextEncoder().encode(`AWS4${R2_SECRET_ACCESS_KEY}`), dateStamp);
+  const kRegion = await hmac(kDate, region);
+  const kService = await hmac(kRegion, service);
+  const kSigning = await hmac(kService, "aws4_request");
+  const signature = toHex(await hmac(kSigning, stringToSign));
+
+  const authorization =
+    `AWS4-HMAC-SHA256 Credential=${R2_ACCESS_KEY_ID}/${credentialScope}, ` +
+    `SignedHeaders=${signedHeaders}, Signature=${signature}`;
+
+  const res = await fetch(`${R2_ENDPOINT}${canonicalUri}`, {
+    method: "PUT",
+    headers: {
+      "Content-Type": contentType,
+      "x-amz-content-sha256": payloadHash,
+      "x-amz-date": amzDate,
+      Authorization: authorization,
+    },
+    body: bytes,
+  });
+
+  if (!res.ok) {
+    const txt = await res.text().catch(() => "");
+    return { ok: false, status: res.status, error: `HTTP ${res.status} ${txt.slice(0, 120)}` };
+  }
+  return { ok: true, status: res.status };
 }
 
 async function genererUrlPresigneeR2(
@@ -201,6 +288,88 @@ serve(async (req: Request): Promise<Response> => {
           403
         );
       }
+    }
+
+    // =========================================================================
+    // ACTION A-0 : REPLI UPLOAD SERVEUR-À-SERVEUR (`multipart/form-data` <= 18 Mo)
+    // =========================================================================
+    const reqContentType = (req.headers.get("content-type") || "").toLowerCase();
+    if (reqContentType.includes("multipart/form-data")) {
+      if (!user) {
+        return json({ success: false, code: "UNAUTHENTICATED", error: "Connectez-vous pour envoyer un document." }, 401);
+      }
+      if (!isAdmin && !deviceAuthorized) {
+        return json(
+          {
+            success: false,
+            code: "DEVICE_NOT_ACTIVE",
+            error: "Cet appareil n'est pas autorisé sur votre compte cauZon (2 appareils actifs maximum).",
+          },
+          403
+        );
+      }
+
+      const form = await req.formData();
+      const formAction = String(form.get("action") || "").toLowerCase();
+      if (formAction !== "proxy_upload") {
+        return json({ success: false, error: "Action multipart non reconnue." }, 400);
+      }
+
+      const proxyKey = String(form.get("fileKey") || "").replace(/^\/+/, "");
+      const ownerAllowed =
+        isAdmin ||
+        proxyKey.startsWith(`posteurs/${user.id}/`) ||
+        proxyKey.startsWith(`previews/${user.id}/`) ||
+        proxyKey.startsWith(`personal/${user.id}/`);
+
+      if (!proxyKey || !ownerAllowed) {
+        return json({ success: false, code: "FORBIDDEN", error: "Clé de fichier non autorisée." }, 403);
+      }
+
+      const filePart = form.get("file");
+      if (!(filePart instanceof File)) {
+        return json({ success: false, code: "MISSING_FILE", error: "Fichier PDF manquant." }, 400);
+      }
+      if (filePart.size < 64) {
+        return json({ success: false, code: "INVALID_PDF", error: "Le fichier PDF est vide ou endommagé." }, 400);
+      }
+      if (filePart.size > MAX_PROXY_UPLOAD_BYTES) {
+        return json(
+          {
+            success: false,
+            code: "PROXY_SIZE_LIMIT",
+            error: "Ce fichier dépasse 18 Mo : vérifiez la règle CORS du bucket R2 pour l'envoi direct.",
+          },
+          413
+        );
+      }
+
+      const pdfBytes = new Uint8Array(await filePart.arrayBuffer());
+      const sig = new TextDecoder("latin1").decode(pdfBytes.subarray(0, 5));
+      if (sig !== "%PDF-") {
+        return json({ success: false, code: "INVALID_PDF", error: "Le fichier envoyé n'est pas un PDF valide." }, 400);
+      }
+
+      const putDirect = await putObjectR2Direct(proxyKey, pdfBytes, "application/pdf");
+      if (!putDirect.ok) {
+        console.error("[r2-signed-url] Échec proxy_upload vers R2 :", putDirect.error);
+        return json(
+          {
+            success: false,
+            code: "R2_PROXY_PUT_FAILED",
+            error: "Le stockage sécurisé n'a pas pu enregistrer ce fichier pour le moment. Réessayez.",
+          },
+          502
+        );
+      }
+
+      return json({
+        success: true,
+        fileKey: proxyKey,
+        sizeBytes: pdfBytes.byteLength,
+        tailleMo: Math.max(0.01, parseFloat((pdfBytes.byteLength / (1024 * 1024)).toFixed(2))),
+        serverTimeIso: new Date().toISOString(),
+      });
     }
 
     const body = await req.json().catch(() => ({}));
