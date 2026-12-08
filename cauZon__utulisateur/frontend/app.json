@@ -72,6 +72,38 @@
         "android.permission.VIBRATE",
         "android.permission.RECEIVE_BOOT_COMPLETED"
       ],
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "autoVerify": true,
+          "data": [
+            {
+              "scheme": "https",
+              "host": "cauzon.ci",
+              "pathPrefix": "/c/"
+            },
+            {
+              "scheme": "https",
+              "host": "cauzon.ci",
+              "pathPrefix": "/share/"
+            },
+            {
+              "scheme": "https",
+              "host": "app.cauzon.ci",
+              "pathPrefix": "/c/"
+            },
+            {
+              "scheme": "https",
+              "host": "app.cauzon.ci",
+              "pathPrefix": "/share/"
+            }
+          ],
+          "category": [
+            "BROWSABLE",
+            "DEFAULT"
+          ]
+        }
+      ],
       "predictiveBackGestureEnabled": false
     },
     "web": {

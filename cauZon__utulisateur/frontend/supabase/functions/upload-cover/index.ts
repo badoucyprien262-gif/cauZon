@@ -302,11 +302,22 @@ serve(async (req: Request) => {
 
     const isAdmin = prof?.role === "admin";
     if (!isAdmin) {
-      const { data: wallet } = await supabaseAdmin
+      let { data: wallet, error: walletErr } = await supabaseAdmin
         .from("posteurs_wallets")
         .select("est_posteur_actif, est_bloque, motif_blocage")
         .eq("user_id", user.id)
         .maybeSingle();
+
+      if (walletErr && /est_bloque|motif_blocage|schema cache|column/i.test(walletErr.message || "")) {
+        const fallbackWallet = await supabaseAdmin
+          .from("posteurs_wallets")
+          .select("est_posteur_actif")
+          .eq("user_id", user.id)
+          .maybeSingle();
+        wallet = fallbackWallet.data
+          ? { ...fallbackWallet.data, est_bloque: false, motif_blocage: null }
+          : null;
+      }
 
       if (!wallet?.est_posteur_actif) {
         return json({ success: false, code: "POSTER_INACTIVE", message: "Activez d'abord votre Espace Posteur." }, 403);

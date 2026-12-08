@@ -1,15 +1,51 @@
 # ==============================================================================
-# 🤖 cauZon — Directive Robots.txt pour Googlebot et moteurs de recherche
-# Fichier : public/robots.txt
+# 🤖 cauZon — Directive Robots.txt pour cauzon.ci
+# Autorise les moteurs légitimes & aperçus sociaux (WhatsApp, Facebook, X...)
+# Bloque les scrapers, aspirateurs de sites et robots d'extraction abusifs.
 # ==============================================================================
+
+User-agent: WhatsApp
+Allow: /
+
+User-agent: facebookexternalhit
+Allow: /
+
+User-agent: Twitterbot
+Allow: /
+
+User-agent: TelegramBot
+Allow: /
+
+User-agent: GPTBot
+Disallow: /
+
+User-agent: CCBot
+Disallow: /
+
+User-agent: Bytespider
+Disallow: /
+
+User-agent: AhrefsBot
+Disallow: /
+
+User-agent: SemrushBot
+Disallow: /
+
+User-agent: MJ12bot
+Disallow: /
+
+User-agent: DotBot
+Disallow: /
+
+User-agent: Scrapy
+Disallow: /
+
+User-agent: HTTrack
+Disallow: /
 
 User-agent: *
 Allow: /
-
-# Bloquer l'indexation technique et privée
 Disallow: /api/
-Disallow: /_expo/
 Disallow: /functions/
 
-# Sitemap officiel
-Sitemap: https://cauzon.app/sitemap.xml
+Sitemap: https://cauzon.ci/sitemap.xml

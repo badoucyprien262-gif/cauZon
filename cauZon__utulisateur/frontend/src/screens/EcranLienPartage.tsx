@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { StyleSheet, Text, View, ActivityIndicator, TouchableOpacity, SafeAreaView, Platform } from 'react-native';
+import React, { useEffect } from 'react';
+import { StyleSheet, Text, View, ActivityIndicator, SafeAreaView, Platform, TouchableOpacity } from 'react-native';
 import { useNavigation, useRoute, RouteProp } from '@react-navigation/native';
 import { Ionicons } from '../components/AppIcon';
 import { useApp } from '../store/ContexteApp';
@@ -10,27 +10,60 @@ type ShareRouteProp = RouteProp<RootStackParamList, 'ShareDocument' | 'ShortShar
 
 /**
  * Écran de résolution des liens de partage courts (`/c/:code`) et legacy (`/share/:token`).
- * Isolation stricte : résout uniquement les métadonnées publiques via `resoudre_lien_partage`,
- * attend la vérification de la session réelle de l'appareil courant (`sessionVerifiee`),
- * puis ouvre `DocumentViewer` sans jamais transmettre de privilège d'accès issu du partage.
+ *
+ * - Isolation stricte : résout uniquement les métadonnées publiques via `resoudre_lien_partage`,
+ *   attend la vérification de la session réelle de l'appareil courant (`sessionVerifiee`),
+ *   puis ouvre `DocumentViewer` sans jamais transmettre de privilège d'accès issu du partage.
+ * - Lien expiré, remplacé ou invalide : redirection automatique et directe vers le catalogue
+ *   (`MainTabs`) avec un toast discret — zéro écran bloquant.
  */
 export default function EcranLienPartage() {
   const navigation = useNavigation<any>();
   const route = useRoute<ShareRouteProp>();
-  const { couleurs, sessionVerifiee } = useApp();
+  const { couleurs, sessionVerifiee, afficherToast } = useApp();
   const styles = getStyles(couleurs);
 
   const params = (route.params || {}) as { code?: string; token?: string };
   const token = (params.code || params.token || '').trim();
-  const [chargement, setChargement] = useState(true);
-  const [erreur, setErreur] = useState<string | null>(null);
+  const isShortCode = Boolean(params.code);
+
+  const estAndroidWeb =
+    Platform.OS === 'web' &&
+    typeof navigator !== 'undefined' &&
+    /Android/i.test(navigator.userAgent || '');
+
+  const ouvrirDansApkAndroid = () => {
+    if (!estAndroidWeb || !token || typeof window === 'undefined') return;
+    const path = isShortCode ? `c/${encodeURIComponent(token)}` : `share/${encodeURIComponent(token)}`;
+    const fallbackUrl = encodeURIComponent(`https://app.cauzon.ci/${path}`);
+    window.location.href = `intent://cauzon.ci/${path}#Intent;scheme=https;package=com.cauzon.app;S.browser_fallback_url=${fallbackUrl};end`;
+  };
 
   useEffect(() => {
     if (!sessionVerifiee) return;
     let mounted = true;
+
+    const redirigerVersCatalogue = (message?: string) => {
+      if (Platform.OS === 'web' && typeof window !== 'undefined' && window.history?.replaceState) {
+        try {
+          window.history.replaceState({}, '', '/');
+        } catch (_) {}
+      }
+      if (message) {
+        afficherToast(message, 'cauZon', 'info', 3500);
+      }
+      navigation.reset({
+        index: 0,
+        routes: [{ name: 'MainTabs' }],
+      });
+    };
+
+    if (!token) {
+      redirigerVersCatalogue("Ce lien de partage n'est plus actif. Vous voici sur le catalogue cauZon.");
+      return;
+    }
+
     (async () => {
-      setChargement(true);
-      setErreur(null);
       const res = await resoudreLienPartageDocument(token);
       if (!mounted) return;
 
@@ -55,41 +88,31 @@ export default function EcranLienPartage() {
           depuisLienPartage: true,
         });
       } else {
-        setErreur(
-          res.message ||
-            "Ce lien de partage n'est plus actif (il a peut-être été remplacé par un nouveau lien ou le document a été retiré du catalogue)."
+        redirigerVersCatalogue(
+          res.code === 'TOKEN_REVOKED'
+            ? "Ce lien a été remplacé par un lien plus récent. Vous voici sur le catalogue cauZon."
+            : "Ce lien de partage n'est plus actif. Vous voici sur le catalogue cauZon."
         );
-        setChargement(false);
       }
     })();
 
     return () => {
       mounted = false;
     };
-  }, [token, navigation, sessionVerifiee]);
+  }, [token, navigation, sessionVerifiee, afficherToast]);
 
   return (
     <SafeAreaView style={styles.container}>
       <View style={styles.card}>
-        {chargement ? (
-          <>
-            <ActivityIndicator size="large" color={couleurs.primaire} />
-            <Text style={styles.title}>Ouverture du lien partagé…</Text>
-            <Text style={styles.desc}>Vérification de la validité du lien sur cauZon.</Text>
-          </>
-        ) : (
-          <>
-            <View style={styles.iconCircle}>
-              <Ionicons name="link-outline" size={38} color="#DC2626" />
-            </View>
-            <Text style={styles.title}>Lien de partage expiré ou invalide</Text>
-            <Text style={styles.desc}>{erreur}</Text>
-            <TouchableOpacity style={styles.btn} onPress={() => navigation.replace('MainTabs')}>
-              <Ionicons name="compass-outline" size={18} color="#FFFFFF" />
-              <Text style={styles.btnTxt}>Retourner au catalogue cauZon</Text>
-            </TouchableOpacity>
-          </>
-        )}
+        <ActivityIndicator size="large" color={couleurs.primaire} />
+        <Text style={styles.title}>Ouverture du document cauZon…</Text>
+        <Text style={styles.desc}>Vérification rapide du lien partagé en cours.</Text>
+        {estAndroidWeb && token ? (
+          <TouchableOpacity style={styles.apkBtn} onPress={ouvrirDansApkAndroid} activeOpacity={0.85}>
+            <Ionicons name="phone-portrait-outline" size={16} color={couleurs.primaire} />
+            <Text style={styles.apkBtnTxt}>Ouvrir dans l'application Android</Text>
+          </TouchableOpacity>
+        ) : null}
       </View>
     </SafeAreaView>
   );
@@ -109,9 +132,20 @@ const getStyles = (c: any) =>
       borderWidth: 1,
       borderColor: c.bordure,
     },
-    iconCircle: { width: 72, height: 72, borderRadius: 36, backgroundColor: 'rgba(220,38,38,0.12)', alignItems: 'center', justifyContent: 'center' },
-    title: { fontSize: 18, fontWeight: '900', color: c.texte, textAlign: 'center' },
+    title: { fontSize: 17.5, fontWeight: '900', color: c.texte, textAlign: 'center' },
     desc: { fontSize: 13.5, color: c.texteSecondaire, textAlign: 'center', lineHeight: 20 },
-    btn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: c.primaire, paddingHorizontal: 18, paddingVertical: 13, borderRadius: 14, marginTop: 8, width: '100%' },
-    btnTxt: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' },
+    apkBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 8,
+      paddingHorizontal: 16,
+      paddingVertical: 10,
+      borderRadius: 12,
+      borderWidth: 1.5,
+      borderColor: c.primaire,
+      backgroundColor: c.fond,
+      marginTop: 6,
+    },
+    apkBtnTxt: { color: c.primaire, fontSize: 13, fontWeight: '800' },
   });

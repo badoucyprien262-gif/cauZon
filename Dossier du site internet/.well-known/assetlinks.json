@@ -1,0 +1,14 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.cauzon.app",
+      "sha256_cert_fingerprints": [
+        "9B:E4:5D:4D:28:46:B0:A1:56:F3:5E:B6:B9:90:38:7B:73:23:49:F5:45:94:FE:07:06:E9:5D:C9:00:AA:D5:B8"
+      ]
+    }
+  }
+]

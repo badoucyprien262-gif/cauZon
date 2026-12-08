@@ -1,18 +1,66 @@
-// Vercel Serverless Function — Métadonnées OpenGraph & Twitter Card dynamiques pour app.cauzon.ci
-// Servie aux robots d'aperçu (WhatsApp, Facebook, X/Twitter, Telegram, LinkedIn, Discord, Slack, iMessage...)
-// lorsque le lien /c/:code ou /share/:token est partagé directement sur app.cauzon.ci.
+// ==============================================================================
+// Vercel Serverless Function — Aperçu OpenGraph / Twitter Card riche & sécurisé
+// pour app.cauzon.ci & cauzon.ci (`/c/:code` et `/share/:token`)
+//
+// Fonctionnalités :
+//  1. Validation stricte regex des codes/tokens + anti-scanners + rate-limit léger
+//     tout en laissant passer 100 % des utilisateurs et crawlers sociaux (WhatsApp, etc.)
+//  2. Aperçu riche personnalisé : couverture du document (ou 1er document en sélection
+//     multiple `?n=N`), description courte ciblée, lien court et logo officiel cauZon
+//  3. Respect strict de l'invalidation des liens (`no-store` sur lien révoqué/expiré
+//     + redirection automatique 302 vers le catalogue pour un navigateur humain)
+// ==============================================================================
 
 const DEFAULT_SUPABASE_URL = 'https://wdipnxewpmhdksrlisix.supabase.co';
 const DEFAULT_SUPABASE_ANON_KEY = 'sb_publishable_oD0zi8_KXt6grTq5PX0jiA_hYTJyZQ6';
 
 const SITE_BASE_URL = 'https://cauzon.ci';
 const APP_BASE_URL = 'https://app.cauzon.ci';
+const LOGO_URL = `${APP_BASE_URL}/icon-512.png`;
 const FALLBACK_SITE_OG_IMAGE = `${SITE_BASE_URL}/assets/og-preview.png`;
 const FALLBACK_APP_OG_IMAGE = `${APP_BASE_URL}/og-preview.png`;
 
 const DEFAULT_TITLE = 'cauZon — Bibliothèque universitaire numérique';
 const DEFAULT_DESCRIPTION =
   "Découvrez des cours, fiches de révision et annales universitaires sur cauZon, la plateforme dédiée à la réussite étudiante en Côte d'Ivoire.";
+
+const CODE_REGEX = /^[A-Za-z0-9]{4,12}$/;
+const TOKEN_REGEX = /^[A-Za-z0-9_-]{6,128}$/;
+
+// Liste blanche explicite des crawlers d'aperçu messagerie / réseaux / moteurs légitimes
+const SOCIAL_BOT_REGEX =
+  /WhatsApp|facebookexternalhit|Facebot|Meta-External|Twitterbot|TelegramBot|LinkedInBot|Slackbot|Discordbot|Applebot|Googlebot|Bingbot|Pinterest|Embedly|SkypeUriPreview|Viber|Signal|VKShare/i;
+
+// Scanners / aspirateurs malveillants bloqués immédiatement
+const MALICIOUS_BOT_REGEX =
+  /sqlmap|nikto|nmap|masscan|zgrab|scrapy|httrack|acunetix|nuclei|wpscan|dirbuster|gobuster|wfuzz|havij|netsparker/i;
+
+// Rate-limiter mémoire léger par IP (complémentaire au Vercel WAF)
+const RATE_WINDOW_MS = 60 * 1000;
+const RATE_MAX_REQUESTS = 60;
+const ipHits = new Map();
+
+function checkRateLimit(req, isSocialBot) {
+  if (isSocialBot) return true;
+  const xff = String(req.headers['x-forwarded-for'] || '');
+  const ip = (xff.split(',')[0] || req.socket?.remoteAddress || 'unknown').trim();
+  const now = Date.now();
+  const entry = ipHits.get(ip);
+
+  if (!entry || now - entry.windowStart > RATE_WINDOW_MS) {
+    ipHits.set(ip, { windowStart: now, count: 1 });
+    // Purge douce pour éviter toute croissance mémoire
+    if (ipHits.size > 500) {
+      for (const [k, v] of ipHits.entries()) {
+        if (now - v.windowStart > RATE_WINDOW_MS) ipHits.delete(k);
+      }
+    }
+    return true;
+  }
+
+  entry.count += 1;
+  return entry.count <= RATE_MAX_REQUESTS;
+}
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -38,6 +86,13 @@ function sanitizeImageUrl(url, fallbackImage) {
   if (/^https:\/\//i.test(trimmed)) return trimmed;
   if (/^http:\/\//i.test(trimmed)) return trimmed.replace(/^http:\/\//i, 'https://');
   return fallbackImage;
+}
+
+function guessImageMime(url) {
+  const lower = String(url || '').toLowerCase();
+  if (lower.includes('.webp')) return 'image/webp';
+  if (lower.includes('.jpg') || lower.includes('.jpeg')) return 'image/jpeg';
+  return 'image/png';
 }
 
 function getQueryParam(req, key) {
@@ -88,60 +143,129 @@ async function resolveSharedDocument(token) {
   }
 }
 
-function buildDescription(doc) {
+function buildDescription(doc, batchCount) {
   if (!doc) return DEFAULT_DESCRIPTION;
 
-  const explicitDesc = cleanText(doc.description, 175);
-  if (explicitDesc) return explicitDesc;
-
-  const parts = [];
-  if (doc.categorie) parts.push(cleanText(doc.categorie, 60));
+  const metaParts = [];
+  if (doc.categorie) metaParts.push(cleanText(doc.categorie, 45));
   const pages = Number(doc.nombre_pages);
   if (Number.isFinite(pages) && pages > 0) {
-    parts.push(`${pages} page${pages > 1 ? 's' : ''}`);
+    metaParts.push(`${pages} p.`);
   }
   if (doc.author_pseudo) {
-    parts.push(`par ${cleanText(doc.author_pseudo, 40)}`);
+    metaParts.push(`par ${cleanText(doc.author_pseudo, 32)}`);
+  }
+  const metaPrefix = metaParts.length > 0 ? `${metaParts.join(' · ')} — ` : '';
+  const explicitDesc = cleanText(doc.description, 130);
+
+  if (batchCount > 1) {
+    const suite = explicitDesc || 'Consultez cette sélection de ressources sur cauZon.';
+    return cleanText(`Sélection de ${batchCount} documents cauZon (${metaPrefix}${suite})`, 190);
   }
 
-  if (parts.length > 0) {
-    return `${parts.join(' · ')} — Consultez ce cours sur cauZon.`;
+  if (explicitDesc) {
+    return cleanText(`${metaPrefix}${explicitDesc}`, 190);
+  }
+
+  if (metaPrefix) {
+    return cleanText(`${metaPrefix}Consultez l'aperçu gratuit sur cauZon.`, 180);
   }
   return DEFAULT_DESCRIPTION;
 }
 
 module.exports = async function handler(req, res) {
-  const code = getQueryParam(req, 'code');
-  const legacyToken = getQueryParam(req, 'token');
+  const userAgent = String(req.headers['user-agent'] || '');
+  const isSocialBot = SOCIAL_BOT_REGEX.test(userAgent);
+
+  // 1. Blocage immédiat des scanners malveillants (jamais les bots sociaux)
+  if (!isSocialBot && MALICIOUS_BOT_REGEX.test(userAgent)) {
+    res.statusCode = 403;
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.end('Forbidden');
+    return;
+  }
+
+  // 2. Rate-limit anti-énumération par IP
+  if (!checkRateLimit(req, isSocialBot)) {
+    res.statusCode = 429;
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Retry-After', '60');
+    res.setHeader('Cache-Control', 'no-store');
+    res.end('Too Many Requests');
+    return;
+  }
+
+  const rawCode = getQueryParam(req, 'code');
+  const rawLegacyToken = getQueryParam(req, 'token');
   const fromSite = getQueryParam(req, 'from') === 'site';
+  const forcePreview = getQueryParam(req, 'preview') === '1';
+  const rawBatch = parseInt(getQueryParam(req, 'n') || '1', 10);
+  const batchCount = Number.isFinite(rawBatch) && rawBatch > 1 ? Math.min(rawBatch, 50) : 1;
+
+  const code = CODE_REGEX.test(rawCode) ? rawCode : '';
+  const legacyToken = TOKEN_REGEX.test(rawLegacyToken) ? rawLegacyToken : '';
   const lookupToken = code || legacyToken;
   const fallbackImage = fromSite ? FALLBACK_SITE_OG_IMAGE : FALLBACK_APP_OG_IMAGE;
 
-  const targetAppUrl = code
-    ? `${APP_BASE_URL}/c/${encodeURIComponent(code)}`
-    : legacyToken
-      ? `${APP_BASE_URL}/share/${encodeURIComponent(legacyToken)}`
-      : `${APP_BASE_URL}/`;
+  const doc = lookupToken ? await resolveSharedDocument(lookupToken) : null;
 
-  const doc = await resolveSharedDocument(lookupToken);
-  const docTitle = doc && doc.titre ? cleanText(doc.titre, 95) : '';
-  const title = docTitle ? `${docTitle} — cauZon` : DEFAULT_TITLE;
-  const description = buildDescription(doc);
+  // 3. Lien expiré, remplacé par un nouveau partage ou invalide :
+  //    - Navigateur humain : redirection directe 302 vers le catalogue cauZon
+  //    - Crawler social : réponse générique catalogue + `Cache-Control: no-store`
+  if (!doc && !isSocialBot && !forcePreview) {
+    res.statusCode = 302;
+    res.setHeader('Location', `${APP_BASE_URL}/`);
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.end();
+    return;
+  }
+
+  const targetAppUrl = doc
+    ? code
+      ? `${APP_BASE_URL}/c/${encodeURIComponent(code)}`
+      : `${APP_BASE_URL}/share/${encodeURIComponent(legacyToken)}`
+    : `${APP_BASE_URL}/`;
+
+  const docTitle = doc && doc.titre ? cleanText(doc.titre, 90) : '';
+  const title = docTitle
+    ? batchCount > 1
+      ? `Sélection (${batchCount} cours) · ${docTitle} — cauZon`
+      : `${docTitle} — cauZon`
+    : DEFAULT_TITLE;
+  const description = buildDescription(doc, batchCount);
+  const hasRealCover = Boolean(doc && typeof doc.cover_url === 'string' && /^https?:\/\//i.test(doc.cover_url.trim()));
   const imageUrl = doc ? sanitizeImageUrl(doc.cover_url, fallbackImage) : fallbackImage;
-  const imageAlt = docTitle ? `Couverture du document ${docTitle} sur cauZon` : 'cauZon — Bibliothèque universitaire';
-  const canonicalUrl = code
-    ? `${SITE_BASE_URL}/c/${encodeURIComponent(code)}`
-    : fromSite
-      ? `${SITE_BASE_URL}/`
-      : `${APP_BASE_URL}/`;
+  const imageMime = guessImageMime(imageUrl);
+  const imageAlt = docTitle
+    ? `Couverture de ${docTitle} sur cauZon`
+    : 'cauZon — Bibliothèque universitaire';
+
+  const canonicalUrl = doc && code
+    ? `${SITE_BASE_URL}/c/${encodeURIComponent(code)}${batchCount > 1 ? `?n=${batchCount}` : ''}`
+    : doc && legacyToken
+      ? `${SITE_BASE_URL}/share/${encodeURIComponent(legacyToken)}`
+      : fromSite
+        ? `${SITE_BASE_URL}/`
+        : `${APP_BASE_URL}/`;
 
   const safeTitle = escapeHtml(title);
   const safeDesc = escapeHtml(description);
   const safeImage = escapeHtml(imageUrl);
+  const safeImageMime = escapeHtml(imageMime);
   const safeImageAlt = escapeHtml(imageAlt);
+  const safeLogo = escapeHtml(LOGO_URL);
   const safeCanonical = escapeHtml(canonicalUrl);
   const safeTarget = escapeHtml(targetAppUrl);
   const ogType = doc ? 'article' : 'website';
+
+  const badgeText = doc
+    ? batchCount > 1
+      ? `cauZon · Sélection de ${batchCount} cours`
+      : doc.categorie
+        ? `cauZon · ${cleanText(doc.categorie, 40)}`
+        : 'cauZon · Cours numérique'
+    : 'cauZon · Bibliothèque numérique';
 
   const html = `<!DOCTYPE html>
 <html lang="fr">
@@ -152,6 +276,8 @@ module.exports = async function handler(req, res) {
   <meta name="description" content="${safeDesc}" />
   <meta name="theme-color" content="#6B1124" />
   <link rel="canonical" href="${safeCanonical}" />
+  <link rel="icon" type="image/png" href="${safeLogo}" />
+  <link rel="apple-touch-icon" href="${safeLogo}" />
 
   <meta property="og:type" content="${ogType}" />
   <meta property="og:site_name" content="cauZon" />
@@ -159,8 +285,11 @@ module.exports = async function handler(req, res) {
   <meta property="og:url" content="${safeCanonical}" />
   <meta property="og:title" content="${safeTitle}" />
   <meta property="og:description" content="${safeDesc}" />
+  <meta property="og:logo" content="${safeLogo}" />
   <meta property="og:image" content="${safeImage}" />
   <meta property="og:image:secure_url" content="${safeImage}" />
+  <meta property="og:image:type" content="${safeImageMime}" />
+  ${hasRealCover ? '' : '<meta property="og:image:width" content="1200" />\n  <meta property="og:image:height" content="630" />'}
   <meta property="og:image:alt" content="${safeImageAlt}" />
 
   <meta name="twitter:card" content="summary_large_image" />
@@ -186,16 +315,40 @@ module.exports = async function handler(req, res) {
       width: 100%;
       background: #FFFFFF;
       border: 1px solid rgba(107, 17, 36, 0.14);
-      border-radius: 20px;
+      border-radius: 22px;
       overflow: hidden;
-      box-shadow: 0 12px 32px rgba(107, 17, 36, 0.10);
+      box-shadow: 0 12px 32px rgba(107, 17, 36, 0.12);
+    }
+    .cover-wrap {
+      position: relative;
+      background: #6B1124;
     }
     .cover {
       width: 100%;
       max-height: 260px;
       object-fit: cover;
       display: block;
-      background: #6B1124;
+    }
+    .brand-pill {
+      position: absolute;
+      top: 12px;
+      left: 12px;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 11px 6px 6px;
+      border-radius: 999px;
+      background: rgba(61, 6, 19, 0.88);
+      color: #FAF6EB;
+      font-size: 12px;
+      font-weight: 800;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+    }
+    .brand-pill img {
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
+      object-fit: cover;
     }
     .body {
       padding: 22px;
@@ -236,9 +389,15 @@ module.exports = async function handler(req, res) {
 </head>
 <body>
   <main class="card">
-    <img class="cover" src="${safeImage}" alt="${safeImageAlt}" />
+    <div class="cover-wrap">
+      <img class="cover" src="${safeImage}" alt="${safeImageAlt}" />
+      <div class="brand-pill">
+        <img src="${safeLogo}" alt="Logo cauZon" />
+        <span>cauZon</span>
+      </div>
+    </div>
     <div class="body">
-      <span class="badge">cauZon · Bibliothèque numérique</span>
+      <span class="badge">${escapeHtml(badgeText)}</span>
       <h1>${safeTitle}</h1>
       <p>${safeDesc}</p>
       <a class="cta" href="${safeTarget}">Ouvrir sur cauZon</a>
@@ -249,7 +408,14 @@ module.exports = async function handler(req, res) {
 
   res.statusCode = 200;
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
-  res.setHeader('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=600');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader(
+    'Cache-Control',
+    doc
+      ? 'public, s-maxage=60, stale-while-revalidate=60'
+      : 'no-store, no-cache, must-revalidate'
+  );
   res.setHeader('Vary', 'User-Agent');
   res.end(html);
 };

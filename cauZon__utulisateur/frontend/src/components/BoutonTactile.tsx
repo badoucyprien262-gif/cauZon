@@ -46,7 +46,7 @@ export default function BoutonTactile({
 
     Animated.timing(scaleAnim, {
       toValue: scaleActive,
-      duration: duree,
+      duration: Math.min(duree, 75),
       easing: ANIMATIONS.easing.naturel,
       useNativeDriver: Platform.OS !== 'web',
     }).start();
@@ -60,10 +60,10 @@ export default function BoutonTactile({
       return;
     }
 
-    Animated.timing(scaleAnim, {
+    Animated.spring(scaleAnim, {
       toValue: 1,
-      duration: duree,
-      easing: ANIMATIONS.easing.naturel,
+      friction: 7,
+      tension: 160,
       useNativeDriver: Platform.OS !== 'web',
     }).start();
 

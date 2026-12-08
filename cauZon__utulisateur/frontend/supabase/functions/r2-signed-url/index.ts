@@ -239,11 +239,29 @@ serve(async (req: Request): Promise<Response> => {
         if (tailleMo > 100) {
           return json({ success: false, code: "FILE_TOO_LARGE", error: "Taille maximale par document : 100 Mo." }, 400);
         }
-        const { data: wallet } = await supabaseAdmin
+        let { data: wallet, error: walletErr } = await supabaseAdmin
           .from("posteurs_wallets")
           .select("est_posteur_actif, est_bloque, motif_blocage, quota_stockage_mo, espace_utilise_mo")
           .eq("user_id", user.id)
           .maybeSingle();
+
+        // Compatibilité rétroactive si les colonnes `est_bloque`/`motif_blocage` (20261202) ne sont pas encore posées
+        if (walletErr && /est_bloque|motif_blocage|schema cache|column/i.test(walletErr.message || "")) {
+          const fallbackWallet = await supabaseAdmin
+            .from("posteurs_wallets")
+            .select("est_posteur_actif, quota_stockage_mo, espace_utilise_mo")
+            .eq("user_id", user.id)
+            .maybeSingle();
+          wallet = fallbackWallet.data
+            ? { ...fallbackWallet.data, est_bloque: false, motif_blocage: null }
+            : null;
+          walletErr = fallbackWallet.error;
+        }
+
+        if (walletErr) {
+          console.error("[r2-signed-url] Erreur lecture posteurs_wallets :", walletErr.message);
+          return json({ success: false, code: "DB_ERROR", error: "Impossible de vérifier votre espace posteur pour le moment." }, 500);
+        }
 
         if (!wallet?.est_posteur_actif) {
           return json({ success: false, code: "POSTER_INACTIVE", error: "Activez d'abord votre Espace Posteur." }, 403);
@@ -277,11 +295,22 @@ serve(async (req: Request): Promise<Response> => {
           return json({ success: false, code: "FILE_TOO_LARGE", error: "L'extrait d'aperçu gratuit ne peut dépasser 25 Mo." }, 400);
         }
         if (!isAdmin) {
-          const { data: wallet } = await supabaseAdmin
+          let { data: wallet, error: walletErr } = await supabaseAdmin
             .from("posteurs_wallets")
             .select("est_posteur_actif, est_bloque, motif_blocage")
             .eq("user_id", user.id)
             .maybeSingle();
+
+          if (walletErr && /est_bloque|motif_blocage|schema cache|column/i.test(walletErr.message || "")) {
+            const fallbackWallet = await supabaseAdmin
+              .from("posteurs_wallets")
+              .select("est_posteur_actif")
+              .eq("user_id", user.id)
+              .maybeSingle();
+            wallet = fallbackWallet.data
+              ? { ...fallbackWallet.data, est_bloque: false, motif_blocage: null }
+              : null;
+          }
 
           if (!wallet?.est_posteur_actif) {
             return json({ success: false, code: "POSTER_INACTIVE", error: "Activez d'abord votre Espace Posteur." }, 403);
@@ -496,29 +525,32 @@ serve(async (req: Request): Promise<Response> => {
       deleted_at: string | null;
     } | null = null;
 
-    const docColumns = "id, author_id, file_key, file_path, preview_file_key, pages_gratuites, status, deleted_at";
+    const docColumnsFull = "id, author_id, file_key, file_path, preview_file_key, pages_gratuites, status, deleted_at";
+    const docColumnsCompat = "id, author_id, file_key, file_path, pages_gratuites, status, deleted_at";
+
+    const selectDocumentBy = async (column: "id" | "file_key" | "file_path", value: string) => {
+      const primary = await supabaseAdmin
+        .from("documents")
+        .select(docColumnsFull)
+        .eq(column, value)
+        .maybeSingle();
+      if (primary.error && /preview_file_key|schema cache|column/i.test(primary.error.message || "")) {
+        const compat = await supabaseAdmin
+          .from("documents")
+          .select(docColumnsCompat)
+          .eq(column, value)
+          .maybeSingle();
+        return compat.data ? { ...compat.data, preview_file_key: null } : null;
+      }
+      return primary.data;
+    };
 
     if (documentId) {
-      const { data } = await supabaseAdmin
-        .from("documents")
-        .select(docColumns)
-        .eq("id", documentId)
-        .maybeSingle();
-      doc = data;
+      doc = await selectDocumentBy("id", documentId);
     } else {
-      const { data: byKey } = await supabaseAdmin
-        .from("documents")
-        .select(docColumns)
-        .eq("file_key", rawKey)
-        .maybeSingle();
-      doc = byKey;
+      doc = await selectDocumentBy("file_key", rawKey);
       if (!doc) {
-        const { data: byPath } = await supabaseAdmin
-          .from("documents")
-          .select(docColumns)
-          .eq("file_path", rawKey)
-          .maybeSingle();
-        doc = byPath;
+        doc = await selectDocumentBy("file_path", rawKey);
       }
     }
     if (!doc) {

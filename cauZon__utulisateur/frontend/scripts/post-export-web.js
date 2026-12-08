@@ -130,12 +130,22 @@ if (fs.existsSync(htmlFile)) {
     `div[style*="touch-action: none"] {` +
     ` touch-action: pan-y !important;` +
     `}` +
-    `/* Micro-interactions tactiles : suppression du délai 300ms au tap & halo natif mobile */` +
+    `/* Micro-interactions tactiles PWA : suppression du délai 300ms + retour franc sans conflit transform */` +
     `button, [role="button"], a, [tabindex="0"] {` +
     ` touch-action: manipulation !important;` +
     ` -webkit-tap-highlight-color: transparent !important;` +
     ` -webkit-touch-callout: none !important;` +
     ` cursor: pointer;` +
+    ` transition: opacity 85ms ease-out, filter 85ms ease-out;` +
+    `}` +
+    `button:not(:disabled):active, [role="button"]:not([aria-disabled="true"]):active {` +
+    ` opacity: 0.84;` +
+    ` filter: brightness(0.94);` +
+    `}` +
+    `@media (hover: hover) {` +
+    ` button:not(:disabled):hover, [role="button"]:not([aria-disabled="true"]):hover {` +
+    `  filter: brightness(1.03);` +
+    ` }` +
     `}` +
     `button:disabled, [role="button"][aria-disabled="true"] {` +
     ` cursor: default;` +
@@ -420,6 +430,17 @@ if (fs.existsSync(swSrc)) {
     .replace(/__CAUZON_SW_VERSION__/g, swCacheVersion);
   fs.writeFileSync(path.join(distDir, 'sw.js'), swContent, 'utf8');
   console.log(`✅ Service Worker versionné copié dans dist/sw.js (${swCacheVersion}).`);
+}
+
+// Copie de /.well-known/assetlinks.json pour Android App Links
+const assetlinksSrc = path.join(publicDir, '.well-known', 'assetlinks.json');
+if (fs.existsSync(assetlinksSrc)) {
+  const distWellKnown = path.join(distDir, '.well-known');
+  if (!fs.existsSync(distWellKnown)) {
+    fs.mkdirSync(distWellKnown, { recursive: true });
+  }
+  fs.copyFileSync(assetlinksSrc, path.join(distWellKnown, 'assetlinks.json'));
+  console.log('✅ Android App Links copié dans dist/.well-known/assetlinks.json.');
 }
 
 // ────────────────────────────────────────────────────────────────────────────

@@ -73,8 +73,8 @@ export default function CarteDocument({
   const handlePressIn = () => {
     if (isReduced) return;
     Animated.timing(scaleAnim, {
-      toValue: ANIMATIONS.scale.carteActive,
-      duration: ANIMATIONS.duration.carte,
+      toValue: 0.975,
+      duration: 75,
       easing: ANIMATIONS.easing.naturel,
       useNativeDriver: Platform.OS !== 'web',
     }).start();
@@ -82,10 +82,10 @@ export default function CarteDocument({
 
   const handlePressOut = () => {
     if (isReduced) return;
-    Animated.timing(scaleAnim, {
+    Animated.spring(scaleAnim, {
       toValue: 1,
-      duration: ANIMATIONS.duration.carte,
-      easing: ANIMATIONS.easing.naturel,
+      friction: 7,
+      tension: 150,
       useNativeDriver: Platform.OS !== 'web',
     }).start();
   };

@@ -792,13 +792,44 @@ export async function publierDocumentPosteur(
 
     let { error: dbErr } = await supabase.from('documents').insert([payloadBase]);
 
-    // Compatibilité rétroactive si la migration `20261202` n'est pas encore appliquée sur Supabase
-    if (
+    // Compatibilité rétroactive multi-colonnes si une migration optionnelle (ex. 20261202)
+    // n'est pas encore appliquée ou si le cache de schéma PostgREST n'a pas encore été rechargé.
+    const colonnesOptionnelles = [
+      'preview_file_key',
+      'is_optimized',
+      'file_size_bytes',
+      'limite_apercu_pages',
+      'limite_apercu_type',
+      'limite_apercu_valeur',
+      'author_avatar_url',
+    ];
+    let payloadCourant = { ...payloadBase };
+    let tentativesCompat = 0;
+
+    while (
       dbErr &&
-      /preview_file_key|is_optimized|schema cache/i.test(dbErr.message || '')
+      tentativesCompat < 4 &&
+      /schema cache|could not find|column .* does not exist/i.test(dbErr.message || '')
     ) {
-      const { preview_file_key: _p, is_optimized: _o, ...payloadCompat } = payloadBase;
-      const retry = await supabase.from('documents').insert([payloadCompat]);
+      tentativesCompat += 1;
+      let modifie = false;
+      const msg = dbErr.message || '';
+      for (const col of colonnesOptionnelles) {
+        if (col in payloadCourant && (msg.includes(col) || /preview_file_key|is_optimized/i.test(msg))) {
+          delete payloadCourant[col];
+          modifie = true;
+        }
+      }
+      if (!modifie) {
+        // Retirer au minimum les deux colonnes de la migration 20261202
+        if ('preview_file_key' in payloadCourant || 'is_optimized' in payloadCourant) {
+          delete payloadCourant.preview_file_key;
+          delete payloadCourant.is_optimized;
+          modifie = true;
+        }
+      }
+      if (!modifie) break;
+      const retry = await supabase.from('documents').insert([payloadCourant]);
       dbErr = retry.error;
     }
 

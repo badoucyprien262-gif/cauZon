@@ -281,32 +281,87 @@ function uint8ArrayToBase64(bytes: Uint8Array): string {
  * Envoie un fichier local natif (Android/iOS) vers une URL PUT pré-signée R2
  * en binaire natif via `FileSystem.uploadAsync` (évite tout bug OkHttp / Uint8Array
  * et limite la consommation RAM sur les gros PDF jusqu'à 100 Mo).
+ * Copie préalablement toute URI `content://` ou contenant des espaces dans le cache local
+ * et effectue 1 nouvelle tentative automatique en cas de coupure transitoire.
  */
 export async function televerserFichierVersR2(
   uploadUrl: string,
   localFileUri: string,
   contentType: string = 'application/pdf'
-): Promise<{ success: boolean; error?: string }> {
+): Promise<{ success: boolean; code?: string; error?: string }> {
+  let uriToUpload = localFileUri;
+  let copiedTempPath: string | null = null;
+
   try {
-    const uploadResult = await FileSystem.uploadAsync(uploadUrl, localFileUri, {
-      httpMethod: 'PUT',
-      uploadType: FileSystem.FileSystemUploadType.BINARY_CONTENT,
-      headers: {
-        'Content-Type': contentType,
-      },
-    });
-    if (uploadResult.status < 200 || uploadResult.status >= 300) {
+    const needsSafeCopy =
+      uriToUpload.startsWith('content://') || /[\s#?%()[\]]/.test(uriToUpload);
+    if (needsSafeCopy) {
+      const baseDir = FileSystem.cacheDirectory || FileSystem.documentDirectory || '';
+      if (baseDir) {
+        copiedTempPath = `${baseDir}cauzon_upload_safe_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.pdf`;
+        await FileSystem.copyAsync({ from: uriToUpload, to: copiedTempPath });
+        uriToUpload = copiedTempPath;
+      }
+    }
+
+    let lastStatus = 0;
+    let lastErrMsg = '';
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const uploadResult = await FileSystem.uploadAsync(uploadUrl, uriToUpload, {
+          httpMethod: 'PUT',
+          uploadType: FileSystem.FileSystemUploadType.BINARY_CONTENT,
+          headers: {
+            'Content-Type': contentType,
+          },
+        });
+        if (uploadResult.status >= 200 && uploadResult.status < 300) {
+          return { success: true };
+        }
+        lastStatus = uploadResult.status;
+        // Ne pas réessayer sur rejet définitif 4xx (ex. 400 / 403 signature)
+        if (uploadResult.status >= 400 && uploadResult.status < 500) {
+          break;
+        }
+      } catch (err: any) {
+        lastErrMsg = err?.message || String(err || '');
+        if (__DEV__) console.warn(`[serviceR2] uploadAsync tentative ${attempt + 1} échouée :`, lastErrMsg);
+      }
+
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 1200));
+      }
+    }
+
+    if (lastStatus > 0) {
       return {
         success: false,
-        error: `L'envoi du document n'a pas pu aboutir (HTTP ${uploadResult.status}). Vérifiez votre connexion et réessayez.`,
+        code: `HTTP_${lastStatus}`,
+        error:
+          lastStatus === 403
+            ? "L'autorisation d'envoi sécurisé a expiré. Veuillez réessayer la publication."
+            : `L'envoi du document n'a pas pu aboutir (HTTP ${lastStatus}). Réessayez dans quelques instants.`,
       };
     }
-    return { success: true };
-  } catch (_) {
+
     return {
       success: false,
-      error: 'Connexion interrompue pendant l’envoi du document. Réessayez dès que votre réseau sera stable.',
+      code: 'NATIVE_UPLOAD_ERROR',
+      error:
+        "Impossible d'envoyer le fichier vers le stockage sécurisé. Vérifiez votre connexion Internet et réessayez.",
     };
+  } catch (err: any) {
+    if (__DEV__) console.warn('[serviceR2] Préparation upload natif échouée :', err?.message || err);
+    return {
+      success: false,
+      code: 'NATIVE_FILE_PREP_ERROR',
+      error: 'Impossible de lire le fichier PDF sélectionné sur cet appareil. Essayez de le sélectionner à nouveau.',
+    };
+  } finally {
+    if (copiedTempPath) {
+      FileSystem.deleteAsync(copiedTempPath, { idempotent: true }).catch(() => {});
+    }
   }
 }
 
@@ -314,7 +369,7 @@ export async function televerserBinaireVersR2(
   uploadUrl: string,
   body: Blob | Uint8Array | ArrayBuffer,
   options?: { localFileUri?: string; contentType?: string }
-): Promise<{ success: boolean; error?: string }> {
+): Promise<{ success: boolean; code?: string; error?: string }> {
   const contentType = options?.contentType || 'application/pdf';
 
   if (Platform.OS !== 'web') {
@@ -342,6 +397,7 @@ export async function televerserBinaireVersR2(
     } catch (_) {
       return {
         success: false,
+        code: 'NATIVE_TEMP_WRITE_ERROR',
         error: 'Impossible de préparer le fichier local pour le téléversement sécurisé.',
       };
     } finally {
@@ -351,29 +407,65 @@ export async function televerserBinaireVersR2(
     }
   }
 
-  try {
-    const res = await fetch(uploadUrl, {
-      method: 'PUT',
-      headers: {
-        'Content-Type': contentType,
-      },
-      body: body as any,
-    });
+  let lastStatus = 0;
+  let lastErr: any = null;
 
-    if (!res.ok) {
-      return {
-        success: false,
-        error: `L'envoi du document n'a pas pu aboutir (HTTP ${res.status}). Vérifiez votre connexion et réessayez.`,
-      };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 180000) : null;
+    try {
+      const res = await fetch(uploadUrl, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': contentType,
+        },
+        body: body as any,
+        signal: controller?.signal,
+      });
+
+      if (timeoutId) clearTimeout(timeoutId);
+
+      if (res.ok) {
+        return { success: true };
+      }
+
+      lastStatus = res.status;
+      if (res.status >= 400 && res.status < 500) {
+        break;
+      }
+    } catch (err: any) {
+      if (timeoutId) clearTimeout(timeoutId);
+      lastErr = err;
+      if (__DEV__) console.warn(`[serviceR2] fetch PUT tentative ${attempt + 1} échouée :`, err?.message || err);
     }
 
-    return { success: true };
-  } catch (_) {
+    if (attempt === 0) {
+      await new Promise((r) => setTimeout(r, 1200));
+    }
+  }
+
+  if (lastStatus > 0) {
     return {
       success: false,
-      error: 'Connexion interrompue pendant l’envoi du document. Réessayez dès que votre réseau sera stable.',
+      code: `HTTP_${lastStatus}`,
+      error:
+        lastStatus === 403
+          ? "L'autorisation d'envoi sécurisé a expiré. Veuillez réessayer la publication."
+          : `L'envoi du document n'a pas pu aboutir (HTTP ${lastStatus}). Réessayez dans quelques instants.`,
     };
   }
+
+  const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  const isAbort = lastErr?.name === 'AbortError';
+  return {
+    success: false,
+    code: isOffline ? 'OFFLINE' : isAbort ? 'TIMEOUT' : 'CORS_OR_NETWORK',
+    error: isOffline
+      ? 'Vous semblez hors-ligne. Reconnectez-vous à Internet puis relancez la publication.'
+      : isAbort
+        ? "L'envoi du PDF a pris trop de temps. Essayez avec un réseau plus stable."
+        : "Impossible de joindre le stockage sécurisé pour envoyer ce PDF (blocage navigateur/CORS ou coupure réseau). Vérifiez la règle CORS du stockage R2 ou réessayez.",
+  };
 }
 
 export async function resoudreUrlDocumentR2(document: {

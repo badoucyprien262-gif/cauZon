@@ -260,7 +260,15 @@ export default function EcranBibliotheque() {
       afficherToast(res.message || "Ce document n'est plus partageable (retiré du catalogue).", 'Partage', 'info');
       return;
     }
-    const messagePartage = `📘 ${doc.titre} — Consulte ce document sur cauZon : ${res.share_url}`;
+    const extraitDesc = (doc.description || '').replace(/\s+/g, ' ').trim();
+    const descCourte = extraitDesc
+      ? extraitDesc.length > 90
+        ? `${extraitDesc.slice(0, 89).trimEnd()}…`
+        : extraitDesc
+      : '';
+    const messagePartage = descCourte
+      ? `📘 ${doc.titre}\n${descCourte}\n👉 ${res.share_url}`
+      : `📘 ${doc.titre} — Consulte ce cours sur cauZon :\n👉 ${res.share_url}`;
     let partageNatifEffectue = false;
     if (Platform.OS === 'web') {
       if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -269,8 +277,8 @@ export default function EcranBibliotheque() {
       if (typeof navigator !== 'undefined' && typeof (navigator as any).share === 'function') {
         try {
           await (navigator as any).share({
-            title: doc.titre,
-            text: `📘 ${doc.titre} — Consulte ce document sur cauZon`,
+            title: `${doc.titre} — cauZon`,
+            text: descCourte ? `📘 ${doc.titre} — ${descCourte}` : `📘 ${doc.titre} — Consulte ce cours sur cauZon`,
             url: res.share_url,
           });
           partageNatifEffectue = true;
@@ -279,7 +287,7 @@ export default function EcranBibliotheque() {
     } else {
       try {
         await Share.share({
-          title: doc.titre,
+          title: `${doc.titre} — cauZon`,
           message: messagePartage,
           url: res.share_url,
         });
@@ -299,7 +307,9 @@ export default function EcranBibliotheque() {
     );
   };
 
-  const docsSelectionnesBiblio = mesDocs.filter((d) => selectedLibIds.includes(d.id));
+  const docsSelectionnesBiblio = selectedLibIds
+    .map((id) => mesDocs.find((d) => d.id === id))
+    .filter((d): d is Document => Boolean(d));
   const docsVipTransferablesLot = docsSelectionnesBiblio.filter(
     (d) => (d.is_vip_consultation || d.library_type === 'vip') && !permanentDocIds.includes(d.id) && !d.estImporte
   );
@@ -350,8 +360,12 @@ export default function EcranBibliotheque() {
         return;
       }
 
-      const lignes = valides.map(({ doc, res }, i) => `${i + 1}. ${doc.titre}\n${res.share_url}`);
-      const messageLot = `📚 Sélection de ${valides.length} documents sur cauZon :\n\n${lignes.join('\n\n')}`;
+      // Le 1er lien embarque `?n=N` pour que WhatsApp affiche la couverture du 1er document + le total de la sélection
+      const lignes = valides.map(({ doc, res }, i) => {
+        const url = i === 0 ? `${res.share_url}?n=${valides.length}` : res.share_url;
+        return `${i + 1}. ${doc.titre}\n${url}`;
+      });
+      const messageLot = `📚 Sélection de ${valides.length} cours sur cauZon :\n\n${lignes.join('\n\n')}`;
       let partageNatifEffectue = false;
 
       if (Platform.OS === 'web') {

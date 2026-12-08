@@ -584,9 +584,12 @@ export default function EcranAccueil() {
     return matchesCategory && matchesSearch && matchesFilter;
   });
 
-  // Calculs temps réel pour la sélection multiple (quota bibliothèque + montant N x 200 F + seuil VIP >= 4)
+  // Calculs temps réel pour la sélection multiple (préserve l'ordre de sélection pour l'aperçu du 1er document)
   const docsSelectionnes = useMemo(
-    () => documents.filter((d) => selectedDocIds.includes(d.id)),
+    () =>
+      selectedDocIds
+        .map((id) => documents.find((d) => d.id === id))
+        .filter((d): d is Document => Boolean(d)),
     [documents, selectedDocIds]
   );
   const docsAchetablesSelection = useMemo(
@@ -638,7 +641,15 @@ export default function EcranAccueil() {
         afficherToast(res.message || 'Impossible de générer le lien de partage.', 'Partage', 'erreur');
         return;
       }
-      const messagePartage = `📘 ${doc.titre} — Consulte ce document sur cauZon : ${res.share_url}`;
+      const extraitDesc = (doc.description || '').replace(/\s+/g, ' ').trim();
+      const descCourte = extraitDesc
+        ? extraitDesc.length > 90
+          ? `${extraitDesc.slice(0, 89).trimEnd()}…`
+          : extraitDesc
+        : '';
+      const messagePartage = descCourte
+        ? `📘 ${doc.titre}\n${descCourte}\n👉 ${res.share_url}`
+        : `📘 ${doc.titre} — Consulte ce cours sur cauZon :\n👉 ${res.share_url}`;
       let partageNatifEffectue = false;
       if (Platform.OS === 'web') {
         if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -647,8 +658,8 @@ export default function EcranAccueil() {
         if (typeof navigator !== 'undefined' && typeof (navigator as any).share === 'function') {
           try {
             await (navigator as any).share({
-              title: doc.titre,
-              text: `📘 ${doc.titre} — Consulte ce document sur cauZon`,
+              title: `${doc.titre} — cauZon`,
+              text: descCourte ? `📘 ${doc.titre} — ${descCourte}` : `📘 ${doc.titre} — Consulte ce cours sur cauZon`,
               url: res.share_url,
             });
             partageNatifEffectue = true;
@@ -657,7 +668,7 @@ export default function EcranAccueil() {
       } else {
         try {
           await Share.share({
-            title: doc.titre,
+            title: `${doc.titre} — cauZon`,
             message: messagePartage,
             url: res.share_url,
           });
@@ -788,10 +799,12 @@ export default function EcranAccueil() {
         return;
       }
 
-      const lignes = valides.map(
-        ({ doc, res }, index) => `${index + 1}. ${doc.titre}\n${res.share_url}`
-      );
-      const messageLot = `📚 Sélection de ${valides.length} documents sur cauZon :\n\n${lignes.join('\n\n')}`;
+      // Le 1er lien embarque `?n=N` pour que WhatsApp affiche la couverture du 1er document + le total de la sélection
+      const lignes = valides.map(({ doc, res }, index) => {
+        const url = index === 0 ? `${res.share_url}?n=${valides.length}` : res.share_url;
+        return `${index + 1}. ${doc.titre}\n${url}`;
+      });
+      const messageLot = `📚 Sélection de ${valides.length} cours sur cauZon :\n\n${lignes.join('\n\n')}`;
       let partageNatifEffectue = false;
 
       if (Platform.OS === 'web') {
