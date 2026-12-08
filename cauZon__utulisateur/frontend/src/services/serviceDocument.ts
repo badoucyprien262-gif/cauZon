@@ -984,8 +984,12 @@ export const televerserDocumentCloud = async (params: {
       };
     }
 
-    // 3. Envoyer le binaire PDF directement sur R2 privé
-    const putRes = await televerserBinaireVersR2(presign.uploadUrl, uploadBody);
+    // 3. Envoyer le binaire PDF directement sur R2 privé (avec repli serveur Web si bloqué CORS)
+    const putRes = await televerserBinaireVersR2(presign.uploadUrl, uploadBody, {
+      fileKey: presign.fileKey,
+      proxyUploadSupported: presign.proxyUploadSupported,
+      proxyMaxBytes: presign.proxyMaxBytes,
+    });
     if (!putRes.success) {
       return {
         success: false,

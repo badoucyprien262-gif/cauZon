@@ -670,12 +670,17 @@ export async function publierDocumentPosteur(
       };
     }
 
-    // Étape 2 : Envoi direct de la version unique principale vers R2 privé
+    // Étape 2 : Envoi direct de la version unique principale vers R2 privé (avec repli serveur Web si bloqué CORS)
     params.onProgress?.(52, 'Téléversement privé du PDF vers Cloudflare R2…');
     const putRes = await televerserBinaireVersR2(
       presign.uploadUrl,
       bytes || new Uint8Array(0),
-      localFileUriForDirectUpload ? { localFileUri: localFileUriForDirectUpload } : undefined
+      {
+        localFileUri: localFileUriForDirectUpload,
+        fileKey: presign.fileKey,
+        proxyUploadSupported: presign.proxyUploadSupported,
+        proxyMaxBytes: presign.proxyMaxBytes,
+      }
     );
     if (!putRes.success) {
       return {
@@ -713,7 +718,11 @@ export async function publierDocumentPosteur(
         fileSizeBytes: previewSizeBytes,
       });
       if (prevPresign.success && prevPresign.uploadUrl && prevPresign.fileKey) {
-        const prevPut = await televerserBinaireVersR2(prevPresign.uploadUrl, previewBytes);
+        const prevPut = await televerserBinaireVersR2(prevPresign.uploadUrl, previewBytes, {
+          fileKey: prevPresign.fileKey,
+          proxyUploadSupported: prevPresign.proxyUploadSupported,
+          proxyMaxBytes: prevPresign.proxyMaxBytes,
+        });
         if (prevPut.success) {
           const prevVerify = await verifierUploadR2(prevPresign.fileKey);
           if (

@@ -35,7 +35,7 @@ const supabaseAdmin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-device-fingerprint",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-device-fingerprint, x-cauzon-action, x-cauzon-file-key",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
@@ -83,6 +83,14 @@ async function sha256Hex(message: string): Promise<string> {
   return sha256HexBytes(new TextEncoder().encode(message));
 }
 
+function buildR2CanonicalUri(host: string, fileKey: string): string {
+  const encodedKey = encodeS3Path(fileKey);
+  if (R2_BUCKET_NAME && host.toLowerCase().startsWith(`${R2_BUCKET_NAME.toLowerCase()}.`)) {
+    return `/${encodedKey}`;
+  }
+  return `/${encodeRfc3986(R2_BUCKET_NAME)}/${encodedKey}`;
+}
+
 /**
  * Envoi direct serveur-à-serveur vers Cloudflare R2 privé (AWS SigV4 PUT).
  * Utilisé par `action: 'proxy_upload'` comme filet de secours Web/PWA (<= 18 Mo)
@@ -100,8 +108,7 @@ async function putObjectR2Direct(
   const service = "s3";
 
   const host = new URL(R2_ENDPOINT).host;
-  const encodedKey = encodeS3Path(fileKey);
-  const canonicalUri = `/${encodeRfc3986(R2_BUCKET_NAME)}/${encodedKey}`;
+  const canonicalUri = buildR2CanonicalUri(host, fileKey);
   const payloadHash = await sha256HexBytes(bytes);
 
   const canonicalHeaders =
@@ -170,8 +177,7 @@ async function genererUrlPresigneeR2(
   const region = "auto";
   const service = "s3";
   const host = new URL(R2_ENDPOINT).host;
-  const encodedKey = encodeS3Path(fileKey);
-  const canonicalUri = `/${encodeRfc3986(R2_BUCKET_NAME)}/${encodedKey}`;
+  const canonicalUri = buildR2CanonicalUri(host, fileKey);
 
   const credentialScope = `${dateStamp}/${region}/${service}/aws4_request`;
   const credential = `${R2_ACCESS_KEY_ID}/${credentialScope}`;
@@ -229,8 +235,15 @@ serve(async (req: Request): Promise<Response> => {
   if (req.method !== "POST") return json({ success: false, error: "Requête non autorisée." }, 405);
 
   try {
-    if (!R2_ACCESS_KEY_ID || !R2_SECRET_ACCESS_KEY || !R2_BUCKET_NAME) {
-      return json({ success: false, error: "Service temporairement indisponible. Réessayez plus tard." }, 503);
+    if (!R2_ENDPOINT || !R2_ACCESS_KEY_ID || !R2_SECRET_ACCESS_KEY || !R2_BUCKET_NAME) {
+      return json(
+        {
+          success: false,
+          code: "R2_NOT_CONFIGURED",
+          error: "Le stockage sécurisé R2 n'est pas configuré sur le serveur.",
+        },
+        503
+      );
     }
 
     // 1. Authentification (optionnelle pour aperçu public, stricte pour lecture complète / envoi)
@@ -291,10 +304,14 @@ serve(async (req: Request): Promise<Response> => {
     }
 
     // =========================================================================
-    // ACTION A-0 : REPLI UPLOAD SERVEUR-À-SERVEUR (`multipart/form-data` <= 18 Mo)
+    // ACTION A-0 : REPLI UPLOAD SERVEUR-À-SERVEUR (binaire brut ou multipart <= 18 Mo)
     // =========================================================================
     const reqContentType = (req.headers.get("content-type") || "").toLowerCase();
-    if (reqContentType.includes("multipart/form-data")) {
+    const headerAction = (req.headers.get("x-cauzon-action") || "").trim().toLowerCase();
+    const isRawProxyUpload = headerAction === "proxy_upload";
+    const isMultipartProxyUpload = reqContentType.includes("multipart/form-data");
+
+    if (isRawProxyUpload || isMultipartProxyUpload) {
       if (!user) {
         return json({ success: false, code: "UNAUTHENTICATED", error: "Connectez-vous pour envoyer un document." }, 401);
       }
@@ -309,31 +326,83 @@ serve(async (req: Request): Promise<Response> => {
         );
       }
 
-      const form = await req.formData();
-      const formAction = String(form.get("action") || "").toLowerCase();
-      if (formAction !== "proxy_upload") {
-        return json({ success: false, error: "Action multipart non reconnue." }, 400);
+      let proxyKey = "";
+      let pdfBytes: Uint8Array | null = null;
+
+      if (isRawProxyUpload) {
+        const rawHeaderKey = (req.headers.get("x-cauzon-file-key") || "").trim();
+        try {
+          proxyKey = decodeURIComponent(rawHeaderKey).replace(/^\/+/, "");
+        } catch (_) {
+          proxyKey = rawHeaderKey.replace(/^\/+/, "");
+        }
+
+        const declaredLength = Number(req.headers.get("content-length") || 0);
+        if (Number.isFinite(declaredLength) && declaredLength > MAX_PROXY_UPLOAD_BYTES) {
+          return json(
+            {
+              success: false,
+              code: "PROXY_SIZE_LIMIT",
+              error: "Ce fichier dépasse 18 Mo : vérifiez la règle CORS du bucket R2 pour l'envoi direct.",
+            },
+            413
+          );
+        }
+
+        const ownerAllowed =
+          isAdmin ||
+          proxyKey.startsWith(`posteurs/${user.id}/`) ||
+          proxyKey.startsWith(`previews/${user.id}/`) ||
+          proxyKey.startsWith(`personal/${user.id}/`);
+
+        if (!proxyKey || !ownerAllowed) {
+          return json({ success: false, code: "FORBIDDEN", error: "Clé de fichier non autorisée." }, 403);
+        }
+
+        pdfBytes = new Uint8Array(await req.arrayBuffer());
+      } else {
+        const form = await req.formData();
+        const formAction = String(form.get("action") || "").toLowerCase();
+        if (formAction !== "proxy_upload") {
+          return json({ success: false, code: "INVALID_ACTION", error: "Action multipart non reconnue." }, 400);
+        }
+
+        proxyKey = String(form.get("fileKey") || "").replace(/^\/+/, "");
+        const ownerAllowed =
+          isAdmin ||
+          proxyKey.startsWith(`posteurs/${user.id}/`) ||
+          proxyKey.startsWith(`previews/${user.id}/`) ||
+          proxyKey.startsWith(`personal/${user.id}/`);
+
+        if (!proxyKey || !ownerAllowed) {
+          return json({ success: false, code: "FORBIDDEN", error: "Clé de fichier non autorisée." }, 403);
+        }
+
+        const filePart = form.get("file");
+        if (!(filePart instanceof Blob)) {
+          return json({ success: false, code: "MISSING_FILE", error: "Fichier PDF manquant." }, 400);
+        }
+        if (filePart.size < 64) {
+          return json({ success: false, code: "INVALID_PDF", error: "Le fichier PDF est vide ou endommagé." }, 400);
+        }
+        if (filePart.size > MAX_PROXY_UPLOAD_BYTES) {
+          return json(
+            {
+              success: false,
+              code: "PROXY_SIZE_LIMIT",
+              error: "Ce fichier dépasse 18 Mo : vérifiez la règle CORS du bucket R2 pour l'envoi direct.",
+            },
+            413
+          );
+        }
+
+        pdfBytes = new Uint8Array(await filePart.arrayBuffer());
       }
 
-      const proxyKey = String(form.get("fileKey") || "").replace(/^\/+/, "");
-      const ownerAllowed =
-        isAdmin ||
-        proxyKey.startsWith(`posteurs/${user.id}/`) ||
-        proxyKey.startsWith(`previews/${user.id}/`) ||
-        proxyKey.startsWith(`personal/${user.id}/`);
-
-      if (!proxyKey || !ownerAllowed) {
-        return json({ success: false, code: "FORBIDDEN", error: "Clé de fichier non autorisée." }, 403);
-      }
-
-      const filePart = form.get("file");
-      if (!(filePart instanceof File)) {
-        return json({ success: false, code: "MISSING_FILE", error: "Fichier PDF manquant." }, 400);
-      }
-      if (filePart.size < 64) {
+      if (!pdfBytes || pdfBytes.byteLength < 64) {
         return json({ success: false, code: "INVALID_PDF", error: "Le fichier PDF est vide ou endommagé." }, 400);
       }
-      if (filePart.size > MAX_PROXY_UPLOAD_BYTES) {
+      if (pdfBytes.byteLength > MAX_PROXY_UPLOAD_BYTES) {
         return json(
           {
             success: false,
@@ -344,7 +413,6 @@ serve(async (req: Request): Promise<Response> => {
         );
       }
 
-      const pdfBytes = new Uint8Array(await filePart.arrayBuffer());
       const sig = new TextDecoder("latin1").decode(pdfBytes.subarray(0, 5));
       if (sig !== "%PDF-") {
         return json({ success: false, code: "INVALID_PDF", error: "Le fichier envoyé n'est pas un PDF valide." }, 400);
@@ -357,7 +425,10 @@ serve(async (req: Request): Promise<Response> => {
           {
             success: false,
             code: "R2_PROXY_PUT_FAILED",
-            error: "Le stockage sécurisé n'a pas pu enregistrer ce fichier pour le moment. Réessayez.",
+            r2Status: putDirect.status || 0,
+            error: putDirect.status
+              ? `Le stockage sécurisé a refusé l'enregistrement (R2 HTTP ${putDirect.status}). Vérifiez le bucket et les clés R2.`
+              : "Le stockage sécurisé n'a pas pu enregistrer ce fichier pour le moment. Réessayez.",
           },
           502
         );
@@ -553,6 +624,8 @@ serve(async (req: Request): Promise<Response> => {
         fileKey: targetKey,
         expiresAt: new Date(Date.now() + 600 * 1000).toISOString(),
         serverTimeIso: new Date().toISOString(),
+        proxyUploadSupported: true,
+        proxyMaxBytes: MAX_PROXY_UPLOAD_BYTES,
       });
     }
 

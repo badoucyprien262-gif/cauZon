@@ -45,6 +45,8 @@ export interface R2UploadPresignResult {
   fileKey?: string;
   expiresAt?: string;
   serverTimeIso?: string;
+  proxyUploadSupported?: boolean;
+  proxyMaxBytes?: number;
   code?: string;
   error?: string;
 }
@@ -386,15 +388,19 @@ function obtenirTailleBodyOctets(body: Blob | Uint8Array | ArrayBuffer): number 
 }
 
 /**
- * Repli serveur-à-serveur via `r2-signed-url` (`action: 'proxy_upload'`) pour Web/PWA
+ * Repli serveur-à-serveur via `r2-signed-url` (`proxy_upload`) pour Web/PWA
  * lorsque le navigateur bloque le PUT direct vers Cloudflare R2 (CORS / réseau filtré).
- * Limité aux PDF <= 18 Mo ; les gros fichiers jusqu'à 100 Mo passent par PUT direct R2.
+ * - Si `useRawBinary` est vrai (Edge Function à jour), envoie le PDF en binaire brut
+ *   sans surcoût RAM `FormData`.
+ * - Sinon, utilise `multipart/form-data` pour rester compatible avec l'ancienne version.
  */
 async function televerserViaProxyR2(
   fileKey: string,
   body: Blob | Uint8Array | ArrayBuffer,
-  contentType: string = 'application/pdf'
-): Promise<{ success: boolean; code?: string; error?: string }> {
+  contentType: string = 'application/pdf',
+  useRawBinary: boolean = false,
+  _retryAfterDeviceRegister: boolean = false
+): Promise<{ success: boolean; status?: number; code?: string; error?: string; rawEdgeError?: string }> {
   try {
     const { headers } = await getAuthAndDeviceHeaders();
     const proxyHeaders: Record<string, string> = {};
@@ -402,16 +408,24 @@ async function televerserViaProxyR2(
     if (headers['apikey']) proxyHeaders['apikey'] = headers['apikey'];
     if (headers['x-device-fingerprint']) proxyHeaders['x-device-fingerprint'] = headers['x-device-fingerprint'];
 
-    const blob =
-      typeof Blob !== 'undefined' && body instanceof Blob
-        ? body
-        : new Blob([body as any], { type: contentType });
-
-    const fd = new FormData();
-    fd.append('action', 'proxy_upload');
-    fd.append('fileKey', fileKey);
-    fd.append('contentType', contentType);
-    fd.append('file', blob, fileKey.split('/').pop() || 'document.pdf');
+    let requestBody: any;
+    if (useRawBinary) {
+      proxyHeaders['Content-Type'] = contentType;
+      proxyHeaders['x-cauzon-action'] = 'proxy_upload';
+      proxyHeaders['x-cauzon-file-key'] = encodeURIComponent(fileKey);
+      requestBody = body;
+    } else {
+      const blob =
+        typeof Blob !== 'undefined' && body instanceof Blob
+          ? body
+          : new Blob([body as any], { type: contentType });
+      const fd = new FormData();
+      fd.append('action', 'proxy_upload');
+      fd.append('fileKey', fileKey);
+      fd.append('contentType', contentType);
+      fd.append('file', blob, fileKey.split('/').pop() || 'document.pdf');
+      requestBody = fd;
+    }
 
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timeoutId = controller ? setTimeout(() => controller.abort(), 120000) : null;
@@ -419,32 +433,56 @@ async function televerserViaProxyR2(
       const res = await fetch(R2_SIGNED_URL_FUNCTION, {
         method: 'POST',
         headers: proxyHeaders,
-        body: fd,
+        body: requestBody,
         signal: controller?.signal,
       });
       if (timeoutId) clearTimeout(timeoutId);
-      const data = await res.json().catch(() => ({}));
+      const data = (await res.json().catch(() => ({}))) as {
+        success?: boolean;
+        code?: string;
+        error?: string;
+        r2Status?: number;
+      };
+
       if (!res.ok || !data?.success) {
+        if (data?.code === 'DEVICE_NOT_ACTIVE' && !_retryAfterDeviceRegister) {
+          const registered = await tenterEnregistrementAppareilSilencieux();
+          if (registered) {
+            return televerserViaProxyR2(fileKey, body, contentType, useRawBinary, true);
+          }
+        }
+        const detailServeur = data?.error || `Erreur serveur HTTP ${res.status}`;
+        const codeServeur = data?.code || `PROXY_HTTP_${res.status}`;
         return {
           success: false,
-          code: data?.code || `PROXY_HTTP_${res.status}`,
-          error: data?.error || "L'envoi sécurisé du document n'a pas pu aboutir.",
+          status: res.status,
+          code: codeServeur,
+          rawEdgeError: data?.error,
+          error:
+            res.status === 502 && data?.r2Status
+              ? `${detailServeur} (code ${codeServeur}).`
+              : `${detailServeur} (${codeServeur}, HTTP ${res.status}).`,
         };
       }
-      return { success: true };
+      return { success: true, status: res.status };
     } catch (err: any) {
       if (timeoutId) clearTimeout(timeoutId);
+      const isAbort = err?.name === 'AbortError';
       return {
         success: false,
-        code: err?.name === 'AbortError' ? 'PROXY_TIMEOUT' : 'PROXY_NETWORK_ERROR',
-        error: "Connexion interrompue pendant l'envoi sécurisé du document.",
+        status: 0,
+        code: isAbort ? 'PROXY_TIMEOUT' : 'PROXY_NETWORK_ERROR',
+        error: isAbort
+          ? "L'envoi via le relais sécurisé a expiré (délai dépassé). Réessayez avec une connexion plus stable."
+          : `Le relais d'envoi sécurisé (r2-signed-url) est injoignable (${err?.message || 'coupure réseau ou rejet préflight'}).`,
       };
     }
-  } catch (_) {
+  } catch (err: any) {
     return {
       success: false,
+      status: 0,
       code: 'PROXY_ERROR',
-      error: "Impossible de finaliser l'envoi sécurisé du document.",
+      error: `Impossible de préparer l'envoi sécurisé du document (${err?.message || 'erreur interne'}).`,
     };
   }
 }
@@ -452,7 +490,13 @@ async function televerserViaProxyR2(
 export async function televerserBinaireVersR2(
   uploadUrl: string,
   body: Blob | Uint8Array | ArrayBuffer,
-  options?: { localFileUri?: string; contentType?: string; fileKey?: string }
+  options?: {
+    localFileUri?: string;
+    contentType?: string;
+    fileKey?: string;
+    proxyUploadSupported?: boolean;
+    proxyMaxBytes?: number;
+  }
 ): Promise<{ success: boolean; code?: string; error?: string }> {
   const contentType = options?.contentType || 'application/pdf';
 
@@ -493,8 +537,16 @@ export async function televerserBinaireVersR2(
 
   let lastStatus = 0;
   let lastErr: any = null;
+  let r2OriginForLog = '';
+  let r2BucketForLog = '';
+  try {
+    const parsedUrl = new URL(uploadUrl);
+    r2OriginForLog = parsedUrl.origin;
+    r2BucketForLog = parsedUrl.pathname.replace(/^\/+/, '').split('/')[0] || '';
+  } catch (_) {}
 
   for (let attempt = 0; attempt < 2; attempt++) {
+    const attemptStart = Date.now();
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timeoutId = controller ? setTimeout(() => controller.abort(), 180000) : null;
     try {
@@ -521,11 +573,17 @@ export async function televerserBinaireVersR2(
     } catch (err: any) {
       if (timeoutId) clearTimeout(timeoutId);
       lastErr = err;
-      try {
-        const u = new URL(uploadUrl);
-        const bucketSeg = u.pathname.replace(/^\/+/, '').split('/')[0] || '';
-        console.warn(`[serviceR2] PUT direct échoué (${u.origin}/${bucketSeg}, essai ${attempt + 1}) :`, err?.message || err);
-      } catch (_) {}
+      const elapsedMs = Date.now() - attemptStart;
+      console.warn(
+        `[serviceR2] PUT direct échoué (${r2OriginForLog}/${r2BucketForLog}, essai ${attempt + 1}, ${elapsedMs}ms) :`,
+        err?.message || err
+      );
+      // Un rejet CORS/preflight échoue quasi instantanément (< 2.5s) : inutile de réessayer un 2e PUT identique,
+      // basculer immédiatement sur le relais serveur `proxy_upload`.
+      const isOnlineNow = typeof navigator === 'undefined' || navigator.onLine !== false;
+      if (attempt === 0 && isOnlineNow && err?.name !== 'AbortError' && elapsedMs < 2500) {
+        break;
+      }
     }
 
     if (attempt === 0) {
@@ -536,16 +594,62 @@ export async function televerserBinaireVersR2(
   const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
   const isAbort = lastErr?.name === 'AbortError';
 
-  // Filet de secours automatique Web/PWA : si le navigateur bloque le PUT direct R2 (CORS/réseau filtré)
-  // et que le fichier fait <= 18 Mo, basculer silencieusement sur l'upload serveur-à-serveur `proxy_upload`.
+  // Filet de secours automatique Web/PWA : si le navigateur bloque le PUT direct R2 (CORS/réseau filtré),
+  // basculer sur l'upload serveur-à-serveur `proxy_upload` et remonter son diagnostic exact en cas d'échec.
   if (!isOffline && !isAbort && lastStatus === 0) {
-    const resolvedKey = options?.fileKey || extraireFileKeyDepuisUploadUrl(uploadUrl);
+    const resolvedKey = (options?.fileKey || extraireFileKeyDepuisUploadUrl(uploadUrl)).replace(/^\/+/, '');
     const bodySize = obtenirTailleBodyOctets(body);
-    if (resolvedKey && bodySize > 0 && bodySize <= MAX_WEB_PROXY_UPLOAD_BYTES) {
-      const proxyRes = await televerserViaProxyR2(resolvedKey, body, contentType);
+    const maxProxyBytes = options?.proxyMaxBytes || MAX_WEB_PROXY_UPLOAD_BYTES;
+
+    if (bodySize > maxProxyBytes) {
+      const tailleMo = (bodySize / (1024 * 1024)).toFixed(1);
+      const maxMo = Math.round(maxProxyBytes / (1024 * 1024));
+      return {
+        success: false,
+        code: 'CORS_FILE_TOO_LARGE_FOR_PROXY',
+        error: `Envoi direct vers R2 bloqué par le navigateur (CORS/réseau) et ce PDF (${tailleMo} Mo) dépasse la limite du relais serveur (${maxMo} Mo). Vérifiez la règle CORS du bucket R2 (${r2BucketForLog || 'privé'}).`,
+      };
+    }
+
+    if (resolvedKey && bodySize > 0) {
+      const useRawBinary = options?.proxyUploadSupported === true;
+      const proxyRes = await televerserViaProxyR2(resolvedKey, body, contentType, useRawBinary);
       if (proxyRes.success) {
         return { success: true };
       }
+
+      console.warn('[serviceR2] Repli proxy_upload échoué :', {
+        origin: r2OriginForLog,
+        bucket: r2BucketForLog,
+        fileKey: resolvedKey,
+        bodySize,
+        useRawBinary,
+        status: proxyRes.status,
+        code: proxyRes.code,
+        error: proxyRes.error,
+      });
+
+      // Ancienne version de `r2-signed-url` encore déployée (ne connaît pas `proxy_upload` → répond 400 "Document introuvable.")
+      if (
+        proxyRes.status === 400 &&
+        (!proxyRes.code || proxyRes.code === 'PROXY_HTTP_400') &&
+        /document introuvable/i.test(proxyRes.rawEdgeError || '')
+      ) {
+        return {
+          success: false,
+          code: 'PROXY_NOT_DEPLOYED_AND_CORS_BLOCKED',
+          error:
+            "Le navigateur bloque l'envoi direct vers R2 (CORS) et le relais serveur `r2-signed-url` n'est pas encore à jour sur Supabase (HTTP 400). Redéployez `r2-signed-url` ou vérifiez la règle CORS du bucket R2.",
+        };
+      }
+
+      return {
+        success: false,
+        code: proxyRes.code || 'PROXY_UPLOAD_FAILED',
+        error:
+          proxyRes.error ||
+          "L'envoi sécurisé via le relais serveur a échoué après blocage CORS/réseau sur R2.",
+      };
     }
   }
 
