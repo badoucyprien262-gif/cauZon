@@ -626,11 +626,38 @@ serve(async (req: Request) => {
       const r2Put = await putObjectR2Public(objectKey, imageBytes, validation.mime);
       if (r2Put.ok) {
         const coverUrl = `${R2_COVERS_PUBLIC_URL}/${objectKey}`;
+        let publicUrlVerified = true;
+        try {
+          const headCtrl = new AbortController();
+          const headTimer = setTimeout(() => headCtrl.abort(), 4000);
+          const headRes = await fetch(coverUrl, { method: "HEAD", signal: headCtrl.signal });
+          clearTimeout(headTimer);
+          if (headRes.status === 403 || headRes.status === 404) {
+            const detail = `bucket=${R2_COVERS_BUCKET_NAME} publicUrl=${coverUrl} headStatus=${headRes.status}`;
+            console.error("[upload-cover] URL publique R2 inaccessible après PUT :", detail);
+            return json(
+              {
+                success: false,
+                code: "R2_COVER_PUBLIC_URL_MISMATCH",
+                stage: "verify_public_url",
+                r2Status: headRes.status,
+                detail,
+                message: `Couverture déposée sur ${R2_COVERS_BUCKET_NAME}, mais l'URL publique répond HTTP ${headRes.status}. Vérifiez le secret R2_COVERS_PUBLIC_URL et l'accès public du compartiment ${R2_COVERS_BUCKET_NAME}.`,
+              },
+              502
+            );
+          }
+          publicUrlVerified = headRes.ok;
+        } catch (_) {
+          // Micro-timeout réseau sur la sonde HEAD : ne pas bloquer un PUT R2 déjà confirmé
+          publicUrlVerified = false;
+        }
         return json({
           success: true,
           coverUrl,
           coverKey: objectKey,
           storageProvider: "r2_public",
+          publicUrlVerified,
           mimeType: validation.mime,
           sizeBytes: imageBytes.length,
         });

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   StyleSheet,
   Text,
@@ -834,12 +834,27 @@ function MiniaturePublicationPosteur({ coverUrl, couleurs }: { coverUrl?: string
   const [attempt, setAttempt] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
+  const attemptRef = useRef(0);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cleanUrlRef = useRef(cleanUrl);
+  cleanUrlRef.current = cleanUrl;
 
   useEffect(() => {
+    if (retryTimerRef.current) {
+      clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+    attemptRef.current = 0;
     setAttempt(0);
     setLoaded(false);
     setFailed(false);
   }, [cleanUrl]);
+
+  useEffect(() => {
+    return () => {
+      if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+    };
+  }, []);
 
   const effectiveUri =
     !isValid
@@ -848,13 +863,30 @@ function MiniaturePublicationPosteur({ coverUrl, couleurs }: { coverUrl?: string
       ? cleanUrl
       : `${cleanUrl}${cleanUrl.includes('?') ? '&' : '?'}_r=${attempt}`;
 
-  const handleError = () => {
-    if (attempt < 2) {
-      setTimeout(() => setAttempt((n) => n + 1), attempt === 0 ? 1500 : 4000);
+  const handleLoad = useCallback(() => {
+    setLoaded(true);
+    setFailed(false);
+  }, []);
+
+  const handleError = useCallback(() => {
+    if (retryTimerRef.current) {
+      clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+    const curr = attemptRef.current;
+    const online = Platform.OS !== 'web' || typeof navigator === 'undefined' || navigator.onLine !== false;
+    if (online && curr < 2) {
+      retryTimerRef.current = setTimeout(() => {
+        attemptRef.current = curr + 1;
+        setAttempt(curr + 1);
+      }, curr === 0 ? 1500 : 4000);
     } else {
+      if (Platform.OS === 'web' && cleanUrlRef.current) {
+        console.warn('[EcranEspacePosteur] Échec chargement couverture :', cleanUrlRef.current);
+      }
       setFailed(true);
     }
-  };
+  }, []);
 
   return (
     <>
@@ -862,14 +894,38 @@ function MiniaturePublicationPosteur({ coverUrl, couleurs }: { coverUrl?: string
         <Ionicons name="document-text" size={36} color={couleurs.primaire} />
       )}
       {isValid && !failed && effectiveUri ? (
-        <Image
-          key={`${cleanUrl}_${attempt}`}
-          source={{ uri: effectiveUri }}
-          style={[StyleSheet.absoluteFill as any, !loaded && { opacity: 0 }]}
-          resizeMode="cover"
-          onLoad={() => setLoaded(true)}
-          onError={handleError}
-        />
+        Platform.OS === 'web' ? (
+          React.createElement('img', {
+            key: `${cleanUrl}_${attempt}`,
+            src: effectiveUri,
+            alt: 'Couverture',
+            loading: 'eager',
+            decoding: 'async',
+            referrerPolicy: 'no-referrer',
+            draggable: false,
+            onLoad: handleLoad,
+            onError: handleError,
+            style: {
+              position: 'absolute',
+              inset: 0,
+              width: '100%',
+              height: '100%',
+              objectFit: 'cover',
+              display: 'block',
+              opacity: loaded ? 1 : 0,
+              transition: 'opacity 140ms ease-out',
+            },
+          })
+        ) : (
+          <Image
+            key={`${cleanUrl}_${attempt}`}
+            source={{ uri: effectiveUri }}
+            style={[StyleSheet.absoluteFill as any, !loaded && { opacity: 0 }]}
+            resizeMode="cover"
+            onLoad={handleLoad}
+            onError={handleError}
+          />
+        )
       ) : null}
     </>
   );

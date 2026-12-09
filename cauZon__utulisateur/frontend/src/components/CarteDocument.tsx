@@ -1,4 +1,4 @@
-import React, { useRef, useState, useEffect } from 'react';
+import React, { useRef, useState, useEffect, useCallback } from 'react';
 import {
   StyleSheet,
   Text,
@@ -77,6 +77,7 @@ export default function CarteDocument({
       clearTimeout(coverRetryTimerRef.current);
       coverRetryTimerRef.current = null;
     }
+    coverAttemptRef.current = 0;
     setCoverAttempt(0);
     setCoverLoaded(false);
     setCoverFailed(false);
@@ -86,7 +87,8 @@ export default function CarteDocument({
   useEffect(() => {
     if (estEnLigne && coverFailed && hasValidCoverUrl) {
       setCoverFailed(false);
-      setCoverAttempt((n) => n + 1);
+      coverAttemptRef.current += 1;
+      setCoverAttempt(coverAttemptRef.current);
     }
   }, [estEnLigne, coverFailed, hasValidCoverUrl]);
 
@@ -107,21 +109,39 @@ export default function CarteDocument({
     return `${rawCoverUrl}${sep}_r=${coverAttempt}`;
   })();
 
-  const handleCoverError = () => {
+  const coverAttemptRef = useRef(0);
+  const estEnLigneRef = useRef(estEnLigne);
+  const rawCoverUrlRef = useRef(rawCoverUrl);
+  estEnLigneRef.current = estEnLigne;
+  rawCoverUrlRef.current = rawCoverUrl;
+
+  const handleCoverLoad = useCallback(() => {
+    setCoverLoaded(true);
+    setCoverFailed(false);
+  }, []);
+
+  const handleCoverError = useCallback(() => {
     if (coverRetryTimerRef.current) {
       clearTimeout(coverRetryTimerRef.current);
       coverRetryTimerRef.current = null;
     }
-    const online = estEnLigne !== false && (Platform.OS !== 'web' || typeof navigator === 'undefined' || navigator.onLine !== false);
-    if (online && coverAttempt < 2) {
-      const delayMs = coverAttempt === 0 ? 1500 : 4000;
+    const online =
+      estEnLigneRef.current !== false &&
+      (Platform.OS !== 'web' || typeof navigator === 'undefined' || navigator.onLine !== false);
+    const currentAttempt = coverAttemptRef.current;
+    if (online && currentAttempt < 2) {
+      const delayMs = currentAttempt === 0 ? 1500 : 4000;
       coverRetryTimerRef.current = setTimeout(() => {
-        setCoverAttempt((prev) => prev + 1);
+        coverAttemptRef.current = currentAttempt + 1;
+        setCoverAttempt(currentAttempt + 1);
       }, delayMs);
     } else {
+      if (Platform.OS === 'web' && rawCoverUrlRef.current) {
+        console.warn('[CarteDocument] Échec chargement couverture :', rawCoverUrlRef.current);
+      }
       setCoverFailed(true);
     }
-  };
+  }, []);
 
   const isVipUser = estVip || estAbonneVIP;
   const aCreditsVip = isVipUser && creditsAbonnementRestants > 0;
@@ -288,17 +308,41 @@ export default function CarteDocument({
             </View>
           )}
           {hasValidCoverUrl && !coverFailed && coverUriEffective ? (
-            <Image
-              key={`${rawCoverUrl}_${coverAttempt}`}
-              source={{ uri: coverUriEffective }}
-              style={[
-                styles.imageMiniature,
-                !coverLoaded && { position: 'absolute', opacity: 0 },
-              ]}
-              resizeMode="cover"
-              onLoad={() => setCoverLoaded(true)}
-              onError={handleCoverError}
-            />
+            Platform.OS === 'web' ? (
+              React.createElement('img', {
+                key: `${rawCoverUrl}_${coverAttempt}`,
+                src: coverUriEffective,
+                alt: document.titre || 'Couverture',
+                loading: 'eager',
+                decoding: 'async',
+                referrerPolicy: 'no-referrer',
+                draggable: false,
+                onLoad: handleCoverLoad,
+                onError: handleCoverError,
+                style: {
+                  position: 'absolute',
+                  inset: 0,
+                  width: '100%',
+                  height: '100%',
+                  objectFit: 'cover',
+                  display: 'block',
+                  opacity: coverLoaded ? 1 : 0,
+                  transition: 'opacity 140ms ease-out',
+                },
+              })
+            ) : (
+              <Image
+                key={`${rawCoverUrl}_${coverAttempt}`}
+                source={{ uri: coverUriEffective }}
+                style={[
+                  styles.imageMiniature,
+                  !coverLoaded && { position: 'absolute', opacity: 0 },
+                ]}
+                resizeMode="cover"
+                onLoad={handleCoverLoad}
+                onError={handleCoverError}
+              />
+            )
           ) : null}
 
           {/* Coche de sélection multiple */}

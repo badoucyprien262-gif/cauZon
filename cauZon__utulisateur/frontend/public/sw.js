@@ -18,8 +18,6 @@
  */
 
 const CACHE_SHELL_NAME = '__CAUZON_SW_VERSION__';
-const CACHE_COVERS_NAME = 'cauzon-public-covers-v1';
-const PUBLIC_R2_COVERS_HOST = 'pub-921156881e4c40c69c49e96f83c127a4.r2.dev';
 
 const ASSETS_APP_SHELL = [
   '/',
@@ -46,13 +44,13 @@ self.addEventListener('install', (event) => {
   self.skipWaiting();
 });
 
-// ─── 2. Activation : purge stricte des anciens caches (et de l'ancien cache PDF SW) ─
+// ─── 2. Activation : purge stricte des anciens caches (y compris ancien cache PDF/couvertures SW) ─
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
       Promise.all(
         keys.map((key) => {
-          if (key !== CACHE_SHELL_NAME && key !== CACHE_COVERS_NAME) {
+          if (key !== CACHE_SHELL_NAME) {
             return caches.delete(key);
           }
           return Promise.resolve();
@@ -83,10 +81,13 @@ self.addEventListener('fetch', (event) => {
 
   if (!url.protocol.startsWith('http')) return;
 
-  // 🚫 A. INTERDICTION ABSOLUE de cacher Supabase, R2 privé, API serverless ou PDFs
+  // 🚫 A. INTERDICTION ABSOLUE de cacher Supabase, R2 privé, API serverless, PDFs ou couvertures R2 cross-origin
+  // (Les couvertures *.r2.dev disposent déjà de `Cache-Control: public, max-age=31536000, immutable`,
+  //  géré nativement par le cache HTTP du navigateur sans piège `no-cors` / réponse opaque dans le SW.)
   const isForbiddenForSwCache =
     url.hostname.endsWith('.supabase.co') ||
     url.hostname.includes('r2.cloudflarestorage.com') ||
+    url.hostname.endsWith('.r2.dev') ||
     url.pathname.startsWith('/api/') ||
     url.pathname.includes('/storage/v1/object/') ||
     url.pathname.includes('/functions/v1/') ||
@@ -97,34 +98,7 @@ self.addEventListener('fetch', (event) => {
     (request.headers.get('accept') || '').includes('application/pdf');
 
   if (isForbiddenForSwCache) {
-    // Laisser passer directement au réseau (zéro interception, zéro cache partagé)
-    return;
-  }
-
-  // 🖼️ B. Couvertures publiques R2 (immutable, sans données privées) : Cache-First résilient
-  const isPublicR2Cover =
-    (url.hostname === PUBLIC_R2_COVERS_HOST || url.hostname.endsWith('.r2.dev')) &&
-    url.pathname.startsWith('/covers/');
-  if (isPublicR2Cover) {
-    event.respondWith(
-      caches.open(CACHE_COVERS_NAME).then(async (cache) => {
-        const cached = await cache.match(request);
-        if (cached) return cached;
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 9000);
-        try {
-          const response = await fetch(request, { signal: controller.signal });
-          clearTimeout(timeoutId);
-          if (response && response.ok) {
-            cache.put(request, response.clone()).catch(() => {});
-          }
-          return response;
-        } catch (_) {
-          clearTimeout(timeoutId);
-          return Response.error();
-        }
-      })
-    );
+    // Laisser passer directement au réseau / cache HTTP natif (zéro interception SW)
     return;
   }
 
