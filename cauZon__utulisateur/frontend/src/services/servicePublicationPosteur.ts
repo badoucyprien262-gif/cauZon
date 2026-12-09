@@ -22,6 +22,7 @@ import {
   verifierUploadR2,
 } from './serviceR2';
 import { invaliderCacheAccueil } from './serviceDocument';
+import { verifierConnexionReseauRapide } from './serviceReseau';
 
 export const MAX_COVER_BYTES = TAILLE_MAX_COUVERTURE_MO * 1024 * 1024;
 // Au-delà de 35 Mo sur mobile natif, évite de charger tout le PDF en Base64 JS (évite les OOM Android)
@@ -508,7 +509,8 @@ async function televerserCouvertureSecurisee(
   knownFileSize?: number | null
 ): Promise<{ ok: boolean; coverUrl?: string; message?: string }> {
   try {
-    if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.onLine === false) {
+    const enLigne = await verifierConnexionReseauRapide();
+    if (!enLigne) {
       return {
         ok: false,
         message: "Vous semblez hors-ligne. Reconnectez-vous à Internet pour envoyer la couverture.",

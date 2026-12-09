@@ -632,7 +632,7 @@ serve(async (req: Request) => {
           const headTimer = setTimeout(() => headCtrl.abort(), 4000);
           const headRes = await fetch(coverUrl, { method: "HEAD", signal: headCtrl.signal });
           clearTimeout(headTimer);
-          if (headRes.status === 403 || headRes.status === 404) {
+          if (headRes.status >= 400) {
             const detail = `bucket=${R2_COVERS_BUCKET_NAME} publicUrl=${coverUrl} headStatus=${headRes.status}`;
             console.error("[upload-cover] URL publique R2 inaccessible après PUT :", detail);
             return json(
@@ -642,7 +642,7 @@ serve(async (req: Request) => {
                 stage: "verify_public_url",
                 r2Status: headRes.status,
                 detail,
-                message: `Couverture déposée sur ${R2_COVERS_BUCKET_NAME}, mais l'URL publique répond HTTP ${headRes.status}. Vérifiez le secret R2_COVERS_PUBLIC_URL et l'accès public du compartiment ${R2_COVERS_BUCKET_NAME}.`,
+                message: `Couverture déposée sur ${R2_COVERS_BUCKET_NAME}, mais l'URL publique répond HTTP ${headRes.status}. Activez Public Development URL sur ${R2_COVERS_BUCKET_NAME} et vérifiez le secret R2_COVERS_PUBLIC_URL.`,
               },
               502
             );

@@ -69,7 +69,7 @@ const formaterDateCourte = (iso?: string | null) => {
 };
 
 export default function EcranEspacePosteur() {
-  const { couleurs, utilisateur, estConnecteGoogle, nomUtilisateur, photoProfil, definirPhotoProfilLocale, afficherToast } = useApp();
+  const { couleurs, utilisateur, estConnecteGoogle, nomUtilisateur, photoProfil, definirPhotoProfilLocale, afficherToast, estEnLigne } = useApp();
   const styles = getStyles(couleurs);
   const navigation = useNavigation<any>();
   const retour = useCallback(() => {
@@ -727,7 +727,7 @@ export default function EcranEspacePosteur() {
                     accessibilityLabel={`Ouvrir ${doc.titre}`}
                   >
                     <View style={styles.couverture}>
-                      <MiniaturePublicationPosteur coverUrl={doc.cover_url} couleurs={couleurs} />
+                      <MiniaturePublicationPosteur coverUrl={doc.cover_url} couleurs={couleurs} estEnLigne={estEnLigne} />
                       <View
                         style={[
                           styles.badgeNature,
@@ -739,7 +739,7 @@ export default function EcranEspacePosteur() {
                       <TouchableOpacity
                         style={styles.btnSupprDoc}
                         onPress={(e) => {
-                          e.stopPropagation();
+                          e?.stopPropagation?.();
                           setDocASupprimer(doc);
                         }}
                         accessibilityLabel="Retirer du catalogue"
@@ -828,7 +828,15 @@ export default function EcranEspacePosteur() {
   );
 }
 
-function MiniaturePublicationPosteur({ coverUrl, couleurs }: { coverUrl?: string | null; couleurs: any }) {
+function MiniaturePublicationPosteur({
+  coverUrl,
+  couleurs,
+  estEnLigne = true,
+}: {
+  coverUrl?: string | null;
+  couleurs: any;
+  estEnLigne?: boolean;
+}) {
   const cleanUrl = (coverUrl || '').trim();
   const isValid = Boolean(cleanUrl && (cleanUrl.startsWith('https://') || cleanUrl.startsWith('http://')));
   const [attempt, setAttempt] = useState(0);
@@ -837,7 +845,9 @@ function MiniaturePublicationPosteur({ coverUrl, couleurs }: { coverUrl?: string
   const attemptRef = useRef(0);
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cleanUrlRef = useRef(cleanUrl);
+  const estEnLigneRef = useRef(estEnLigne);
   cleanUrlRef.current = cleanUrl;
+  estEnLigneRef.current = estEnLigne;
 
   useEffect(() => {
     if (retryTimerRef.current) {
@@ -849,6 +859,14 @@ function MiniaturePublicationPosteur({ coverUrl, couleurs }: { coverUrl?: string
     setLoaded(false);
     setFailed(false);
   }, [cleanUrl]);
+
+  useEffect(() => {
+    if (estEnLigne && failed && isValid) {
+      setFailed(false);
+      attemptRef.current += 1;
+      setAttempt(attemptRef.current);
+    }
+  }, [estEnLigne, failed, isValid]);
 
   useEffect(() => {
     return () => {
@@ -874,7 +892,9 @@ function MiniaturePublicationPosteur({ coverUrl, couleurs }: { coverUrl?: string
       retryTimerRef.current = null;
     }
     const curr = attemptRef.current;
-    const online = Platform.OS !== 'web' || typeof navigator === 'undefined' || navigator.onLine !== false;
+    const online =
+      estEnLigneRef.current !== false &&
+      (Platform.OS !== 'web' || typeof navigator === 'undefined' || navigator.onLine !== false);
     if (online && curr < 2) {
       retryTimerRef.current = setTimeout(() => {
         attemptRef.current = curr + 1;
