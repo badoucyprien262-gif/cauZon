@@ -73,6 +73,84 @@ let cachePromoMemoire: any | null = (() => {
 
 let promessePrechargementAccueil: Promise<any> | null = null;
 
+type EvenementCacheAccueil =
+  | { type: 'remove'; documentId: string }
+  | { type: 'invalidate' };
+
+const ecouteursCacheAccueil = new Set<(evt: EvenementCacheAccueil) => void>();
+
+export const abonnerCacheAccueil = (listener: (evt: EvenementCacheAccueil) => void): (() => void) => {
+  ecouteursCacheAccueil.add(listener);
+  return () => {
+    ecouteursCacheAccueil.delete(listener);
+  };
+};
+
+const notifierCacheAccueil = (evt: EvenementCacheAccueil) => {
+  ecouteursCacheAccueil.forEach((fn) => {
+    try {
+      fn(evt);
+    } catch (_) {}
+  });
+};
+
+/**
+ * Retire immédiatement un document supprimé du cache mémoire, du cache disque
+ * (`localStorage` / `AsyncStorage`) et notifie instantanément le fil d'actualité.
+ */
+export const retirerDocumentDuCacheAccueil = (documentId: string): void => {
+  if (!documentId) return;
+  if (Array.isArray(cacheCatalogueMemoire)) {
+    cacheCatalogueMemoire = cacheCatalogueMemoire.filter((d) => d?.id !== documentId);
+    sauvegarderCacheAccueilDisque({
+      documents: cacheCatalogueMemoire,
+      annonces: cacheAnnoncesMemoire || [],
+      promoConfig: cachePromoMemoire || null,
+    });
+  } else {
+    // Mettre à jour aussi le disque même si la mémoire n'avait pas encore été hydratée
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const raw = localStorage.getItem(CLE_CACHE_ACCUEIL);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed.documents)) {
+            parsed.documents = parsed.documents.filter((d: any) => d?.id !== documentId);
+            localStorage.setItem(CLE_CACHE_ACCUEIL, JSON.stringify({ ...parsed, timestamp: Date.now() }));
+          }
+        }
+      }
+    } catch (_) {}
+    AsyncStorage.getItem(CLE_CACHE_ACCUEIL)
+      .then((raw) => {
+        if (!raw) return;
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed.documents)) {
+          parsed.documents = parsed.documents.filter((d: any) => d?.id !== documentId);
+          return AsyncStorage.setItem(CLE_CACHE_ACCUEIL, JSON.stringify({ ...parsed, timestamp: Date.now() }));
+        }
+      })
+      .catch(() => {});
+  }
+  notifierCacheAccueil({ type: 'remove', documentId });
+};
+
+/**
+ * Invalide le cache du fil d'actualité (ex. juste après une nouvelle publication posteur)
+ * et déclenche une revalidation réseau immédiate dans `EcranAccueil`.
+ */
+export const invaliderCacheAccueil = (): void => {
+  cacheCatalogueMemoire = null;
+  promessePrechargementAccueil = null;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(CLE_CACHE_ACCUEIL);
+    }
+  } catch (_) {}
+  AsyncStorage.removeItem(CLE_CACHE_ACCUEIL).catch(() => {});
+  notifierCacheAccueil({ type: 'invalidate' });
+};
+
 function base64ToUint8Array(base64: string): Uint8Array {
   const binaryString = atob(base64);
   const bytes = new Uint8Array(binaryString.length);

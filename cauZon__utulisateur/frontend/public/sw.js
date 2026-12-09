@@ -101,17 +101,28 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 🖼️ B. Couvertures publiques R2 (immutable, sans données privées) : Cache-First
-  if (url.hostname === PUBLIC_R2_COVERS_HOST && url.pathname.startsWith('/covers/')) {
+  // 🖼️ B. Couvertures publiques R2 (immutable, sans données privées) : Cache-First résilient
+  const isPublicR2Cover =
+    (url.hostname === PUBLIC_R2_COVERS_HOST || url.hostname.endsWith('.r2.dev')) &&
+    url.pathname.startsWith('/covers/');
+  if (isPublicR2Cover) {
     event.respondWith(
       caches.open(CACHE_COVERS_NAME).then(async (cache) => {
         const cached = await cache.match(request);
         if (cached) return cached;
-        const response = await fetch(request);
-        if (response && response.ok) {
-          cache.put(request, response.clone()).catch(() => {});
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 9000);
+        try {
+          const response = await fetch(request, { signal: controller.signal });
+          clearTimeout(timeoutId);
+          if (response && response.ok) {
+            cache.put(request, response.clone()).catch(() => {});
+          }
+          return response;
+        } catch (_) {
+          clearTimeout(timeoutId);
+          return Response.error();
         }
-        return response;
       })
     );
     return;

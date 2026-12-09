@@ -26,6 +26,11 @@ import ModaleConnexionRequise from '../components/ModaleConnexionRequise';
 import { televerserAvatarSecurise } from '../services/serviceAvatar';
 import { obtenirModePaiementServeur, executerOutilTestVirtuel } from '../services/payment/feexpay';
 import {
+  mapperDbDocVersDocument,
+  retirerDocumentDuCacheAccueil,
+  invaliderCacheAccueil,
+} from '../services/serviceDocument';
+import {
   EspacePosteur,
   PublicationPosteur,
   chargerEspacePosteur,
@@ -219,8 +224,40 @@ export default function EcranEspacePosteur() {
     setDocASupprimer(null);
     const res = await supprimerPublicationPosteur(target.id);
     afficherToast(res.message, res.success ? 'Document retiré' : 'Erreur', res.success ? 'succes' : 'erreur');
-    if (res.success) charger(true);
+    if (res.success) {
+      // Répercussion immédiate (0 ms) dans l'espace posteur ET dans le cache / fil d'actualité
+      setEspace((prev) => {
+        if (!prev) return prev;
+        const nouvellesPubs = prev.publications.filter((p) => p.id !== target.id);
+        const nouvelEspaceMo = Number(
+          nouvellesPubs.reduce((acc, d) => acc + (Number(d.taille_mo) || 0), 0).toFixed(2)
+        );
+        return {
+          ...prev,
+          publications: nouvellesPubs,
+          espaceUtiliseMo: nouvelEspaceMo,
+        };
+      });
+      retirerDocumentDuCacheAccueil(target.id);
+      charger(true);
+    }
   };
+
+  const ouvrirMaPublication = useCallback(
+    (doc: PublicationPosteur) => {
+      if (!userId) return;
+      const docMapped = mapperDbDocVersDocument({
+        ...doc,
+        author_id: doc.author_id || userId,
+        author_pseudo: doc.author_pseudo || wallet?.pseudo_createur || nomUtilisateur,
+        author_avatar_url: doc.author_avatar_url || avatarPerso || wallet?.avatar_url || photoProfil || null,
+        prix: doc.prix ?? 200,
+        status: doc.status || 'published',
+      });
+      navigation.navigate('DocumentViewer', { document: docMapped });
+    },
+    [userId, wallet, nomUtilisateur, avatarPerso, photoProfil, navigation]
+  );
 
   if (!userId || !estConnecteGoogle) {
     return (
@@ -678,13 +715,19 @@ export default function EcranEspacePosteur() {
               {publications.map((doc) => {
                 const isCommercial = doc.nature_publication === 'commercial';
                 return (
-                  <View key={doc.id} style={styles.carteDoc}>
+                  <TouchableOpacity
+                    key={doc.id}
+                    style={[
+                      styles.carteDoc,
+                      Platform.OS === 'web' && ({ cursor: 'pointer' } as any),
+                    ]}
+                    activeOpacity={0.82}
+                    onPress={() => ouvrirMaPublication(doc)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Ouvrir ${doc.titre}`}
+                  >
                     <View style={styles.couverture}>
-                      {doc.cover_url ? (
-                        <Image source={{ uri: doc.cover_url }} style={StyleSheet.absoluteFill as any} resizeMode="cover" />
-                      ) : (
-                        <Ionicons name="document-text" size={36} color={couleurs.primaire} />
-                      )}
+                      <MiniaturePublicationPosteur coverUrl={doc.cover_url} couleurs={couleurs} />
                       <View
                         style={[
                           styles.badgeNature,
@@ -695,7 +738,10 @@ export default function EcranEspacePosteur() {
                       </View>
                       <TouchableOpacity
                         style={styles.btnSupprDoc}
-                        onPress={() => setDocASupprimer(doc)}
+                        onPress={(e) => {
+                          e.stopPropagation();
+                          setDocASupprimer(doc);
+                        }}
                         accessibilityLabel="Retirer du catalogue"
                       >
                         <Ionicons name="trash-outline" size={14} color="#FFFFFF" />
@@ -721,10 +767,16 @@ export default function EcranEspacePosteur() {
                       ))}
                     </View>
 
-                    <Text style={styles.docMeta}>
-                      {(Number(doc.taille_mo) || 0).toFixed(1)} Mo · {doc.pages_gratuites || 2} p. gratuites
-                    </Text>
-                  </View>
+                    <View style={styles.docPiedRow}>
+                      <Text style={styles.docMeta} numberOfLines={1}>
+                        {(Number(doc.taille_mo) || 0).toFixed(1)} Mo · {doc.pages_gratuites || 2} p. gratuites
+                      </Text>
+                      <View style={styles.badgeLireAuteur}>
+                        <Ionicons name="book-outline" size={11} color={couleurs.primaire} />
+                        <Text style={styles.badgeLireAuteurTxt}>Lire</Text>
+                      </View>
+                    </View>
+                  </TouchableOpacity>
                 );
               })}
             </View>
@@ -736,7 +788,10 @@ export default function EcranEspacePosteur() {
         <ModalePublicationPosteur
           visible={modalePublication}
           onClose={() => setModalePublication(false)}
-          onSuccess={() => charger(true)}
+          onSuccess={() => {
+            invaliderCacheAccueil();
+            charger(true);
+          }}
           quotaActuelMo={quota}
           espaceUtiliseMo={utilise}
           authorPseudo={nomAffiche}
@@ -770,6 +825,53 @@ export default function EcranEspacePosteur() {
         />
       </SafeAreaView>
     </TransitionPage>
+  );
+}
+
+function MiniaturePublicationPosteur({ coverUrl, couleurs }: { coverUrl?: string | null; couleurs: any }) {
+  const cleanUrl = (coverUrl || '').trim();
+  const isValid = Boolean(cleanUrl && (cleanUrl.startsWith('https://') || cleanUrl.startsWith('http://')));
+  const [attempt, setAttempt] = useState(0);
+  const [loaded, setLoaded] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setAttempt(0);
+    setLoaded(false);
+    setFailed(false);
+  }, [cleanUrl]);
+
+  const effectiveUri =
+    !isValid
+      ? ''
+      : attempt === 0
+      ? cleanUrl
+      : `${cleanUrl}${cleanUrl.includes('?') ? '&' : '?'}_r=${attempt}`;
+
+  const handleError = () => {
+    if (attempt < 2) {
+      setTimeout(() => setAttempt((n) => n + 1), attempt === 0 ? 1500 : 4000);
+    } else {
+      setFailed(true);
+    }
+  };
+
+  return (
+    <>
+      {(!isValid || failed || !loaded) && (
+        <Ionicons name="document-text" size={36} color={couleurs.primaire} />
+      )}
+      {isValid && !failed && effectiveUri ? (
+        <Image
+          key={`${cleanUrl}_${attempt}`}
+          source={{ uri: effectiveUri }}
+          style={[StyleSheet.absoluteFill as any, !loaded && { opacity: 0 }]}
+          resizeMode="cover"
+          onLoad={() => setLoaded(true)}
+          onError={handleError}
+        />
+      ) : null}
+    </>
   );
 }
 
@@ -882,5 +984,8 @@ const getStyles = (c: any) =>
     docDlTxt: { fontSize: 11.5, fontWeight: '800', color: c.primaire },
     hashtags: { flexDirection: 'row', flexWrap: 'wrap', gap: 4, marginTop: 4 },
     hashtag: { fontSize: 11, fontWeight: '700', color: c.texteSecondaire },
-    docMeta: { fontSize: 10.5, color: c.texteSecondaire, marginTop: 4 },
+    docPiedRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginTop: 6 },
+    docMeta: { flex: 1, fontSize: 10.5, color: c.texteSecondaire },
+    badgeLireAuteur: { flexDirection: 'row', alignItems: 'center', gap: 3, paddingHorizontal: 7, paddingVertical: 3, borderRadius: 8, backgroundColor: c.estSombre ? 'rgba(255,255,255,0.08)' : 'rgba(127,1,31,0.08)' },
+    badgeLireAuteurTxt: { fontSize: 10, fontWeight: '800', color: c.primaire },
   });

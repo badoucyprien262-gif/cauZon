@@ -16,22 +16,55 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.0";
 
+function cleanEnvSecret(val: string | undefined): string {
+  const trimmed = (val || "").trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
 const supabaseAdmin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
 
-const R2_ACCOUNT_ID = Deno.env.get("R2_ACCOUNT_ID") || "";
-const R2_ACCESS_KEY_ID = Deno.env.get("R2_ACCESS_KEY_ID") || "";
-const R2_SECRET_ACCESS_KEY = Deno.env.get("R2_SECRET_ACCESS_KEY") || "";
-const R2_ENDPOINT =
-  (Deno.env.get("R2_ENDPOINT") || (R2_ACCOUNT_ID ? `https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com` : "")).replace(/\/+$/, "");
-const R2_COVERS_BUCKET_NAME =
-  Deno.env.get("R2_COVERS_BUCKET_NAME") ||
-  Deno.env.get("R2_PUBLIC_BUCKET_NAME") ||
-  "cauzon-covers";
+const R2_ACCOUNT_ID = cleanEnvSecret(Deno.env.get("R2_ACCOUNT_ID"));
+const R2_ACCESS_KEY_ID =
+  cleanEnvSecret(Deno.env.get("R2_COVERS_ACCESS_KEY_ID")) ||
+  cleanEnvSecret(Deno.env.get("R2_ACCESS_KEY_ID"));
+const R2_SECRET_ACCESS_KEY =
+  cleanEnvSecret(Deno.env.get("R2_COVERS_SECRET_ACCESS_KEY")) ||
+  cleanEnvSecret(Deno.env.get("R2_SECRET_ACCESS_KEY"));
+const RAW_R2_ENDPOINT = (
+  cleanEnvSecret(Deno.env.get("R2_COVERS_ENDPOINT")) ||
+  cleanEnvSecret(Deno.env.get("R2_ENDPOINT")) ||
+  (R2_ACCOUNT_ID ? `https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com` : "")
+).replace(/\/+$/, "");
+
+let R2_ENDPOINT = "";
+let R2_ENDPOINT_HAD_PATH = false;
+if (RAW_R2_ENDPOINT) {
+  try {
+    const parsedEndpoint = new URL(RAW_R2_ENDPOINT);
+    R2_ENDPOINT_HAD_PATH = parsedEndpoint.pathname !== "/" && parsedEndpoint.pathname !== "";
+    R2_ENDPOINT = parsedEndpoint.origin;
+  } catch (_) {
+    R2_ENDPOINT = RAW_R2_ENDPOINT;
+  }
+}
+
+const R2_COVERS_BUCKET_NAME = (
+  cleanEnvSecret(Deno.env.get("R2_COVERS_BUCKET_NAME")) ||
+  cleanEnvSecret(Deno.env.get("R2_PUBLIC_BUCKET_NAME")) ||
+  "cauzon-covers"
+).replace(/^\/+|\/+$/g, "");
 const R2_COVERS_PUBLIC_URL = (
-  Deno.env.get("R2_COVERS_PUBLIC_URL") ||
-  Deno.env.get("R2_PUBLIC_BASE_URL") ||
+  cleanEnvSecret(Deno.env.get("R2_COVERS_PUBLIC_URL")) ||
+  cleanEnvSecret(Deno.env.get("R2_PUBLIC_BASE_URL")) ||
   ""
 ).replace(/\/+$/, "");
 
@@ -58,6 +91,7 @@ function encodeRfc3986(str: string): string {
 function encodeS3Path(key: string): string {
   return key
     .replace(/^\/+/, "")
+    .replace(/\/+/g, "/")
     .split("/")
     .map(encodeRfc3986)
     .join("/");
@@ -99,11 +133,20 @@ function decodeBase64ToBytes(b64: string): Uint8Array {
   return out;
 }
 
+function bytesToLowerAscii(bytes: Uint8Array): string {
+  let out = "";
+  for (let i = 0; i < bytes.length; i++) {
+    const c = bytes[i];
+    out += String.fromCharCode(c >= 65 && c <= 90 ? c + 32 : c);
+  }
+  return out;
+}
+
 function contientSignatureDangereuse(bytes: Uint8Array): boolean {
   const headLen = Math.min(bytes.length, 2048);
-  const headText = new TextDecoder("latin1").decode(bytes.subarray(0, headLen)).toLowerCase();
+  const headText = bytesToLowerAscii(bytes.subarray(0, headLen));
   const tailLen = Math.min(bytes.length, 1024);
-  const tailText = new TextDecoder("latin1").decode(bytes.subarray(bytes.length - tailLen)).toLowerCase();
+  const tailText = bytesToLowerAscii(bytes.subarray(bytes.length - tailLen));
   const interdits = [
     "<script",
     "<?php",
@@ -202,11 +245,35 @@ function sanitizeSegment(value: string, fallback: string): string {
   return cleaned || fallback;
 }
 
-async function putObjectR2Public(
+function sanitizeDiagnosticDetail(raw: unknown, maxLen: number = 900): string {
+  let msg = raw instanceof Error ? `${raw.name}: ${raw.message}` : String(raw || "erreur inconnue");
+  const secrets = [R2_SECRET_ACCESS_KEY, R2_ACCESS_KEY_ID, SUPABASE_SERVICE_ROLE_KEY].filter(
+    (s) => s && s.length >= 6
+  );
+  for (const s of secrets) {
+    msg = msg.split(s).join("[REDACTED]");
+  }
+  msg = msg
+    .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, "Bearer [REDACTED]")
+    .replace(/X-Amz-Signature=[0-9a-f]+/gi, "X-Amz-Signature=[REDACTED]")
+    .replace(/Signature=[0-9a-f]+/gi, "Signature=[REDACTED]")
+    .replace(/\s+/g, " ")
+    .trim();
+  return msg.slice(0, maxLen) || "erreur interne";
+}
+
+function buildR2CanonicalUri(host: string, bucket: string, objectKey: string): string {
+  const encodedKey = encodeS3Path(objectKey);
+  if (bucket && host.toLowerCase().startsWith(`${bucket.toLowerCase()}.`)) {
+    return `/${encodedKey}`;
+  }
+  return `/${encodeRfc3986(bucket)}/${encodedKey}`;
+}
+
+async function genererUrlPresigneeR2Put(
   objectKey: string,
-  bytes: Uint8Array,
-  contentType: string
-): Promise<{ ok: boolean; error?: string }> {
+  ttlSeconds: number = 180
+): Promise<string> {
   const now = new Date();
   const amzDate = now.toISOString().replace(/[:\-]|\.\d{3}/g, "").slice(0, 15) + "Z";
   const dateStamp = amzDate.slice(0, 8);
@@ -214,29 +281,31 @@ async function putObjectR2Public(
   const service = "s3";
 
   const host = new URL(R2_ENDPOINT).host;
-  const encodedKey = encodeS3Path(objectKey);
-  const canonicalUri = `/${encodeRfc3986(R2_COVERS_BUCKET_NAME)}/${encodedKey}`;
-  const payloadHash = await sha256HexBytes(bytes);
+  const canonicalUri = buildR2CanonicalUri(host, R2_COVERS_BUCKET_NAME, objectKey);
+  const credentialScope = `${dateStamp}/${region}/${service}/aws4_request`;
+  const credential = `${R2_ACCESS_KEY_ID}/${credentialScope}`;
 
-  const canonicalHeaders =
-    `cache-control:${CACHE_CONTROL_IMMUTABLE}\n` +
-    `content-type:${contentType}\n` +
-    `host:${host}\n` +
-    `x-amz-content-sha256:${payloadHash}\n` +
-    `x-amz-date:${amzDate}\n`;
-
-  const signedHeaders = "cache-control;content-type;host;x-amz-content-sha256;x-amz-date";
+  const queryEntries: [string, string][] = [
+    ["X-Amz-Algorithm", "AWS4-HMAC-SHA256"],
+    ["X-Amz-Credential", credential],
+    ["X-Amz-Date", amzDate],
+    ["X-Amz-Expires", String(Math.min(Math.max(ttlSeconds, 60), 600))],
+    ["X-Amz-SignedHeaders", "host"],
+  ];
+  queryEntries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const canonicalQuery = queryEntries
+    .map(([k, v]) => `${encodeRfc3986(k)}=${encodeRfc3986(v)}`)
+    .join("&");
 
   const canonicalRequest = [
     "PUT",
     canonicalUri,
-    "",
-    canonicalHeaders,
-    signedHeaders,
-    payloadHash,
+    canonicalQuery,
+    `host:${host}\n`,
+    "host",
+    "UNSIGNED-PAYLOAD",
   ].join("\n");
 
-  const credentialScope = `${dateStamp}/${region}/${service}/aws4_request`;
   const stringToSign = [
     "AWS4-HMAC-SHA256",
     amzDate,
@@ -250,27 +319,197 @@ async function putObjectR2Public(
   const kSigning = await hmac(kService, "aws4_request");
   const signature = toHex(await hmac(kSigning, stringToSign));
 
-  const authorization =
-    `AWS4-HMAC-SHA256 Credential=${R2_ACCESS_KEY_ID}/${credentialScope}, ` +
-    `SignedHeaders=${signedHeaders}, Signature=${signature}`;
+  return `${R2_ENDPOINT}${canonicalUri}?${canonicalQuery}&X-Amz-Signature=${signature}`;
+}
 
-  const res = await fetch(`${R2_ENDPOINT}${canonicalUri}`, {
-    method: "PUT",
-    headers: {
-      "Cache-Control": CACHE_CONTROL_IMMUTABLE,
-      "Content-Type": contentType,
-      "x-amz-content-sha256": payloadHash,
-      "x-amz-date": amzDate,
-      Authorization: authorization,
-    },
-    body: bytes,
-  });
+async function putObjectR2Public(
+  objectKey: string,
+  bytes: Uint8Array,
+  contentType: string
+): Promise<{
+  ok: boolean;
+  status?: number;
+  stage?: string;
+  error?: string;
+  diagnostics?: Record<string, unknown>;
+}> {
+  let host = "";
+  let encodedKey = "";
+  let canonicalUri = "";
+  try {
+    host = new URL(R2_ENDPOINT).host;
+    encodedKey = encodeS3Path(objectKey);
+    canonicalUri = buildR2CanonicalUri(host, R2_COVERS_BUCKET_NAME, objectKey);
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      status: 0,
+      stage: "sign_r2",
+      error: sanitizeDiagnosticDetail(err),
+    };
+  }
+
+  // Tentative 1 : PUT pré-signé (`host` seul + `UNSIGNED-PAYLOAD`, même mécanisme éprouvé que `r2-signed-url`)
+  let presignedStatus = 0;
+  let presignedTxt = "";
+  try {
+    const presignedUrl = await genererUrlPresigneeR2Put(objectKey, 180);
+    const preRes = await fetch(presignedUrl, {
+      method: "PUT",
+      headers: {
+        "Cache-Control": CACHE_CONTROL_IMMUTABLE,
+        "Content-Type": contentType,
+      },
+      body: bytes,
+    });
+    if (preRes.ok) {
+      return { ok: true, status: preRes.status };
+    }
+    presignedStatus = preRes.status;
+    presignedTxt = await preRes.text().catch(() => "");
+    if (preRes.status !== 403) {
+      const xmlClean = sanitizeDiagnosticDetail(presignedTxt, 500);
+      const akPrefix = R2_ACCESS_KEY_ID ? R2_ACCESS_KEY_ID.slice(0, 4) : "";
+      return {
+        ok: false,
+        status: preRes.status,
+        stage: "r2_http_presigned",
+        diagnostics: {
+          host,
+          bucket: R2_COVERS_BUCKET_NAME,
+          encodedKey,
+          canonicalUri,
+          akLen: R2_ACCESS_KEY_ID.length,
+          skLen: R2_SECRET_ACCESS_KEY.length,
+          akPrefix,
+          hadPath: R2_ENDPOINT_HAD_PATH,
+          presignedStatus: preRes.status,
+          xmlPresigned: xmlClean,
+        },
+        error: `host=${host} bucket=${R2_COVERS_BUCKET_NAME} uri=${canonicalUri} pre=${preRes.status} | XML=${xmlClean}`,
+      };
+    }
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      status: 0,
+      stage: "r2_fetch",
+      error: `${host || "R2"} — ${sanitizeDiagnosticDetail(err)}`,
+    };
+  }
+
+  // Tentative 2 : Header SigV4 minimal (`host;x-amz-content-sha256;x-amz-date`, sans signer cache-control/content-type)
+  let payloadHash = "";
+  let amzDate = "";
+  let authorization = "";
+  const signedHeaders = "host;x-amz-content-sha256;x-amz-date";
+
+  try {
+    const now = new Date();
+    amzDate = now.toISOString().replace(/[:\-]|\.\d{3}/g, "").slice(0, 15) + "Z";
+    const dateStamp = amzDate.slice(0, 8);
+    const region = "auto";
+    const service = "s3";
+
+    payloadHash = await sha256HexBytes(bytes);
+
+    const canonicalHeaders =
+      `host:${host}\n` +
+      `x-amz-content-sha256:${payloadHash}\n` +
+      `x-amz-date:${amzDate}\n`;
+
+    const canonicalRequest = [
+      "PUT",
+      canonicalUri,
+      "",
+      canonicalHeaders,
+      signedHeaders,
+      payloadHash,
+    ].join("\n");
+
+    const credentialScope = `${dateStamp}/${region}/${service}/aws4_request`;
+    const stringToSign = [
+      "AWS4-HMAC-SHA256",
+      amzDate,
+      credentialScope,
+      await sha256HexStr(canonicalRequest),
+    ].join("\n");
+
+    const kDate = await hmac(new TextEncoder().encode(`AWS4${R2_SECRET_ACCESS_KEY}`), dateStamp);
+    const kRegion = await hmac(kDate, region);
+    const kService = await hmac(kRegion, service);
+    const kSigning = await hmac(kService, "aws4_request");
+    const signature = toHex(await hmac(kSigning, stringToSign));
+
+    authorization =
+      `AWS4-HMAC-SHA256 Credential=${R2_ACCESS_KEY_ID}/${credentialScope}, ` +
+      `SignedHeaders=${signedHeaders}, Signature=${signature}`;
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      status: 0,
+      stage: "sign_r2",
+      error: sanitizeDiagnosticDetail(err),
+    };
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(`${R2_ENDPOINT}${canonicalUri}`, {
+      method: "PUT",
+      headers: {
+        "Cache-Control": CACHE_CONTROL_IMMUTABLE,
+        "Content-Type": contentType,
+        "x-amz-content-sha256": payloadHash,
+        "x-amz-date": amzDate,
+        Authorization: authorization,
+      },
+      body: bytes,
+    });
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      status: 0,
+      stage: "r2_fetch",
+      error: `${host || "R2"} — ${sanitizeDiagnosticDetail(err)}`,
+    };
+  }
 
   if (!res.ok) {
     const txt = await res.text().catch(() => "");
-    return { ok: false, error: `HTTP ${res.status} ${txt.slice(0, 120)}` };
+    const xmlDirectClean = sanitizeDiagnosticDetail(txt, 500);
+    const xmlPresignedClean = sanitizeDiagnosticDetail(presignedTxt, 500);
+    const akPrefix = R2_ACCESS_KEY_ID ? R2_ACCESS_KEY_ID.slice(0, 4) : "";
+    const diagnostics = {
+      host,
+      bucket: R2_COVERS_BUCKET_NAME,
+      encodedKey,
+      canonicalUri,
+      signedHeaders,
+      xAmzContentSha256: payloadHash,
+      akLen: R2_ACCESS_KEY_ID.length,
+      skLen: R2_SECRET_ACCESS_KEY.length,
+      akPrefix,
+      amzDate,
+      hadPath: R2_ENDPOINT_HAD_PATH,
+      presignedStatus,
+      directStatus: res.status,
+      xmlDirect: xmlDirectClean,
+      xmlPresigned: xmlPresignedClean,
+    };
+    const compactHeader =
+      `akLen=${R2_ACCESS_KEY_ID.length} skLen=${R2_SECRET_ACCESS_KEY.length} ak=${akPrefix}… ` +
+      `host=${host} bucket=${R2_COVERS_BUCKET_NAME} uri=${canonicalUri} pre=${presignedStatus} dir=${res.status}` +
+      `${R2_ENDPOINT_HAD_PATH ? " hadPath=1" : ""}`;
+    return {
+      ok: false,
+      status: res.status,
+      stage: "r2_http",
+      diagnostics,
+      error: `${compactHeader} | XML=${xmlDirectClean || xmlPresignedClean}`,
+    };
   }
-  return { ok: true };
+  return { ok: true, status: res.status };
 }
 
 serve(async (req: Request) => {
@@ -347,7 +586,7 @@ serve(async (req: Request) => {
       if (typeof rawSlug === "string" && rawSlug.trim()) {
         docSlug = sanitizeSegment(rawSlug, "couverture");
       }
-      if (file instanceof File) {
+      if (file instanceof Blob) {
         if (file.size > MAX_COVER_BYTES) {
           return json({ success: false, code: "FILE_TOO_LARGE", message: "L'image de couverture dépasse 5 Mo maximum." }, 400);
         }
@@ -396,8 +635,23 @@ serve(async (req: Request) => {
           sizeBytes: imageBytes.length,
         });
       }
-      console.error("[upload-cover] Échec dépôt R2 public :", r2Put.error);
-      return json({ success: false, message: "Impossible d'enregistrer la couverture sur le stockage sécurisé. Réessayez." }, 502);
+      const failStage = r2Put.stage || "r2_put";
+      const failDetail = sanitizeDiagnosticDetail(r2Put.error || "échec inconnu", 1000);
+      console.error(`[upload-cover] Échec dépôt R2 public (${failStage}) :`, failDetail);
+      return json(
+        {
+          success: false,
+          code: r2Put.status ? "R2_COVER_PUT_FAILED" : "R2_COVER_NETWORK_ERROR",
+          stage: failStage,
+          r2Status: r2Put.status || 0,
+          detail: failDetail,
+          diagnostics: r2Put.diagnostics || null,
+          message: r2Put.status
+            ? `Couverture refusée par R2 (HTTP ${r2Put.status}) — ${failDetail}`
+            : `Impossible de joindre R2 pour enregistrer la couverture (${failStage}) — ${failDetail}`,
+        },
+        502
+      );
     }
 
     // 2. Fallback transitoire tant que R2_COVERS_PUBLIC_URL n'est pas encore renseignée dans les secrets
@@ -428,8 +682,16 @@ serve(async (req: Request) => {
       sizeBytes: imageBytes.length,
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Erreur interne";
-    console.error("💥 [upload-cover] :", message);
-    return json({ success: false, message: "Connexion insuffisante ou erreur lors de l'envoi de la couverture." }, 500);
+    const detail = sanitizeDiagnosticDetail(err, 400);
+    console.error("💥 [upload-cover] :", detail);
+    return json(
+      {
+        success: false,
+        code: "COVER_INTERNAL_ERROR",
+        detail,
+        message: `Erreur interne lors de l'envoi de la couverture — ${detail}`,
+      },
+      500
+    );
   }
 });

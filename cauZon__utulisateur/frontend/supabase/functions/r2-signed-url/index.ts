@@ -12,20 +12,38 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.0";
 
-const R2_ACCOUNT_ID = (Deno.env.get("R2_ACCOUNT_ID") || "").trim();
-const R2_ACCESS_KEY_ID = (Deno.env.get("R2_ACCESS_KEY_ID") || "").trim();
-const R2_SECRET_ACCESS_KEY = (Deno.env.get("R2_SECRET_ACCESS_KEY") || "").trim();
-const R2_BUCKET_NAME = (Deno.env.get("R2_BUCKET_NAME") || "cauzon-docs").trim().replace(/^\/+|\/+$/g, "");
+function cleanEnvSecret(val: string | undefined): string {
+  const trimmed = (val || "").trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+const R2_ACCOUNT_ID = cleanEnvSecret(Deno.env.get("R2_ACCOUNT_ID"));
+const R2_ACCESS_KEY_ID = cleanEnvSecret(Deno.env.get("R2_ACCESS_KEY_ID"));
+const R2_SECRET_ACCESS_KEY = cleanEnvSecret(Deno.env.get("R2_SECRET_ACCESS_KEY"));
+const R2_BUCKET_NAME = (cleanEnvSecret(Deno.env.get("R2_BUCKET_NAME")) || "cauzon-docs").replace(/^\/+|\/+$/g, "");
 const RAW_R2_ENDPOINT = (
-  Deno.env.get("R2_ENDPOINT") ||
+  cleanEnvSecret(Deno.env.get("R2_ENDPOINT")) ||
   (R2_ACCOUNT_ID ? `https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com` : "")
-)
-  .trim()
-  .replace(/\/+$/, "");
-const R2_ENDPOINT =
-  R2_BUCKET_NAME && RAW_R2_ENDPOINT.endsWith(`/${R2_BUCKET_NAME}`)
-    ? RAW_R2_ENDPOINT.slice(0, -(`/${R2_BUCKET_NAME}`.length))
-    : RAW_R2_ENDPOINT;
+).replace(/\/+$/, "");
+
+let R2_ENDPOINT = "";
+let R2_ENDPOINT_HAD_PATH = false;
+if (RAW_R2_ENDPOINT) {
+  try {
+    const parsedEndpoint = new URL(RAW_R2_ENDPOINT);
+    R2_ENDPOINT_HAD_PATH = parsedEndpoint.pathname !== "/" && parsedEndpoint.pathname !== "";
+    R2_ENDPOINT = parsedEndpoint.origin;
+  } catch (_) {
+    R2_ENDPOINT = RAW_R2_ENDPOINT;
+  }
+}
 const MAX_PROXY_UPLOAD_BYTES = 18 * 1024 * 1024; // 18 Mo max pour le repli serveur-à-serveur Web/PWA
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
@@ -52,6 +70,7 @@ function encodeRfc3986(str: string): string {
 function encodeS3Path(key: string): string {
   return key
     .replace(/^\/+/, "")
+    .replace(/\/+/g, "/")
     .split("/")
     .map(encodeRfc3986)
     .join("/");
@@ -94,7 +113,7 @@ function isPdfSignature(bytes: Uint8Array): boolean {
   );
 }
 
-function sanitizeDiagnosticDetail(raw: unknown): string {
+function sanitizeDiagnosticDetail(raw: unknown, maxLen: number = 1200): string {
   let msg = raw instanceof Error ? `${raw.name}: ${raw.message}` : String(raw || "erreur inconnue");
   const secrets = [R2_SECRET_ACCESS_KEY, R2_ACCESS_KEY_ID, SUPABASE_SERVICE_ROLE_KEY].filter(
     (s) => s && s.length >= 6
@@ -108,7 +127,7 @@ function sanitizeDiagnosticDetail(raw: unknown): string {
     .replace(/Signature=[0-9a-f]+/gi, "Signature=[REDACTED]")
     .replace(/\s+/g, " ")
     .trim();
-  return msg.slice(0, 180) || "erreur interne";
+  return msg.slice(0, maxLen) || "erreur interne";
 }
 
 function buildR2CanonicalUri(host: string, fileKey: string): string {
@@ -119,21 +138,107 @@ function buildR2CanonicalUri(host: string, fileKey: string): string {
   return `/${encodeRfc3986(R2_BUCKET_NAME)}/${encodedKey}`;
 }
 
+function parseR2XmlError(txt: string): { code: string; summary: string } {
+  const xmlCode = txt.match(/<Code>([^<]{1,80})<\/Code>/i)?.[1]?.trim() || "";
+  const xmlMsg = txt.match(/<Message>([^<]{1,300})<\/Message>/i)?.[1]?.trim() || "";
+  if (xmlCode) {
+    return {
+      code: xmlCode,
+      summary: xmlMsg ? `${xmlCode}: ${xmlMsg}` : xmlCode,
+    };
+  }
+  return { code: "", summary: sanitizeDiagnosticDetail(txt.slice(0, 160)) };
+}
+
 /**
- * Envoi direct serveur-à-serveur vers Cloudflare R2 privé (AWS SigV4 PUT).
- * Utilisé par `action: 'proxy_upload'` comme filet de secours Web/PWA (<= 18 Mo)
- * lorsque le navigateur bloque le PUT cross-origin.
+ * Envoi direct serveur-à-serveur vers Cloudflare R2 privé (PUT).
+ * 1. Tente d'abord le PUT pré-signé (`genererUrlPresigneeR2`, uniquement `host` signé + `UNSIGNED-PAYLOAD`,
+ *    identique au flux GET/HEAD déjà éprouvé et sans risque d'altération de `Content-Type`).
+ * 2. En cas de 403, retente 1 fois en Header SigV4 minimal (`host;x-amz-content-sha256;x-amz-date`, sans `content-type`).
+ * 3. Remonte un diagnostic non sensible (host, bucket, akLen/skLen) si 403 persiste.
  */
 async function putObjectR2Direct(
   fileKey: string,
   bytes: Uint8Array,
   contentType: string = "application/pdf"
-): Promise<{ ok: boolean; status?: number; stage?: string; error?: string }> {
+): Promise<{
+  ok: boolean;
+  status?: number;
+  stage?: string;
+  error?: string;
+  diagnostics?: Record<string, unknown>;
+}> {
   let host = "";
+  let encodedKey = "";
   let canonicalUri = "";
+  try {
+    host = new URL(R2_ENDPOINT).host;
+    encodedKey = encodeS3Path(fileKey);
+    canonicalUri = buildR2CanonicalUri(host, fileKey);
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      status: 0,
+      stage: "sign_r2",
+      error: sanitizeDiagnosticDetail(err),
+    };
+  }
+
+  // Tentative 1 : PUT via URL pré-signée (seul `host` signé + `UNSIGNED-PAYLOAD`)
+  let presignedStatus = 0;
+  let presignedTxt = "";
+  try {
+    const presignedPutUrl = await genererUrlPresigneeR2("PUT", fileKey, 180, { inlinePdf: false });
+    const preRes = await fetch(presignedPutUrl, {
+      method: "PUT",
+      headers: {
+        "Content-Type": contentType,
+      },
+      body: bytes,
+    });
+    if (preRes.ok) {
+      return { ok: true, status: preRes.status };
+    }
+    presignedStatus = preRes.status;
+    presignedTxt = await preRes.text().catch(() => "");
+    if (preRes.status !== 403) {
+      const parsed = parseR2XmlError(presignedTxt);
+      const xmlSanitized = sanitizeDiagnosticDetail(presignedTxt, 600);
+      return {
+        ok: false,
+        status: preRes.status,
+        stage: "r2_http_presigned",
+        diagnostics: {
+          host,
+          bucket: R2_BUCKET_NAME,
+          encodedKey,
+          canonicalUri,
+          signedHeaders: "host",
+          xAmzContentSha256: "UNSIGNED-PAYLOAD",
+          akLen: R2_ACCESS_KEY_ID.length,
+          skLen: R2_SECRET_ACCESS_KEY.length,
+          akPrefix: R2_ACCESS_KEY_ID ? R2_ACCESS_KEY_ID.slice(0, 4) : "",
+          hadPath: R2_ENDPOINT_HAD_PATH,
+          presignedStatus: preRes.status,
+          xmlPresigned: xmlSanitized,
+        },
+        error: `HTTP ${preRes.status} host=${host} bucket=${R2_BUCKET_NAME} uri=${canonicalUri} | ${parsed.summary || xmlSanitized}`,
+      };
+    }
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      status: 0,
+      stage: "r2_fetch",
+      error: `${host || "R2"} — ${sanitizeDiagnosticDetail(err)}`,
+    };
+  }
+
+  // Tentative 2 : Header SigV4 minimal (`host;x-amz-content-sha256;x-amz-date`, sans `content-type`)
   let payloadHash = "";
   let amzDate = "";
   let authorization = "";
+  const signedHeaders = "host;x-amz-content-sha256;x-amz-date";
 
   try {
     const now = new Date();
@@ -142,17 +247,12 @@ async function putObjectR2Direct(
     const region = "auto";
     const service = "s3";
 
-    host = new URL(R2_ENDPOINT).host;
-    canonicalUri = buildR2CanonicalUri(host, fileKey);
     payloadHash = await sha256HexBytes(bytes);
 
     const canonicalHeaders =
-      `content-type:${contentType}\n` +
       `host:${host}\n` +
       `x-amz-content-sha256:${payloadHash}\n` +
       `x-amz-date:${amzDate}\n`;
-
-    const signedHeaders = "content-type;host;x-amz-content-sha256;x-amz-date";
 
     const canonicalRequest = [
       "PUT",
@@ -212,16 +312,37 @@ async function putObjectR2Direct(
 
   if (!res.ok) {
     const txt = await res.text().catch(() => "");
-    const xmlCode = txt.match(/<Code>([^<]{1,60})<\/Code>/i)?.[1] || "";
-    const xmlMsg = txt.match(/<Message>([^<]{1,120})<\/Message>/i)?.[1] || "";
-    const summary = xmlCode
-      ? `${xmlCode}${xmlMsg ? `: ${xmlMsg}` : ""}`
-      : sanitizeDiagnosticDetail(txt.slice(0, 120));
+    const xmlDirectClean = sanitizeDiagnosticDetail(txt, 600);
+    const xmlPresignedClean = sanitizeDiagnosticDetail(presignedTxt, 600);
+    const akPrefix = R2_ACCESS_KEY_ID ? R2_ACCESS_KEY_ID.slice(0, 4) : "";
+    const diagnostics = {
+      host,
+      bucket: R2_BUCKET_NAME,
+      encodedKey,
+      canonicalUri,
+      signedHeaders,
+      xAmzContentSha256: payloadHash,
+      akLen: R2_ACCESS_KEY_ID.length,
+      skLen: R2_SECRET_ACCESS_KEY.length,
+      akPrefix,
+      amzDate,
+      hadPath: R2_ENDPOINT_HAD_PATH,
+      presignedStatus,
+      directStatus: res.status,
+      xmlDirect: xmlDirectClean,
+      xmlPresigned: xmlPresignedClean,
+    };
+    const compactHeader =
+      `akLen=${R2_ACCESS_KEY_ID.length} skLen=${R2_SECRET_ACCESS_KEY.length} ak=${akPrefix}… ` +
+      `host=${host} bucket=${R2_BUCKET_NAME} uri=${canonicalUri} key=${encodedKey} ` +
+      `signed=${signedHeaders} sha256=${payloadHash} date=${amzDate} ` +
+      `pre=${presignedStatus} dir=${res.status}${R2_ENDPOINT_HAD_PATH ? " hadPath=1" : ""}`;
     return {
       ok: false,
       status: res.status,
       stage: "r2_http",
-      error: `HTTP ${res.status}${summary ? ` (${summary})` : ""}`,
+      diagnostics,
+      error: `${compactHeader} | XML=${xmlDirectClean || xmlPresignedClean}`,
     };
   }
   return { ok: true, status: res.status };
@@ -545,7 +666,7 @@ serve(async (req: Request): Promise<Response> => {
       const putDirect = await putObjectR2Direct(proxyKey, pdfBytes, "application/pdf");
       if (!putDirect.ok) {
         const failStage = putDirect.stage || currentStage;
-        const failDetail = sanitizeDiagnosticDetail(putDirect.error || "échec inconnu");
+        const failDetail = sanitizeDiagnosticDetail(putDirect.error || "échec inconnu", 1400);
         console.error(`[r2-signed-url] Échec proxy_upload (${failStage}) :`, failDetail);
         return json(
           {
@@ -554,8 +675,9 @@ serve(async (req: Request): Promise<Response> => {
             stage: failStage,
             r2Status: putDirect.status || 0,
             detail: failDetail,
+            diagnostics: putDirect.diagnostics || null,
             error: putDirect.status
-              ? `Le stockage sécurisé a refusé l'enregistrement (R2 HTTP ${putDirect.status} — ${failDetail}).`
+              ? `R2 HTTP ${putDirect.status} — ${failDetail}`
               : `Impossible de joindre Cloudflare R2 depuis le relais sécurisé (${failStage} — ${failDetail}).`,
           },
           502

@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useRef, useState, useEffect } from 'react';
 import {
   StyleSheet,
   Text,
@@ -53,10 +53,75 @@ export default function CarteDocument({
     permanentDocIds,
     vipActiveDocIds,
     utilisateur,
+    estEnLigne,
   } = useApp();
   const scaleAnim = useRef(new Animated.Value(1)).current;
   const lastLongPressAtRef = useRef<number>(0);
+  const coverRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isReduced = ANIMATIONS.isReducedMotion();
+
+  const rawCoverUrl = (document.coverUrl || (document as any).cover_url || '').trim();
+  const hasValidCoverUrl = Boolean(
+    rawCoverUrl &&
+      (rawCoverUrl.startsWith('https://') ||
+        rawCoverUrl.startsWith('http://') ||
+        rawCoverUrl.startsWith('data:image/') ||
+        rawCoverUrl.startsWith('file:'))
+  );
+  const [coverAttempt, setCoverAttempt] = useState(0);
+  const [coverLoaded, setCoverLoaded] = useState(false);
+  const [coverFailed, setCoverFailed] = useState(false);
+
+  useEffect(() => {
+    if (coverRetryTimerRef.current) {
+      clearTimeout(coverRetryTimerRef.current);
+      coverRetryTimerRef.current = null;
+    }
+    setCoverAttempt(0);
+    setCoverLoaded(false);
+    setCoverFailed(false);
+  }, [rawCoverUrl]);
+
+  // Réessayer automatiquement dès que la connexion revient si la miniature avait échoué hors-ligne
+  useEffect(() => {
+    if (estEnLigne && coverFailed && hasValidCoverUrl) {
+      setCoverFailed(false);
+      setCoverAttempt((n) => n + 1);
+    }
+  }, [estEnLigne, coverFailed, hasValidCoverUrl]);
+
+  useEffect(() => {
+    return () => {
+      if (coverRetryTimerRef.current) {
+        clearTimeout(coverRetryTimerRef.current);
+      }
+    };
+  }, []);
+
+  const coverUriEffective = (() => {
+    if (!hasValidCoverUrl) return '';
+    if (coverAttempt === 0 || rawCoverUrl.startsWith('data:') || rawCoverUrl.startsWith('file:')) {
+      return rawCoverUrl;
+    }
+    const sep = rawCoverUrl.includes('?') ? '&' : '?';
+    return `${rawCoverUrl}${sep}_r=${coverAttempt}`;
+  })();
+
+  const handleCoverError = () => {
+    if (coverRetryTimerRef.current) {
+      clearTimeout(coverRetryTimerRef.current);
+      coverRetryTimerRef.current = null;
+    }
+    const online = estEnLigne !== false && (Platform.OS !== 'web' || typeof navigator === 'undefined' || navigator.onLine !== false);
+    if (online && coverAttempt < 2) {
+      const delayMs = coverAttempt === 0 ? 1500 : 4000;
+      coverRetryTimerRef.current = setTimeout(() => {
+        setCoverAttempt((prev) => prev + 1);
+      }, delayMs);
+    } else {
+      setCoverFailed(true);
+    }
+  };
 
   const isVipUser = estVip || estAbonneVIP;
   const aCreditsVip = isVipUser && creditsAbonnementRestants > 0;
@@ -214,13 +279,7 @@ export default function CarteDocument({
 
         {/* Zone Visuel / Miniature */}
         <View style={styles.conteneurMiniature}>
-          {document.coverUrl ? (
-            <Image
-              source={{ uri: document.coverUrl }}
-              style={styles.imageMiniature}
-              resizeMode="cover"
-            />
-          ) : (
+          {(!hasValidCoverUrl || coverFailed || !coverLoaded) && (
             <View style={styles.placeholderMiniature}>
               <View style={styles.iconCircle}>
                 <Ionicons name="newspaper-outline" size={26} color={couleurs.primaire} />
@@ -228,6 +287,19 @@ export default function CarteDocument({
               <Text style={styles.placeholderLabel}>cauZon Reader</Text>
             </View>
           )}
+          {hasValidCoverUrl && !coverFailed && coverUriEffective ? (
+            <Image
+              key={`${rawCoverUrl}_${coverAttempt}`}
+              source={{ uri: coverUriEffective }}
+              style={[
+                styles.imageMiniature,
+                !coverLoaded && { position: 'absolute', opacity: 0 },
+              ]}
+              resizeMode="cover"
+              onLoad={() => setCoverLoaded(true)}
+              onError={handleCoverError}
+            />
+          ) : null}
 
           {/* Coche de sélection multiple */}
           {modeSelection && (

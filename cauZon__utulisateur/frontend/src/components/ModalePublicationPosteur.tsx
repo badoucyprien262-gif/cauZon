@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   StyleSheet,
   Text,
@@ -88,9 +88,26 @@ export default function ModalePublicationPosteur({
   const [enCours, setEnCours] = useState(false);
   const [progression, setProgression] = useState(0);
   const [libelleProgression, setLibelleProgression] = useState('');
+  const createdCoverObjectUrlRef = useRef<string | null>(null);
+
+  const revoquerCoverObjectUrl = () => {
+    if (Platform.OS === 'web' && createdCoverObjectUrlRef.current && typeof URL !== 'undefined') {
+      try {
+        URL.revokeObjectURL(createdCoverObjectUrlRef.current);
+      } catch (_) {}
+      createdCoverObjectUrlRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      revoquerCoverObjectUrl();
+    };
+  }, []);
 
   useEffect(() => {
     if (visible) {
+      revoquerCoverObjectUrl();
       setFileUri(null);
       setFileName('');
       setFileSizeBytes(0);
@@ -214,15 +231,28 @@ export default function ModalePublicationPosteur({
       ctx.fillRect(0, 0, targetW, targetH);
       ctx.drawImage(img, 0, 0, targetW, targetH);
 
-      const blob = await new Promise<Blob | null>((resolve) =>
+      let blob = await new Promise<Blob | null>((resolve) =>
         canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.78)
       );
       if (!blob || blob.size <= 0) return { uri, sizeBytes: originalSize };
+
+      // 2e passe douce si la miniature dépasse encore 300 Ko (optimise l'envoi et l'affichage sur connexion mobile moyenne)
+      if (blob.size > 300 * 1024) {
+        const pass2 = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.65)
+        );
+        if (pass2 && pass2.size > 0 && pass2.size < blob.size) {
+          blob = pass2;
+        }
+      }
+
       if (originalSize && blob.size >= originalSize && originalSize <= 250 * 1024) {
         return { uri, sizeBytes: originalSize };
       }
 
+      revoquerCoverObjectUrl();
       const optimizedUri = URL.createObjectURL(blob);
+      createdCoverObjectUrlRef.current = optimizedUri;
       return { uri: optimizedUri, sizeBytes: blob.size };
     } catch (_) {
       return { uri, sizeBytes: originalSize };

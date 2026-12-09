@@ -59,6 +59,7 @@ import {
   mapperDbDocVersDocument,
   genererLienPartageDocument,
   prechaufferApercuPartage,
+  abonnerCacheAccueil,
 } from '../services/serviceDocument';
 import { aDejaReponduInviteNotification } from '../services/serviceNotifications';
 import { supabase } from '../lib/supabase';
@@ -228,26 +229,44 @@ export default function EcranAccueil() {
   const { getEmojiAvatar } = require('../components/ModaleParametres');
 
   useEffect(() => {
-    loadDocuments();
+    loadDocuments(true);
     loadPromoConfig();
     loadAnnonces();
 
     // 📡 SYNCHRONISATION EN TEMPS RÉEL (Supabase Realtime)
-    // Se déclenche instantanément dès que l'admin ajoute, modifie ou supprime un cours
+    // Se déclenche instantanément dès qu'un posteur ou l'admin ajoute, modifie ou supprime un cours
     const unsubscribe = souscrireChangementsDocuments(() => {
-      console.log('⚡ Mise à jour instantanée du feed suite à un changement admin.');
-      loadDocuments();
+      console.log('⚡ Mise à jour instantanée du feed suite à un changement catalogue.');
+      loadDocuments(true);
       loadAnnonces();
+    });
+
+    // ⚡ SYNCHRONISATION LOCALE INSTANTANÉE (0 ms après suppression ou publication depuis Espace Posteur)
+    const unsubscribeCache = abonnerCacheAccueil((evt) => {
+      if (evt.type === 'remove') {
+        setDocuments((prev) => prev.filter((d) => d.id !== evt.documentId));
+        setSelectedDocIds((prev) => prev.filter((id) => id !== evt.documentId));
+        setDocumentPourAchat((prev) => {
+          if (prev?.id === evt.documentId) {
+            setModaleAchatVisible(false);
+            return null;
+          }
+          return prev;
+        });
+      } else if (evt.type === 'invalidate') {
+        loadDocuments(true);
+      }
     });
 
     return () => {
       unsubscribe();
+      unsubscribeCache();
     };
   }, [docsDebloquesIds]);
 
   useFocusEffect(
     useCallback(() => {
-      loadDocuments();
+      loadDocuments(true);
       loadAnnonces();
       loadPromoConfig();
     }, [docsDebloquesIds])
@@ -255,7 +274,7 @@ export default function EcranAccueil() {
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
-    await Promise.all([loadDocuments(), loadPromoConfig(), loadAnnonces()]);
+    await Promise.all([loadDocuments(true), loadPromoConfig(), loadAnnonces()]);
     setRefreshing(false);
   }, [docsDebloquesIds]);
 
@@ -377,7 +396,7 @@ export default function EcranAccueil() {
     }
   };
 
-  const loadDocuments = async () => {
+  const loadDocuments = async (forceNetwork: boolean = false) => {
     try {
       if (documents.length === 0) {
         // Tenter d'injecter immédiatement le cache s'il est devenu disponible
@@ -409,18 +428,16 @@ export default function EcranAccueil() {
         return;
       }
 
-      // Chargement réel des documents Supabase
-      const data = await fetchCatalogueDocuments();
+      // Chargement réel des documents Supabase (forceNetwork = true contourne l'ancien cache mémoire)
+      const data = await fetchCatalogueDocuments(forceNetwork);
 
-      if (data && data.length > 0) {
+      if (Array.isArray(data)) {
         const mapped = data.map(mapperDbDocVersDocument);
         setDocuments(mapped);
-        
+
         // Extraire dynamiquement les matières uniques
         const matieresUnique = Array.from(new Set(mapped.map((d: any) => d.categorie).filter(Boolean))) as string[];
         setCategories(['Tout', ...matieresUnique]);
-      } else if (documents.length === 0) {
-        setDocuments([]);
       }
     } catch (err: any) {
       console.error("ERREUR CHARGEMENT CATALOGUE SUPABASE:", err);
@@ -933,7 +950,7 @@ export default function EcranAccueil() {
       }
 
       await rafraichirDroitsUtilisateur();
-      loadDocuments();
+      loadDocuments(true);
       quitterSelection();
 
       if (acquisCount > 0) {
@@ -1454,7 +1471,7 @@ export default function EcranAccueil() {
           <View style={styles.errorContainer}>
             <Ionicons name="cloud-offline-outline" size={48} color="#E74C3C" />
             <Text style={styles.errorText}>{error}</Text>
-            <TouchableOpacity style={styles.retryBtn} onPress={loadDocuments}>
+            <TouchableOpacity style={styles.retryBtn} onPress={() => loadDocuments(true)}>
               <Text style={styles.retryBtnText}>Réessayer</Text>
             </TouchableOpacity>
           </View>
@@ -1951,7 +1968,7 @@ export default function EcranAccueil() {
         onClose={() => setVipModalVisible(false)}
         onSuccess={() => {
           rafraichirDroitsUtilisateur();
-          loadDocuments();
+          loadDocuments(true);
           quitterSelection();
         }}
       />
@@ -1986,7 +2003,7 @@ export default function EcranAccueil() {
             setForcerAchatPermanent(false);
             quitterSelection();
             rafraichirDroitsUtilisateur();
-            loadDocuments();
+            loadDocuments(true);
             if (mode === 'vip') {
               notifierSuccesAvecBoutonBiblio(
                 'vip',

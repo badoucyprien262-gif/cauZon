@@ -219,6 +219,80 @@ serve(async (req: Request) => {
           return json({ success: false, code: "INVALID_INTENT_MODE", message: "Transaction non compatible avec le mode test." }, 403);
         }
 
+        // Garde anti-achat sur document supprimé entre l'initialisation et la confirmation
+        if (intent.type_operation === "achat_acte" && intent.document_id) {
+          const [{ data: liveDoc }, { data: existingLib }] = await Promise.all([
+            supabaseAdmin
+              .from("documents")
+              .select("id, status, deleted_at, author_id")
+              .eq("id", intent.document_id)
+              .maybeSingle(),
+            supabaseAdmin
+              .from("user_library_items")
+              .select("id")
+              .eq("user_id", user.id)
+              .eq("document_id", intent.document_id)
+              .maybeSingle(),
+          ]);
+
+          if (!liveDoc || (!existingLib && (liveDoc.status !== "published" || liveDoc.deleted_at))) {
+            await supabaseAdmin
+              .from("payment_intents")
+              .update({ statut: "failed", updated_at: new Date().toISOString() })
+              .eq("id", intent.id);
+            return json(
+              {
+                success: false,
+                code: "DOCUMENT_UNAVAILABLE",
+                message: "Ce document a été retiré du catalogue et ne peut plus être acheté.",
+              },
+              409
+            );
+          }
+          if (liveDoc.author_id && liveDoc.author_id === user.id) {
+            return json(
+              {
+                success: false,
+                code: "SELF_PURCHASE_FORBIDDEN",
+                message: "Vous êtes l'auteur de ce document : son accès complet est déjà libre.",
+              },
+              403
+            );
+          }
+        } else if (intent.type_operation === "achat_lot" && Array.isArray(intent.document_ids) && intent.document_ids.length > 0) {
+          const [{ data: liveDocs }, { data: existingLibs }] = await Promise.all([
+            supabaseAdmin
+              .from("documents")
+              .select("id, status, deleted_at, author_id")
+              .in("id", intent.document_ids),
+            supabaseAdmin
+              .from("user_library_items")
+              .select("document_id")
+              .eq("user_id", user.id)
+              .in("document_id", intent.document_ids),
+          ]);
+          const ownedSet = new Set((existingLibs || []).map((r: any) => r.document_id));
+          const stillBuyable = (liveDocs || []).filter(
+            (d: any) =>
+              (!d.author_id || d.author_id !== user.id) &&
+              (ownedSet.has(d.id) || (d.status === "published" && !d.deleted_at))
+          );
+          if (stillBuyable.length === 0) {
+            await supabaseAdmin
+              .from("payment_intents")
+              .update({ statut: "failed", updated_at: new Date().toISOString() })
+              .eq("id", intent.id);
+            return json(
+              {
+                success: false,
+                code: "DOCUMENT_UNAVAILABLE",
+                message: "Les documents de ce lot ont été retirés du catalogue et ne peuvent plus être achetés.",
+              },
+              409
+            );
+          }
+        }
+
         const virtualRef = `VIRT_${Date.now()}_${randomHex(4)}`;
         const { data: rpcRes, error: rpcErr } = await supabaseAdmin.rpc("traiter_paiement_feexpay_valide", {
           p_idempotency_key: intent.idempotency_key,

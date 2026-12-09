@@ -46,14 +46,24 @@ export interface PublicationPosteur {
   id: string;
   titre: string;
   categorie?: string | null;
+  description?: string | null;
   tags: string | null;
+  prix?: number | null;
   taille_mo: number | null;
   status: string | null;
   cover_url: string | null;
+  file_key?: string | null;
+  file_path?: string | null;
+  storage_provider?: string | null;
   nombre_pages: number | null;
   pages_gratuites?: number | null;
   nature_publication: NaturePublication;
   downloads_count: number;
+  est_verrouille?: boolean | null;
+  est_certifie?: boolean | null;
+  author_id?: string | null;
+  author_pseudo?: string | null;
+  author_avatar_url?: string | null;
   created_at?: string | null;
 }
 
@@ -81,7 +91,7 @@ export const chargerEspacePosteur = async (userId: string): Promise<EspacePosteu
     supabase
       .from('documents')
       .select(
-        'id, titre, categorie, tags, taille_mo, status, cover_url, nombre_pages, pages_gratuites, nature_publication, downloads_count, created_at'
+        'id, titre, categorie, description, tags, prix, taille_mo, status, cover_url, file_key, file_path, storage_provider, nombre_pages, pages_gratuites, nature_publication, downloads_count, est_verrouille, est_certifie, author_id, author_pseudo, author_avatar_url, created_at'
       )
       .eq('author_id', userId)
       .is('deleted_at', null)

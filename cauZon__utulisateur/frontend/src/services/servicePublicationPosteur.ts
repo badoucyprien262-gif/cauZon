@@ -21,6 +21,7 @@ import {
   televerserBinaireVersR2,
   verifierUploadR2,
 } from './serviceR2';
+import { invaliderCacheAccueil } from './serviceDocument';
 
 export const MAX_COVER_BYTES = TAILLE_MAX_COUVERTURE_MO * 1024 * 1024;
 // Au-delà de 35 Mo sur mobile natif, évite de charger tout le PDF en Base64 JS (évite les OOM Android)
@@ -479,9 +480,27 @@ async function televerserCouvertureFallbackStorage(
   return { ok: true, coverUrl: data.publicUrl };
 }
 
+async function fetchAvecTimeoutCouverture(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number = 25000
+): Promise<Response> {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    return await fetch(url, {
+      ...init,
+      signal: controller?.signal,
+    });
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 /**
  * Valide (<= 5 Mo) et téléverse la couverture via l'Edge Function `upload-cover`
  * (inspection magic bytes côté serveur + stockage Cloudflare R2 public immutable).
+ * Inclut timeout 25s, détection hors-ligne immédiate et 1 retry court sur coupure transitoire.
  */
 async function televerserCouvertureSecurisee(
   imageUri: string,
@@ -489,6 +508,13 @@ async function televerserCouvertureSecurisee(
   knownFileSize?: number | null
 ): Promise<{ ok: boolean; coverUrl?: string; message?: string }> {
   try {
+    if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return {
+        ok: false,
+        message: "Vous semblez hors-ligne. Reconnectez-vous à Internet pour envoyer la couverture.",
+      };
+    }
+
     if (knownFileSize && knownFileSize > MAX_COVER_BYTES) {
       return { ok: false, message: "L'image de couverture dépasse 5 Mo maximum." };
     }
@@ -506,29 +532,75 @@ async function televerserCouvertureSecurisee(
       if (blob.size > MAX_COVER_BYTES) {
         return { ok: false, message: "L'image de couverture dépasse 5 Mo maximum." };
       }
-      const fd = new FormData();
-      fd.append('file', blob, `${docId}_cover`);
-      fd.append('docId', docId);
 
-      const res = await fetch(UPLOAD_COVER_URL, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${session.access_token}`,
-          apikey: anonKey,
-        },
-        body: fd,
-      });
+      let lastErr: { ok: false; message: string } | null = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const fd = new FormData();
+          fd.append('file', blob, `${docId}_cover.jpg`);
+          fd.append('docId', docId);
 
-      if (res.status === 404) {
-        const bytes = new Uint8Array(await blob.arrayBuffer());
-        return televerserCouvertureFallbackStorage(bytes, docId);
+          const res = await fetchAvecTimeoutCouverture(
+            UPLOAD_COVER_URL,
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${session.access_token}`,
+                apikey: anonKey,
+              },
+              body: fd,
+            },
+            25000
+          );
+
+          if (res.status === 404) {
+            const bytes = new Uint8Array(await blob.arrayBuffer());
+            return televerserCouvertureFallbackStorage(bytes, docId);
+          }
+
+          const data = await res.json().catch(() => ({}));
+          if (res.ok && data?.success && data?.coverUrl) {
+            return { ok: true, coverUrl: data.coverUrl };
+          }
+
+          if (data?.diagnostics || data?.detail || data?.code) {
+            console.warn('[servicePublicationPosteur] Échec upload-cover :', {
+              attempt: attempt + 1,
+              status: res.status,
+              code: data?.code,
+              stage: data?.stage,
+              r2Status: data?.r2Status,
+              detail: data?.detail,
+              diagnostics: data?.diagnostics,
+            });
+          }
+
+          const baseMsg = data?.message || `L'image de couverture a été refusée (HTTP ${res.status}).`;
+          const extraDetail =
+            data?.detail && !baseMsg.includes(data.detail) ? ` — ${data.detail}` : '';
+          const codeSuffix = data?.code && !baseMsg.includes(data.code) ? ` (${data.code})` : '';
+          lastErr = { ok: false, message: `${baseMsg}${extraDetail}${codeSuffix}` };
+
+          // Ne jamais réessayer sur un rejet définitif 4xx (image invalide, compte bloqué, etc.)
+          if (res.status >= 400 && res.status < 500) {
+            return lastErr;
+          }
+        } catch (err: any) {
+          const isAbort = err?.name === 'AbortError';
+          lastErr = {
+            ok: false,
+            message: isAbort
+              ? "L'envoi de la couverture a pris trop de temps sur cette connexion. Réessayez dès que votre réseau est plus stable."
+              : "Connexion interrompue pendant l'envoi de la couverture. Réessayez dans un instant.",
+          };
+        }
+
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 1200));
+        }
       }
 
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.success || !data?.coverUrl) {
-        return { ok: false, message: data?.message || "L'image de couverture a été refusée." };
-      }
-      return { ok: true, coverUrl: data.coverUrl };
+      return lastErr || { ok: false, message: "Impossible d'envoyer l'image de couverture pour le moment." };
     }
 
     const info = await FileSystem.getInfoAsync(imageUri).catch(() => null);
@@ -540,26 +612,58 @@ async function televerserCouvertureSecurisee(
       encoding: FileSystem.EncodingType.Base64,
     });
 
-    const res = await fetch(UPLOAD_COVER_URL, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${session.access_token}`,
-        apikey: anonKey,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ base64: b64, docId }),
-    });
+    let lastNativeErr: { ok: false; message: string } | null = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const res = await fetchAvecTimeoutCouverture(
+          UPLOAD_COVER_URL,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${session.access_token}`,
+              apikey: anonKey,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ base64: b64, docId }),
+          },
+          25000
+        );
 
-    if (res.status === 404) {
-      const bytes = base64ToUint8Array(b64);
-      return televerserCouvertureFallbackStorage(bytes, docId);
+        if (res.status === 404) {
+          const bytes = base64ToUint8Array(b64);
+          return televerserCouvertureFallbackStorage(bytes, docId);
+        }
+
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data?.success && data?.coverUrl) {
+          return { ok: true, coverUrl: data.coverUrl };
+        }
+
+        const baseMsg = data?.message || `L'image de couverture a été refusée (HTTP ${res.status}).`;
+        const extraDetail =
+          data?.detail && !baseMsg.includes(data.detail) ? ` — ${data.detail}` : '';
+        const codeSuffix = data?.code && !baseMsg.includes(data.code) ? ` (${data.code})` : '';
+        lastNativeErr = { ok: false, message: `${baseMsg}${extraDetail}${codeSuffix}` };
+
+        if (res.status >= 400 && res.status < 500) {
+          return lastNativeErr;
+        }
+      } catch (err: any) {
+        const isAbort = err?.name === 'AbortError';
+        lastNativeErr = {
+          ok: false,
+          message: isAbort
+            ? "L'envoi de la couverture a pris trop de temps. Réessayez avec une connexion plus stable."
+            : "Connexion interrompue pendant l'envoi de la couverture. Réessayez.",
+        };
+      }
+
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 1200));
+      }
     }
 
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data?.success || !data?.coverUrl) {
-      return { ok: false, message: data?.message || "L'image de couverture a été refusée." };
-    }
-    return { ok: true, coverUrl: data.coverUrl };
+    return lastNativeErr || { ok: false, message: "Impossible d'envoyer l'image de couverture pour le moment." };
   } catch (_) {
     return { ok: false, message: "Impossible d'envoyer l'image de couverture pour le moment." };
   }
@@ -850,6 +954,8 @@ export async function publierDocumentPosteur(
       };
     }
 
+    // Invalider immédiatement le cache du fil d'actualité afin que la nouvelle publication et sa couverture apparaissent sans délai
+    invaliderCacheAccueil();
     params.onProgress?.(100, 'Publication terminée avec succès !');
 
     const labelNature =

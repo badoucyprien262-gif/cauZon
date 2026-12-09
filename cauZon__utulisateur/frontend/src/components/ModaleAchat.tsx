@@ -15,7 +15,8 @@ import { Ionicons } from './AppIcon';
 import { WebView } from 'react-native-webview';
 import { useApp } from '../store/ContexteApp';
 import ModaleConnexionRequise, { MotifGating } from './ModaleConnexionRequise';
-import { acquerirDocumentVIP } from '../services/serviceDocument';
+import { acquerirDocumentVIP, retirerDocumentDuCacheAccueil } from '../services/serviceDocument';
+import { supabase } from '../lib/supabase';
 import {
   initierPaiementFeexPay,
   attendreConfirmationPaiement,
@@ -132,6 +133,18 @@ export default function ModaleAchat({
     onClose();
   };
 
+  const purgerDocsIndisponiblesEtFermer = (ids: string[], msg?: string) => {
+    ids.forEach((id) => {
+      if (id) retirerDocumentDuCacheAccueil(id);
+    });
+    afficherToast(
+      msg || "Ce document vient d'être retiré du catalogue et ne peut plus être acheté.",
+      'Document indisponible',
+      'erreur'
+    );
+    fermerProprement();
+  };
+
   const executerAcquisitionVip = async () => {
     const eligible = await verifierEligibiliteAchat({
       utilisateur,
@@ -154,6 +167,10 @@ export default function ModaleAchat({
       onSuccess('vip');
       fermerProprement();
     } else {
+      if (res.code === 'DOCUMENT_NOT_FOUND' || res.code === 'DOCUMENT_UNAVAILABLE') {
+        purgerDocsIndisponiblesEtFermer([documentId], res.message);
+        return;
+      }
       afficherToast(res.message, 'Information', 'erreur');
       if (res.proposeExtension && onOuvrirExtensionStockage) {
         fermerProprement();
@@ -174,6 +191,49 @@ export default function ModaleAchat({
       motif: selectedOption === 'vip' ? 'vip' : 'achat',
     });
     if (!eligible) return;
+
+    // Pré-vérification rapide anti-achat sur document supprimé (hors conversion VIP→Permanent protégée par l'immunité)
+    if (selectedOption === 'single' && !forcerAchatPermanent) {
+      try {
+        if (!isLotMode && documentId) {
+          const { data: docCheck, error: checkErr } = await supabase
+            .from('documents')
+            .select('id, status, deleted_at')
+            .eq('id', documentId)
+            .maybeSingle();
+          if (!checkErr && (!docCheck || docCheck.status !== 'published' || docCheck.deleted_at)) {
+            purgerDocsIndisponiblesEtFermer([documentId]);
+            return;
+          }
+        } else if (isLotMode && documentsLot && documentsLot.length > 0) {
+          const ids = documentsLot.map((d) => d.id);
+          const { data: docsCheck, error: checkErr } = await supabase
+            .from('documents')
+            .select('id, status, deleted_at')
+            .in('id', ids);
+          if (!checkErr) {
+            const actifs = new Set(
+              (docsCheck || [])
+                .filter((d: any) => d.status === 'published' && !d.deleted_at)
+                .map((d: any) => d.id)
+            );
+            const retires = ids.filter((id) => !actifs.has(id));
+            if (retires.length > 0) {
+              purgerDocsIndisponiblesEtFermer(
+                retires,
+                retires.length === ids.length
+                  ? 'Les documents sélectionnés ont été retirés du catalogue et ne peuvent plus être achetés.'
+                  : `${retires.length} document${retires.length > 1 ? 's' : ''} de votre sélection vient d'être retiré du catalogue. Veuillez renouveler votre sélection.`
+              );
+              return;
+            }
+          }
+        }
+      } catch (_) {
+        // En cas de micro-latence réseau, le contrôle strict serveur dans feexpay-init-payment & SQL prendra le relais
+      }
+    }
+
     setEtape('operateur');
   };
 
@@ -208,6 +268,13 @@ export default function ModaleAchat({
             'Connexion insuffisante pour finaliser le paiement. Vérifiez votre réseau et réessayez.'
         );
         setEtape('erreur_reseau');
+        return;
+      }
+      if (initRes.code === 'DOCUMENT_UNAVAILABLE' || initRes.code === 'DOCUMENT_NOT_FOUND') {
+        purgerDocsIndisponiblesEtFermer(
+          isLotMode && documentsLot ? documentsLot.map((d) => d.id) : [documentId],
+          initRes.message
+        );
         return;
       }
       afficherToast(initRes.message || 'Impossible de lancer le paiement.', 'Paiement indisponible', 'erreur');
@@ -268,6 +335,13 @@ export default function ModaleAchat({
     } else if (res.statut === 'network_error') {
       setMessageErreurReseau(res.message);
       setEtape('erreur_reseau');
+    } else if (
+      /retiré du catalogue|n'existe plus|n'est plus disponible/i.test(res.message || '')
+    ) {
+      purgerDocsIndisponiblesEtFermer(
+        isLotMode && documentsLot ? documentsLot.map((d) => d.id) : [documentId],
+        res.message
+      );
     } else {
       afficherToast(res.message, 'Paiement non validé', 'erreur');
     }
