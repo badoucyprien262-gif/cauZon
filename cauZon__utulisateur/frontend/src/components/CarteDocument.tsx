@@ -1,4 +1,4 @@
-import React, { useRef, useState, useEffect, useCallback } from 'react';
+import React, { useRef } from 'react';
 import {
   StyleSheet,
   Text,
@@ -12,6 +12,7 @@ import {
   Vibration,
 } from 'react-native';
 import { Ionicons } from './AppIcon';
+import CouvertureDocument from './CouvertureDocument';
 import { useApp } from '../store/ContexteApp';
 import { Document } from '../types';
 import { getCouleurCategorie } from '../theme/couleurs';
@@ -57,91 +58,7 @@ export default function CarteDocument({
   } = useApp();
   const scaleAnim = useRef(new Animated.Value(1)).current;
   const lastLongPressAtRef = useRef<number>(0);
-  const coverRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isReduced = ANIMATIONS.isReducedMotion();
-
-  const rawCoverUrl = (document.coverUrl || (document as any).cover_url || '').trim();
-  const hasValidCoverUrl = Boolean(
-    rawCoverUrl &&
-      (rawCoverUrl.startsWith('https://') ||
-        rawCoverUrl.startsWith('http://') ||
-        rawCoverUrl.startsWith('data:image/') ||
-        rawCoverUrl.startsWith('file:'))
-  );
-  const [coverAttempt, setCoverAttempt] = useState(0);
-  const [coverLoaded, setCoverLoaded] = useState(false);
-  const [coverFailed, setCoverFailed] = useState(false);
-
-  useEffect(() => {
-    if (coverRetryTimerRef.current) {
-      clearTimeout(coverRetryTimerRef.current);
-      coverRetryTimerRef.current = null;
-    }
-    coverAttemptRef.current = 0;
-    setCoverAttempt(0);
-    setCoverLoaded(false);
-    setCoverFailed(false);
-  }, [rawCoverUrl]);
-
-  // Réessayer automatiquement dès que la connexion revient si la miniature avait échoué hors-ligne
-  useEffect(() => {
-    if (estEnLigne && coverFailed && hasValidCoverUrl) {
-      setCoverFailed(false);
-      coverAttemptRef.current += 1;
-      setCoverAttempt(coverAttemptRef.current);
-    }
-  }, [estEnLigne, coverFailed, hasValidCoverUrl]);
-
-  useEffect(() => {
-    return () => {
-      if (coverRetryTimerRef.current) {
-        clearTimeout(coverRetryTimerRef.current);
-      }
-    };
-  }, []);
-
-  const coverUriEffective = (() => {
-    if (!hasValidCoverUrl) return '';
-    if (coverAttempt === 0 || rawCoverUrl.startsWith('data:') || rawCoverUrl.startsWith('file:')) {
-      return rawCoverUrl;
-    }
-    const sep = rawCoverUrl.includes('?') ? '&' : '?';
-    return `${rawCoverUrl}${sep}_r=${coverAttempt}`;
-  })();
-
-  const coverAttemptRef = useRef(0);
-  const estEnLigneRef = useRef(estEnLigne);
-  const rawCoverUrlRef = useRef(rawCoverUrl);
-  estEnLigneRef.current = estEnLigne;
-  rawCoverUrlRef.current = rawCoverUrl;
-
-  const handleCoverLoad = useCallback(() => {
-    setCoverLoaded(true);
-    setCoverFailed(false);
-  }, []);
-
-  const handleCoverError = useCallback(() => {
-    if (coverRetryTimerRef.current) {
-      clearTimeout(coverRetryTimerRef.current);
-      coverRetryTimerRef.current = null;
-    }
-    const online =
-      estEnLigneRef.current !== false &&
-      (Platform.OS !== 'web' || typeof navigator === 'undefined' || navigator.onLine !== false);
-    const currentAttempt = coverAttemptRef.current;
-    if (online && currentAttempt < 2) {
-      const delayMs = currentAttempt === 0 ? 1500 : 4000;
-      coverRetryTimerRef.current = setTimeout(() => {
-        coverAttemptRef.current = currentAttempt + 1;
-        setCoverAttempt(currentAttempt + 1);
-      }, delayMs);
-    } else {
-      if (Platform.OS === 'web' && rawCoverUrlRef.current) {
-        console.warn('[CarteDocument] Échec chargement couverture :', rawCoverUrlRef.current);
-      }
-      setCoverFailed(true);
-    }
-  }, []);
 
   const isVipUser = estVip || estAbonneVIP;
   const aCreditsVip = isVipUser && creditsAbonnementRestants > 0;
@@ -299,51 +216,20 @@ export default function CarteDocument({
 
         {/* Zone Visuel / Miniature */}
         <View style={styles.conteneurMiniature}>
-          {(!hasValidCoverUrl || coverFailed || !coverLoaded) && (
-            <View style={styles.placeholderMiniature}>
-              <View style={styles.iconCircle}>
-                <Ionicons name="newspaper-outline" size={26} color={couleurs.primaire} />
+          <CouvertureDocument
+            coverUrl={document.coverUrl || (document as any).cover_url}
+            alt={document.titre || 'Couverture'}
+            estEnLigne={estEnLigne}
+            debugTag="CarteDocument"
+            placeholder={
+              <View style={styles.placeholderMiniature}>
+                <View style={styles.iconCircle}>
+                  <Ionicons name="newspaper-outline" size={26} color={couleurs.primaire} />
+                </View>
+                <Text style={styles.placeholderLabel}>cauZon Reader</Text>
               </View>
-              <Text style={styles.placeholderLabel}>cauZon Reader</Text>
-            </View>
-          )}
-          {hasValidCoverUrl && !coverFailed && coverUriEffective ? (
-            Platform.OS === 'web' ? (
-              React.createElement('img', {
-                key: `${rawCoverUrl}_${coverAttempt}`,
-                src: coverUriEffective,
-                alt: document.titre || 'Couverture',
-                loading: 'eager',
-                decoding: 'async',
-                referrerPolicy: 'no-referrer',
-                draggable: false,
-                onLoad: handleCoverLoad,
-                onError: handleCoverError,
-                style: {
-                  position: 'absolute',
-                  inset: 0,
-                  width: '100%',
-                  height: '100%',
-                  objectFit: 'cover',
-                  display: 'block',
-                  opacity: coverLoaded ? 1 : 0,
-                  transition: 'opacity 140ms ease-out',
-                },
-              })
-            ) : (
-              <Image
-                key={`${rawCoverUrl}_${coverAttempt}`}
-                source={{ uri: coverUriEffective }}
-                style={[
-                  styles.imageMiniature,
-                  !coverLoaded && { position: 'absolute', opacity: 0 },
-                ]}
-                resizeMode="cover"
-                onLoad={handleCoverLoad}
-                onError={handleCoverError}
-              />
-            )
-          ) : null}
+            }
+          />
 
           {/* Coche de sélection multiple */}
           {modeSelection && (
@@ -694,6 +580,7 @@ const getStyles = (couleurs: any, categorieColor: string) =>
       position: 'absolute',
       top: 6,
       left: 6,
+      zIndex: 2,
       width: 24,
       height: 24,
       borderRadius: 12,
@@ -711,6 +598,7 @@ const getStyles = (couleurs: any, categorieColor: string) =>
       position: 'absolute',
       top: 6,
       right: 6,
+      zIndex: 2,
       flexDirection: 'row',
       gap: 4,
     },
@@ -726,6 +614,7 @@ const getStyles = (couleurs: any, categorieColor: string) =>
       position: 'absolute',
       bottom: 6,
       right: 6,
+      zIndex: 2,
       paddingHorizontal: 6,
       paddingVertical: 3,
       borderRadius: 6,

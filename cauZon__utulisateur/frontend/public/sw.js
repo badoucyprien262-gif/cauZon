@@ -18,6 +18,8 @@
  */
 
 const CACHE_SHELL_NAME = '__CAUZON_SW_VERSION__';
+const CACHE_COVERS_NAME = 'cauzon-public-covers-v2';
+const MAX_SW_CACHED_COVERS = 180;
 
 const ASSETS_APP_SHELL = [
   '/',
@@ -29,6 +31,15 @@ const ASSETS_APP_SHELL = [
   '/assets/apple-touch-icon.png',
   '/favicon.png',
 ];
+
+async function trimCoverCacheIfNeeded(cache) {
+  try {
+    const keys = await cache.keys();
+    if (keys.length <= MAX_SW_CACHED_COVERS) return;
+    const toRemove = keys.slice(0, Math.max(25, keys.length - MAX_SW_CACHED_COVERS));
+    await Promise.all(toRemove.map((k) => cache.delete(k).catch(() => {})));
+  } catch (_) {}
+}
 
 // ─── 1. Installation : pré-cache minimal de l'App Shell ───────────────────────
 self.addEventListener('install', (event) => {
@@ -44,13 +55,13 @@ self.addEventListener('install', (event) => {
   self.skipWaiting();
 });
 
-// ─── 2. Activation : purge stricte des anciens caches (y compris ancien cache PDF/couvertures SW) ─
+// ─── 2. Activation : purge stricte des anciens caches (préserve App Shell courant + couvertures v2) ─
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
       Promise.all(
         keys.map((key) => {
-          if (key !== CACHE_SHELL_NAME) {
+          if (key !== CACHE_SHELL_NAME && key !== CACHE_COVERS_NAME) {
             return caches.delete(key);
           }
           return Promise.resolve();
@@ -81,9 +92,51 @@ self.addEventListener('fetch', (event) => {
 
   if (!url.protocol.startsWith('http')) return;
 
-  // 🚫 A. INTERDICTION ABSOLUE de cacher Supabase, R2 privé, API serverless, PDFs ou couvertures R2 cross-origin
-  // (Les couvertures *.r2.dev disposent déjà de `Cache-Control: public, max-age=31536000, immutable`,
-  //  géré nativement par le cache HTTP du navigateur sans piège `no-cors` / réponse opaque dans le SW.)
+  // 🖼️ A. Couvertures publiques immuables (R2 public `*.r2.dev/covers/` ou legacy public Supabase `/covers/`)
+  // Cache-First persistant dans `cauzon-public-covers-v2` (compatible `no-cors` / réponses opaques, sans `{ signal }`).
+  // Jamais de PDF, jamais de R2 privé (`r2.cloudflarestorage.com`), jamais d'API Supabase.
+  const isPublicCoverImage =
+    !url.pathname.endsWith('.pdf') &&
+    !url.searchParams.has('response-content-type') &&
+    !(request.headers.get('accept') || '').includes('application/pdf') &&
+    ((url.hostname.endsWith('.r2.dev') && url.pathname.startsWith('/covers/')) ||
+      (url.hostname.endsWith('.supabase.co') &&
+        url.pathname.includes('/storage/v1/object/public/cours-documents/covers/')));
+
+  if (isPublicCoverImage) {
+    event.respondWith(
+      (async () => {
+        const coverCache = await caches.open(CACHE_COVERS_NAME);
+        const canonicalUrl = new URL(url.href);
+        const isForceRetry = canonicalUrl.searchParams.has('_r');
+        canonicalUrl.searchParams.delete('_r');
+        const cacheKey = canonicalUrl.href;
+
+        const cached = await coverCache.match(cacheKey);
+        if (cached && !isForceRetry) {
+          return cached;
+        }
+
+        try {
+          // Appel direct sans `{ signal }` pour compatibilité Safari/Chrome avec les requêtes `no-cors`
+          const networkResponse = await fetch(request);
+          if (networkResponse && (networkResponse.ok || networkResponse.type === 'opaque')) {
+            coverCache
+              .put(cacheKey, networkResponse.clone())
+              .then(() => trimCoverCacheIfNeeded(coverCache))
+              .catch(() => {});
+          }
+          return networkResponse;
+        } catch (_) {
+          if (cached) return cached;
+          return Response.error();
+        }
+      })()
+    );
+    return;
+  }
+
+  // 🚫 B. INTERDICTION ABSOLUE de cacher Supabase, R2 privé, API serverless ou PDFs
   const isForbiddenForSwCache =
     url.hostname.endsWith('.supabase.co') ||
     url.hostname.includes('r2.cloudflarestorage.com') ||
@@ -98,7 +151,7 @@ self.addEventListener('fetch', (event) => {
     (request.headers.get('accept') || '').includes('application/pdf');
 
   if (isForbiddenForSwCache) {
-    // Laisser passer directement au réseau / cache HTTP natif (zéro interception SW)
+    // Laisser passer directement au réseau / IndexedDB (zéro interception SW)
     return;
   }
 

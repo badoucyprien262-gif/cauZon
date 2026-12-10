@@ -23,6 +23,7 @@ import {
 } from './serviceR2';
 import { invaliderCacheAccueil } from './serviceDocument';
 import { verifierConnexionReseauRapide } from './serviceReseau';
+import { prechaufferCouverture } from './gestionnaireCacheCouvertures';
 
 export const MAX_COVER_BYTES = TAILLE_MAX_COUVERTURE_MO * 1024 * 1024;
 // Au-delà de 35 Mo sur mobile natif, évite de charger tout le PDF en Base64 JS (évite les OOM Android)
@@ -867,6 +868,9 @@ export async function publierDocumentPosteur(
         };
       }
       finalCoverUrl = coverRes.coverUrl || null;
+      if (finalCoverUrl) {
+        prechaufferCouverture(finalCoverUrl);
+      }
     }
 
     // Étape 4 : Insertion en base (trigger Postgres valide prix=200, >=2 pages, pages_gratuites < nombre_pages, quota & non-bloqué)
@@ -956,7 +960,10 @@ export async function publierDocumentPosteur(
       };
     }
 
-    // Invalider immédiatement le cache du fil d'actualité afin que la nouvelle publication et sa couverture apparaissent sans délai
+    // Invalider immédiatement le cache du fil d'actualité et pré-chauffer la couverture publiée
+    if (finalCoverUrl) {
+      prechaufferCouverture(finalCoverUrl);
+    }
     invaliderCacheAccueil();
     params.onProgress?.(100, 'Publication terminée avec succès !');
 

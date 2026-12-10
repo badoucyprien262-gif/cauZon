@@ -15,6 +15,7 @@ import {
 import { useNavigation } from '@react-navigation/native';
 import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '../components/AppIcon';
+import CouvertureDocument from '../components/CouvertureDocument';
 import { useApp } from '../store/ContexteApp';
 import { supabase } from '../lib/supabase';
 import TransitionPage from '../components/TransitionPage';
@@ -727,7 +728,13 @@ export default function EcranEspacePosteur() {
                     accessibilityLabel={`Ouvrir ${doc.titre}`}
                   >
                     <View style={styles.couverture}>
-                      <MiniaturePublicationPosteur coverUrl={doc.cover_url} couleurs={couleurs} estEnLigne={estEnLigne} />
+                      <CouvertureDocument
+                        coverUrl={doc.cover_url}
+                        alt={doc.titre || 'Couverture'}
+                        estEnLigne={estEnLigne}
+                        debugTag="EcranEspacePosteur"
+                        placeholder={<Ionicons name="document-text" size={36} color={couleurs.primaire} />}
+                      />
                       <View
                         style={[
                           styles.badgeNature,
@@ -825,129 +832,6 @@ export default function EcranEspacePosteur() {
         />
       </SafeAreaView>
     </TransitionPage>
-  );
-}
-
-function MiniaturePublicationPosteur({
-  coverUrl,
-  couleurs,
-  estEnLigne = true,
-}: {
-  coverUrl?: string | null;
-  couleurs: any;
-  estEnLigne?: boolean;
-}) {
-  const cleanUrl = (coverUrl || '').trim();
-  const isValid = Boolean(cleanUrl && (cleanUrl.startsWith('https://') || cleanUrl.startsWith('http://')));
-  const [attempt, setAttempt] = useState(0);
-  const [loaded, setLoaded] = useState(false);
-  const [failed, setFailed] = useState(false);
-  const attemptRef = useRef(0);
-  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const cleanUrlRef = useRef(cleanUrl);
-  const estEnLigneRef = useRef(estEnLigne);
-  cleanUrlRef.current = cleanUrl;
-  estEnLigneRef.current = estEnLigne;
-
-  useEffect(() => {
-    if (retryTimerRef.current) {
-      clearTimeout(retryTimerRef.current);
-      retryTimerRef.current = null;
-    }
-    attemptRef.current = 0;
-    setAttempt(0);
-    setLoaded(false);
-    setFailed(false);
-  }, [cleanUrl]);
-
-  useEffect(() => {
-    if (estEnLigne && failed && isValid) {
-      setFailed(false);
-      attemptRef.current += 1;
-      setAttempt(attemptRef.current);
-    }
-  }, [estEnLigne, failed, isValid]);
-
-  useEffect(() => {
-    return () => {
-      if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
-    };
-  }, []);
-
-  const effectiveUri =
-    !isValid
-      ? ''
-      : attempt === 0
-      ? cleanUrl
-      : `${cleanUrl}${cleanUrl.includes('?') ? '&' : '?'}_r=${attempt}`;
-
-  const handleLoad = useCallback(() => {
-    setLoaded(true);
-    setFailed(false);
-  }, []);
-
-  const handleError = useCallback(() => {
-    if (retryTimerRef.current) {
-      clearTimeout(retryTimerRef.current);
-      retryTimerRef.current = null;
-    }
-    const curr = attemptRef.current;
-    const online =
-      estEnLigneRef.current !== false &&
-      (Platform.OS !== 'web' || typeof navigator === 'undefined' || navigator.onLine !== false);
-    if (online && curr < 2) {
-      retryTimerRef.current = setTimeout(() => {
-        attemptRef.current = curr + 1;
-        setAttempt(curr + 1);
-      }, curr === 0 ? 1500 : 4000);
-    } else {
-      if (Platform.OS === 'web' && cleanUrlRef.current) {
-        console.warn('[EcranEspacePosteur] Échec chargement couverture :', cleanUrlRef.current);
-      }
-      setFailed(true);
-    }
-  }, []);
-
-  return (
-    <>
-      {(!isValid || failed || !loaded) && (
-        <Ionicons name="document-text" size={36} color={couleurs.primaire} />
-      )}
-      {isValid && !failed && effectiveUri ? (
-        Platform.OS === 'web' ? (
-          React.createElement('img', {
-            key: `${cleanUrl}_${attempt}`,
-            src: effectiveUri,
-            alt: 'Couverture',
-            loading: 'eager',
-            decoding: 'async',
-            referrerPolicy: 'no-referrer',
-            draggable: false,
-            onLoad: handleLoad,
-            onError: handleError,
-            style: {
-              position: 'absolute',
-              inset: 0,
-              width: '100%',
-              height: '100%',
-              objectFit: 'cover',
-              display: 'block',
-              opacity: loaded ? 1 : 0,
-              transition: 'opacity 140ms ease-out',
-            },
-          })
-        ) : (
-          <Image
-            key={`${cleanUrl}_${attempt}`}
-            source={{ uri: effectiveUri }}
-            style={[StyleSheet.absoluteFill as any, !loaded && { opacity: 0 }]}
-            resizeMode="cover"
-            onLoad={handleLoad}
-            onError={handleError}
-          />
-        )
-      ) : null}
-    </>
   );
 }
 
@@ -1051,10 +935,10 @@ const getStyles = (c: any) =>
     vide: { alignItems: 'center', gap: 8, paddingVertical: 28, marginHorizontal: 20 },
     grille: { flexDirection: 'row', flexWrap: 'wrap', paddingHorizontal: 12, gap: 10, marginBottom: 14 },
     carteDoc: { width: '47.5%', backgroundColor: c.fondCarte, borderRadius: 16, padding: 10, borderWidth: 1, borderColor: c.bordure },
-    couverture: { height: 110, borderRadius: 12, backgroundColor: c.fond, alignItems: 'center', justifyContent: 'center', overflow: 'hidden', marginBottom: 8 },
-    badgeNature: { position: 'absolute', left: 6, bottom: 6, paddingHorizontal: 7, paddingVertical: 3, borderRadius: 8 },
+    couverture: { position: 'relative', height: 110, borderRadius: 12, backgroundColor: c.fond, alignItems: 'center', justifyContent: 'center', overflow: 'hidden', marginBottom: 8 },
+    badgeNature: { position: 'absolute', left: 6, bottom: 6, zIndex: 2, paddingHorizontal: 7, paddingVertical: 3, borderRadius: 8 },
     badgeNatureTxt: { color: '#FFFFFF', fontSize: 9.5, fontWeight: '800' },
-    btnSupprDoc: { position: 'absolute', top: 6, right: 6, width: 26, height: 26, borderRadius: 13, backgroundColor: 'rgba(220,38,38,0.85)', alignItems: 'center', justifyContent: 'center' },
+    btnSupprDoc: { position: 'absolute', top: 6, right: 6, zIndex: 2, width: 26, height: 26, borderRadius: 13, backgroundColor: 'rgba(220,38,38,0.85)', alignItems: 'center', justifyContent: 'center' },
     docTitre: { fontSize: 13, fontWeight: '800', color: c.texte },
     docDlRow: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 4 },
     docDlTxt: { fontSize: 11.5, fontWeight: '800', color: c.primaire },
