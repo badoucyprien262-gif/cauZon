@@ -1,12 +1,12 @@
-﻿{
-  "name": "CauZon — Plateforme Académique",
-  "short_name": "CauZon",
-  "description": "Vos cours et ressources académiques partout avec vous. Épreuves, annales corrigées et cours universitaires certifiés.",
+{
+  "name": "cauZon — Plateforme Académique",
+  "short_name": "cauZon",
+  "description": "Vos cours et ressources académiques partout avec vous. Polycopiés, fiches de révision et annales corrigées consultables hors-ligne.",
   "start_url": "/",
   "id": "/",
   "display": "standalone",
   "orientation": "portrait-primary",
-  "background_color": "#6B1124",
+  "background_color": "#FAF6EB",
   "theme_color": "#6B1124",
   "categories": ["education", "books", "productivity"],
   "icons": [

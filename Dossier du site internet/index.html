@@ -1,16 +1,30 @@
 <!DOCTYPE html>
-<html lang="fr" class="scroll-smooth">
+<html lang="fr">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0">
-  
-  <title>CauZon — Vos cours et ressources académiques partout avec vous</title>
-  <meta name="description" content="Révisez, apprenez et réussissez vos examens en toute sérénité avec CauZon. Accédez à vos polycopiés, fiches de révision et supports de cours même sans connexion Internet.">
+
+  <title>cauZon — Vos cours et ressources académiques partout avec vous</title>
+  <meta name="description" content="Révisez, apprenez et réussissez vos examens en toute sérénité avec cauZon. Accédez à vos polycopiés, fiches de révision et annales corrigées même sans connexion Internet sur Android, iPhone et PC.">
   <meta name="google-site-verification" content="google0a16ebf370de0768">
   <meta name="theme-color" content="#6B1124">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="apple-mobile-web-app-title" content="CauZon">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="cauZon">
+  <link rel="canonical" href="https://cauzon.ci/">
+
+  <!-- Open Graph / Partage -->
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="fr_CI">
+  <meta property="og:site_name" content="cauZon">
+  <meta property="og:url" content="https://cauzon.ci/">
+  <meta property="og:title" content="cauZon — Plateforme académique pour étudiants en Côte d'Ivoire">
+  <meta property="og:description" content="Cours, fiches de révision et annales corrigées consultables hors-ligne. Disponible en APK Android et en application Web / PWA sur iPhone et PC.">
+  <meta property="og:image" content="https://cauzon.ci/assets/og-preview.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="cauZon — Vos cours et ressources académiques partout avec vous">
+  <meta name="twitter:description" content="Accédez à vos supports de cours hors-ligne sur Android, iPhone et PC.">
+  <meta name="twitter:image" content="https://cauzon.ci/assets/og-preview.png">
 
   <!-- Favicon & PWA Icons Officiels -->
   <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32x32.png">
@@ -22,978 +36,796 @@
   <!-- Polices Google Fonts (Inter + Outfit) -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=Outfit:wght@500;600;700;800;900&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Outfit:wght@600;700;800;900&display=swap" rel="stylesheet">
 
-  <!-- Tailwind CSS CDN -->
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script>
-    tailwind.config = {
-      theme: {
-        extend: {
-          colors: {
-            bordeaux: {
-              DEFAULT: '#6B1124',
-              50: '#FDF2F4',
-              100: '#FBE8EB',
-              600: '#83182E',
-              700: '#6B1124',
-              800: '#520B1B',
-              900: '#3D0613',
-            },
-            creme: {
-              DEFAULT: '#FAF6EB',
-              50: '#FFFFFF',
-              100: '#FAF6EB',
-              200: '#F5EBD0',
-              300: '#EAE0C4',
-            },
-            gold: {
-              DEFAULT: '#F59E0B',
-              400: '#FBBF24',
-              500: '#F59E0B',
-              600: '#D97706',
-            },
-            emeraude: {
-              DEFAULT: '#10B981',
-              600: '#059669',
-            }
-          },
-          fontFamily: {
-            sans: ['Inter', 'sans-serif'],
-            display: ['Outfit', 'sans-serif'],
-          }
-        }
-      }
-    }
-  </script>
-
-  <!-- Feuille de styles personnalisée -->
+  <!-- Feuille de styles bicolore autonome (zéro dépendance CDN bloquant) -->
   <link rel="stylesheet" href="style.css">
 </head>
-<body class="bg-[#FAF6EB] text-gray-900 font-sans antialiased selection:bg-[#6B1124] selection:text-[#FAF6EB]">
+<body>
 
-  <!-- ==================== 1. HEADER / NAVBAR HAUTE VISIBILITÉ ==================== -->
-  <header class="sticky top-0 z-40 bg-[#6B1124] text-[#FAF6EB] shadow-xl border-b border-[#FAF6EB]/15 transition-all">
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-      <div class="flex items-center justify-between h-20">
-        
-        <!-- Logo Officiel "CauZon" avec slogan court -->
-        <a href="#" class="flex items-center gap-3.5 group">
-          <div class="relative w-11 h-11 rounded-xl overflow-hidden shadow-md border border-[#FAF6EB]/30 group-hover:scale-105 transition-transform flex-shrink-0 bg-[#520B1B]">
-            <img src="assets/icon.png" alt="Logo CauZon" class="w-full h-full object-cover">
+  <!-- ==================== 1. HEADER / NAVIGATION CLAIRE ==================== -->
+  <header class="site-header">
+    <div class="container">
+      <div class="header-inner">
+
+        <a href="#" class="brand" aria-label="cauZon — Accueil">
+          <div class="brand-logo">
+            <img src="assets/icon.png" alt="Logo cauZon">
           </div>
-          <div>
-            <div class="flex items-center gap-2">
-              <span class="text-2xl font-extrabold font-display tracking-tight text-[#FAF6EB]">
-                CauZon
-              </span>
-              <span class="text-[10px] uppercase font-extrabold tracking-wider px-2 py-0.5 bg-amber-400/20 text-amber-300 border border-amber-400/30 rounded-full">
-                Côte d'Ivoire
-              </span>
+          <div class="brand-text">
+            <div class="brand-title-row">
+              <span class="brand-name">cauZon</span>
+              <span class="brand-region">Côte d'Ivoire</span>
             </div>
-            <span class="block text-[11px] text-[#FAF6EB]/80 font-medium tracking-wide">
-              Vos cours et ressources académiques partout avec vous
-            </span>
+            <span class="brand-tagline">Vos cours et ressources académiques partout avec vous</span>
           </div>
         </a>
 
-        <!-- Liens d'ancrage fluides Desktop -->
-        <nav class="hidden lg:flex items-center gap-8 text-sm font-semibold text-[#FAF6EB]/90">
-          <a href="#fonctionnalites" class="hover:text-amber-300 transition-colors">Fonctionnalités</a>
-          <a href="#avantages" class="hover:text-amber-300 transition-colors">Avantages</a>
-          <a href="#tarifs" class="hover:text-amber-300 transition-colors">Tarifs / VIP</a>
-          <a href="#contact" class="hover:text-amber-300 transition-colors">Contact</a>
+        <nav class="nav-desktop" aria-label="Navigation principale">
+          <a href="#avantages" class="nav-link">Avantages</a>
+          <a href="#fonctionnalites" class="nav-link">Catalogue</a>
+          <a href="#tarifs" class="nav-link">Tarifs &amp; VIP</a>
+          <a href="#testeurs-apk" class="nav-link">Testeurs APK</a>
+          <a href="#contact" class="nav-link">Contact</a>
         </nav>
 
-        <!-- Bouton d'action principal (CTA) : Accéder à l'application -->
-        <div class="hidden sm:flex items-center gap-3">
-          <a href="https://app.cauzon.ci" data-role="web-app-open" class="px-5 py-2.5 rounded-xl bg-[#FAF6EB] text-[#6B1124] hover:bg-white font-extrabold text-sm shadow-md hover:shadow-lg hover:scale-105 active:scale-95 transition-all flex items-center gap-2">
-            <svg class="w-4 h-4 text-[#6B1124]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14 5l7 7m0 0l-7 7m7-7H3"/>
-            </svg>
+        <div class="header-actions">
+          <a href="https://app.cauzon.ci" data-role="web-app-open" class="btn btn-primary btn-sm">
             <span>Accéder à l'application</span>
+            <svg class="icon-sm" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M14 5l7 7m0 0l-7 7m7-7H3"/>
+            </svg>
           </a>
         </div>
 
-        <!-- Bouton Menu Mobile Hamburger -->
-        <button id="menu-btn" aria-label="Menu principal" class="lg:hidden p-2 rounded-xl text-[#FAF6EB] hover:bg-white/10 transition-colors">
-          <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"/>
+        <button id="menu-btn" class="menu-toggle" aria-label="Ouvrir le menu" aria-expanded="false" aria-controls="mobile-menu">
+          <svg class="icon-lg" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16"/>
           </svg>
         </button>
 
       </div>
     </div>
 
-    <!-- Menu Mobile Déroulant -->
-    <div id="mobile-menu" class="hidden lg:hidden bg-[#520B1B] border-t border-[#FAF6EB]/10 px-4 pt-4 pb-6 space-y-3">
-      <a href="#fonctionnalites" class="block py-2 text-base font-semibold text-[#FAF6EB] hover:text-amber-300">Fonctionnalités</a>
-      <a href="#avantages" class="block py-2 text-base font-semibold text-[#FAF6EB] hover:text-amber-300">Avantages</a>
-      <a href="#tarifs" class="block py-2 text-base font-semibold text-[#FAF6EB] hover:text-amber-300">Tarifs / VIP</a>
-      <a href="#contact" class="block py-2 text-base font-semibold text-[#FAF6EB] hover:text-amber-300">Contact</a>
-      <div class="pt-2">
-        <a href="https://app.cauzon.ci" data-role="web-app-open" class="w-full py-3.5 rounded-xl bg-[#FAF6EB] text-[#6B1124] font-extrabold text-sm shadow text-center flex items-center justify-center gap-2">
-          <svg class="w-4 h-4 text-[#6B1124]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14 5l7 7m0 0l-7 7m7-7H3"/>
-          </svg>
-          <span>Accéder à l'application cauZon</span>
+    <div id="mobile-menu" class="mobile-menu hidden">
+      <nav class="mobile-menu-links" aria-label="Navigation mobile">
+        <a href="#avantages" class="mobile-menu-link">Avantages</a>
+        <a href="#fonctionnalites" class="mobile-menu-link">Catalogue</a>
+        <a href="#tarifs" class="mobile-menu-link">Tarifs &amp; VIP</a>
+        <a href="#testeurs-apk" class="mobile-menu-link">Testeurs APK</a>
+        <a href="#contact" class="mobile-menu-link">Contact</a>
+      </nav>
+      <div class="mobile-menu-actions">
+        <a href="https://app.cauzon.ci" data-role="web-app-open" class="btn btn-primary btn-sm btn-full">
+          <span>Ouvrir l'application Web / PWA</span>
+        </a>
+        <a href="https://pub-921156881e4c40c69c49e96f83cf27a4.r2.dev/releases/cauzon-latest.apk" data-role="apk-download" download="cauzon-latest.apk" class="btn btn-outline btn-sm btn-full">
+          <span>Télécharger l'APK Android</span>
         </a>
       </div>
     </div>
   </header>
 
-  <!-- ==================== 2. SECTION HERO (AU-DESSUS DE LA LIGNE DE FLOTTAISON) ==================== -->
-  <section class="relative overflow-hidden bg-hero-header text-[#FAF6EB] pt-12 pb-20 lg:pt-20 lg:pb-28">
-    <!-- Halo et effets visuels doux -->
-    <div class="absolute top-0 left-1/2 -translate-x-1/2 w-full max-w-7xl h-full overflow-hidden pointer-events-none opacity-25">
-      <div class="absolute -top-24 left-1/4 w-[500px] h-[500px] rounded-full bg-amber-500 blur-[130px]"></div>
-      <div class="absolute top-1/2 right-10 w-[450px] h-[450px] rounded-full bg-emerald-500 blur-[140px]"></div>
-    </div>
+  <main>
 
-    <div class="relative max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-      <div class="grid lg:grid-cols-12 gap-12 lg:gap-8 items-center">
-        
-        <!-- Colonne Gauche : Titres d'impact & Doubles CTA intelligents (Android / iOS / PC) -->
-        <div class="lg:col-span-7 space-y-6 text-center lg:text-left">
-          
-          <!-- Badge d'introduction -->
-          <div class="inline-flex items-center gap-2.5 px-4 py-1.5 rounded-full bg-white/10 backdrop-blur-md border border-white/20 text-xs font-semibold tracking-wide text-[#FAF6EB]">
-            <span class="w-2.5 h-2.5 rounded-full bg-[#10B981] animate-pulse"></span>
-            <span>La plateforme académique n°1 pour les étudiants en Côte d'Ivoire</span>
+    <!-- ==================== 2. SECTION HERO (CLAIR ~80 % / BORDEAUX ~20 %) ==================== -->
+    <section class="hero">
+      <div class="container">
+        <div class="hero-grid">
+
+          <div class="hero-content">
+            <span class="eyebrow">
+              <span class="eyebrow-dot" aria-hidden="true"></span>
+              <span>Plateforme académique · Côte d'Ivoire</span>
+            </span>
+
+            <h1 class="hero-title">
+              Révisez, apprenez et réussissez vos examens <span class="hero-title-accent">en toute sérénité.</span>
+            </h1>
+
+            <p class="hero-lead">
+              Accédez à vos polycopiés, fiches de révision et annales corrigées même sans connexion Internet — une expérience fluide et identique sur Android, iPhone et ordinateur.
+            </p>
+
+            <!-- Panneau d'accès intelligent (détection automatique + bascule manuelle permanente) -->
+            <div class="access-panel" id="device-access-box">
+              <div class="access-panel-top">
+                <div id="device-guidance-banner" class="device-status">
+                  <svg class="icon-sm" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z"/>
+                  </svg>
+                  <span id="device-guidance-text">Choisissez votre mode d'accès cauZon</span>
+                </div>
+
+                <div class="device-switcher" role="group" aria-label="Mode d'accès manuel">
+                  <button type="button" id="tab-mode-pwa" class="device-tab" aria-pressed="true">Web / iPhone</button>
+                  <button type="button" id="tab-mode-android" class="device-tab" aria-pressed="false">Android (APK)</button>
+                </div>
+              </div>
+
+              <!-- Les deux choix restent toujours visibles et cliquables -->
+              <div class="cta-row">
+                <a id="hero-cta-primary" href="https://app.cauzon.ci" class="btn btn-primary btn-lg">
+                  <span id="hero-cta-primary-label">Ouvrir l'application Web / PWA</span>
+                  <span id="hero-cta-primary-badge" class="btn-badge">Accès immédiat</span>
+                </a>
+
+                <a id="hero-cta-secondary" href="https://pub-921156881e4c40c69c49e96f83cf27a4.r2.dev/releases/cauzon-latest.apk" data-role="apk-download" download="cauzon-latest.apk" class="btn btn-outline btn-lg">
+                  <span id="hero-cta-secondary-label">Télécharger l'APK Android</span>
+                  <span id="hero-cta-secondary-badge" class="btn-badge">v1.0.0 Testeurs</span>
+                </a>
+              </div>
+
+              <!-- Alerte discrète si ouvert dans WhatsApp / Facebook / Instagram -->
+              <div id="webview-notice" class="webview-notice hidden">
+                <strong>Ouvert depuis une messagerie :</strong> si le téléchargement de l'APK ne démarre pas dans le navigateur intégré (WhatsApp, Instagram, Facebook), touchez le menu <strong>⋮</strong> en haut à droite puis <strong>« Ouvrir dans Chrome »</strong>.
+              </div>
+
+              <!-- Guide d'installation Android -->
+              <div id="android-install-tip" class="guidance-box hidden">
+                <div class="guidance-title">Installation rapide de l'APK Android (v1.0.0 — Premiers testeurs)</div>
+                <ol class="guidance-steps">
+                  <li>Téléchargez le fichier signé officiel <code>cauzon-latest.apk</code> (Android 8.0+).</li>
+                  <li>Ouvrez le fichier depuis vos notifications ou « Téléchargements », puis autorisez l'installation depuis votre navigateur si demandé.</li>
+                  <li>Connectez-vous avec votre compte Google : votre bibliothèque et vos liens partagés sont synchronisés avec <code>app.cauzon.ci</code>.</li>
+                </ol>
+              </div>
+
+              <!-- Guide d'installation iPhone / iPad Safari -->
+              <div id="ios-install-guide" class="guidance-box hidden">
+                <div class="guidance-title">Installer cauZon sur iPhone / iPad (Safari — 10 secondes)</div>
+                <ol class="guidance-steps">
+                  <li>Touchez <strong>« Ouvrir l'application Web / PWA »</strong> ci-dessus dans Safari.</li>
+                  <li>Touchez le bouton <strong>Partager</strong> (carré avec flèche vers le haut), puis <strong>« Sur l'écran d'accueil »</strong> → <strong>« Ajouter »</strong>.</li>
+                </ol>
+              </div>
+            </div>
+
+            <!-- Réassurance académique -->
+            <div class="hero-reassurance">
+              <span class="reassurance-item">
+                <svg class="icon-sm" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/>
+                </svg>
+                <span>Aperçu gratuit sur chaque cours</span>
+              </span>
+              <span class="reassurance-item">
+                <svg class="icon-sm" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/>
+                </svg>
+                <span>Lecture hors-ligne sécurisée</span>
+              </span>
+              <span class="reassurance-item">
+                <svg class="icon-sm" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z"/>
+                </svg>
+                <span>Wave, Orange, MTN &amp; Moov</span>
+              </span>
+            </div>
           </div>
 
-          <!-- Titre percutant axé sur les étudiants -->
-          <h1 class="font-display text-3xl sm:text-5xl lg:text-6xl font-extrabold leading-[1.15] tracking-tight text-white">
-            Révisez, apprenez et réussissez vos examens en toute sérénité.
-          </h1>
+          <!-- Colonne droite : Aperçu smartphone -->
+          <div class="hero-visual">
+            <div class="phone-frame">
+              <div class="phone-notch" aria-hidden="true"></div>
+              <a href="https://app.cauzon.ci" data-role="web-app-open" class="phone-screen" title="Ouvrir l'application cauZon">
+                <img src="assets/app-mockup.png" alt="Interface de l'application cauZon sur smartphone">
+                <span class="phone-overlay-cta">Ouvrir app.cauzon.ci →</span>
+              </a>
+            </div>
+            <p class="phone-caption">Interface réelle cauZon — même expérience sur APK Android et Web / PWA</p>
+          </div>
 
-          <!-- Sous-titre valorisant -->
-          <p class="text-lg sm:text-xl text-[#FAF6EB]/90 max-w-2xl font-light leading-relaxed">
-            Accédez à vos polycopiés, fiches de révision et supports de cours même sans connexion Internet — la même expérience complète sur Android, iPhone et PC.
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 3. SECTION AVANTAGES (4 CARTES) ==================== -->
+    <section id="avantages" class="section section-white">
+      <div class="container">
+        <div class="section-header">
+          <span class="eyebrow">Avantages clés</span>
+          <h2 class="section-title">Pourquoi choisir cauZon ?</h2>
+          <p class="section-subtitle">
+            Une plateforme pensée pour les exigences concrètes des études supérieures en Côte d'Ivoire : réseau mobile variable, révisions hors-ligne et budget maîtrisé.
           </p>
-
-          <!-- Indicateur discret d'appareil détecté -->
-          <p id="device-guidance-banner" class="hidden text-xs font-semibold text-amber-200 tracking-wide"></p>
-
-          <!-- 2 Boutons d'action (CTA adaptés automatiquement selon l'appareil) -->
-          <div class="flex flex-col sm:flex-row items-center justify-center lg:justify-start gap-4 pt-1">
-            <!-- CTA 1 Principal (Android -> APK R2 / iOS & PC -> app.cauzon.ci) -->
-            <a id="hero-cta-primary" href="https://app.cauzon.ci" class="w-full sm:w-auto px-7 py-4 rounded-2xl bg-gold-gradient text-[#3D0613] font-extrabold text-base hover:opacity-95 flex flex-col sm:flex-row items-center justify-center gap-2 shadow-xl glow-gold hover:scale-105 active:scale-95 transition-all">
-              <span id="hero-cta-primary-label">Ouvrir l'application cauZon</span>
-              <span id="hero-cta-primary-badge" class="hidden text-[10px] bg-[#3D0613]/15 text-[#3D0613] px-2 py-0.5 rounded-full font-extrabold"></span>
-            </a>
-
-            <!-- CTA 2 Secondaire -->
-            <a id="hero-cta-secondary" href="https://pub-921156881e4c40c69c49e96f83c127a4.r2.dev/releases/cauzon-latest.apk" data-role="apk-download" download="cauzon-latest.apk" class="w-full sm:w-auto px-7 py-4 rounded-2xl bg-[#FAF6EB] hover:bg-white text-[#6B1124] font-extrabold text-base flex flex-col sm:flex-row items-center justify-center gap-2 shadow-xl hover:scale-105 active:scale-95 transition-all">
-              <span id="hero-cta-secondary-label">Télécharger l'APK Android</span>
-              <span id="hero-cta-secondary-badge" class="text-[10px] bg-[#6B1124]/10 text-[#6B1124] px-2 py-0.5 rounded-full font-bold">
-                Téléchargement direct
-              </span>
-            </a>
-          </div>
-
-          <!-- Aide discrète Android (affichée automatiquement sur Android) -->
-          <div id="android-install-tip" class="hidden text-left bg-white/10 border border-white/20 rounded-2xl p-4 text-xs text-[#FAF6EB]/90 leading-relaxed max-w-xl mx-auto lg:mx-0">
-            <strong class="text-amber-300">📱 Installation rapide sur Android :</strong>
-            Après le téléchargement de <code class="bg-black/25 px-1.5 py-0.5 rounded">cauzon-latest.apk</code>, ouvrez le fichier dans vos notifications et autorisez l'installation depuis votre navigateur si Android vous le demande.
-          </div>
-
-          <!-- Guide visuel iOS Safari 2 étapes (affiché automatiquement sur iPhone / iPad) -->
-          <div id="ios-install-guide" class="hidden text-left bg-white/10 border border-amber-300/35 rounded-2xl p-4 space-y-2.5 text-xs text-[#FAF6EB] max-w-xl mx-auto lg:mx-0">
-            <div class="font-extrabold text-amber-300 text-sm">
-              🍎 Installer cauZon sur votre iPhone / iPad (Safari — 10 secondes)
-            </div>
-            <ol class="space-y-1.5 list-decimal pl-4 text-[#FAF6EB]/90 leading-relaxed">
-              <li>Touchez <strong>« Ouvrir l'application cauZon »</strong> ci-dessus dans Safari.</li>
-              <li>Touchez le bouton <strong>Partager</strong> (icône carré avec flèche vers le haut) puis <strong>« Sur l'écran d'accueil »</strong> → <strong>« Ajouter »</strong>.</li>
-            </ol>
-            <div class="text-[11px] text-amber-200/90">
-              Vous profitez ainsi du plein écran natif et de vos cours hors-ligne, identiques à l'application Android.
-            </div>
-          </div>
-
-          <!-- Puces de réassurance étudiante -->
-          <div class="pt-3 grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs text-[#FAF6EB]/90 font-medium">
-            <div class="flex items-center gap-2">
-              <span class="text-amber-400 font-bold text-sm">👁️</span>
-              <span>Aperçu gratuit sur chaque cours</span>
-            </div>
-            <div class="flex items-center gap-2">
-              <span class="text-[#10B981] font-bold text-sm">⚡</span>
-              <span>Mode Hors-Ligne Total</span>
-            </div>
-            <div class="flex items-center gap-2 col-span-2 sm:col-span-1">
-              <span class="text-amber-400 font-bold text-sm">💳</span>
-              <span>Wave, Orange, MTN & Moov</span>
-            </div>
-          </div>
-
         </div>
 
-        <!-- Colonne Droite : Smartphone Mockup Soigné avec l'interface CauZon -->
-        <div class="lg:col-span-5 flex justify-center phone-mockup-container">
-          <div class="phone-mockup">
-            <div class="phone-notch"></div>
-            
-            <a href="https://app.cauzon.ci" data-role="web-app-open" class="phone-screen group" title="Cliquer pour ouvrir l'application CauZon">
-              <img src="assets/app-mockup.png" alt="Interface utilisateur réelle de l'application CauZon" class="w-full h-full object-cover">
-              <div class="absolute inset-0 bg-black/0 group-hover:bg-black/10 transition-colors flex items-end justify-center pb-6 pointer-events-none">
-                <span class="px-4 py-2 rounded-full bg-[#6B1124]/90 backdrop-blur-md text-white text-xs font-bold shadow-lg opacity-0 group-hover:opacity-100 transition-opacity">
-                  Tester l'interface en direct →
-                </span>
-              </div>
-            </a>
-          </div>
-        </div>
-
-      </div>
-    </div>
-  </section>
-
-  <!-- ==================== 3. SECTION : POURQUOI CAUZON ? (4 CARTES ILLUSTRÉES) ==================== -->
-  <section id="avantages" class="py-24 bg-white border-b border-[#6B1124]/10">
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-      
-      <div class="text-center max-w-3xl mx-auto space-y-4">
-        <span class="text-xs font-extrabold uppercase tracking-widest text-[#6B1124] bg-[#6B1124]/10 px-3.5 py-1.5 rounded-full">
-          Avantages Clés
-        </span>
-        <h2 class="font-display text-3xl sm:text-4xl font-extrabold text-gray-900 tracking-tight">
-          Pourquoi choisir CauZon ?
-        </h2>
-        <p class="text-gray-600 font-light text-base sm:text-lg">
-          Une plateforme conçue sur mesure pour répondre aux vrais défis du quotidien étudiant en Côte d'Ivoire et en Afrique de l'Ouest.
-        </p>
-      </div>
-
-      <!-- Grille des 4 cartes illustrées -->
-      <div class="mt-16 grid sm:grid-cols-2 lg:grid-cols-4 gap-8">
-        
-        <!-- Carte 1 : Mode Hors-ligne instantané -->
-        <div class="feature-card bg-[#FAF6EB] p-7 rounded-3xl border border-[#6B1124]/10 space-y-4 flex flex-col justify-between group">
-          <div class="space-y-4">
-            <div class="w-14 h-14 rounded-2xl bg-[#6B1124] text-[#FAF6EB] flex items-center justify-center font-bold text-2xl shadow-md group-hover:scale-110 transition-transform">
-              ⚡
-            </div>
-            <h3 class="font-display text-xl font-extrabold text-gray-900">
-              Mode Hors-ligne instantané
-            </h3>
-            <p class="text-sm text-gray-600 leading-relaxed">
-              Les documents synchronisés en mode hors-ligne restent consultables à tout moment au sein de l'application sécurisée, zéro data gaspillée. Même sans connexion ou en zone blanche, révisez librement partout.
-            </p>
-          </div>
-          <div class="pt-2 border-t border-[#6B1124]/10 flex items-center gap-1.5 text-xs font-bold text-[#6B1124]">
-            <span>100% Hors-connexion</span>
-            <span>✓</span>
-          </div>
-        </div>
-
-        <!-- Carte 2 : Paiement Mobile Money local -->
-        <div class="feature-card bg-[#FAF6EB] p-7 rounded-3xl border border-[#6B1124]/10 space-y-4 flex flex-col justify-between group">
-          <div class="space-y-4">
-            <div class="w-14 h-14 rounded-2xl bg-[#10B981] text-white flex items-center justify-center font-bold text-2xl shadow-md group-hover:scale-110 transition-transform">
-              📱
-            </div>
-            <h3 class="font-display text-xl font-extrabold text-gray-900">
-              Paiement Mobile Money local
-            </h3>
-            <p class="text-sm text-gray-600 leading-relaxed">
-              Orange Money, Wave, Moov. Pas besoin de carte bancaire, validation en quelques secondes. Des tarifs ronds transparents et sans frais cachés.
-            </p>
-          </div>
-          <div class="pt-2 border-t border-[#6B1124]/10 flex items-center gap-1.5 text-xs font-bold text-[#10B981]">
-            <span>Orange • Wave • Moov</span>
-            <span>✓</span>
-          </div>
-        </div>
-
-        <!-- Carte 3 : Bibliothèque personnelle sécurisée -->
-        <div class="feature-card bg-[#FAF6EB] p-7 rounded-3xl border border-[#6B1124]/10 space-y-4 flex flex-col justify-between group">
-          <div class="space-y-4">
-            <div class="w-14 h-14 rounded-2xl bg-gold-gradient text-[#3D0613] flex items-center justify-center font-bold text-2xl shadow-md group-hover:scale-110 transition-transform">
-              📚
-            </div>
-            <h3 class="font-display text-xl font-extrabold text-gray-900">
-              Bibliothèque personnelle sécurisée
-            </h3>
-            <p class="text-sm text-gray-600 leading-relaxed">
-              Importez vos propres cours (PDF) et organisez vos révisions au même endroit. Vos documents privés sont sauvegardés et accessibles en un clic.
-            </p>
-          </div>
-          <div class="pt-2 border-t border-[#6B1124]/10 flex items-center gap-1.5 text-xs font-bold text-[#D97706]">
-            <span>Import PDF personnel</span>
-            <span>✓</span>
-          </div>
-        </div>
-
-        <!-- Carte 4 : Lecture fluide & optimisée -->
-        <div class="feature-card bg-[#FAF6EB] p-7 rounded-3xl border border-[#6B1124]/10 space-y-4 flex flex-col justify-between group">
-          <div class="space-y-4">
-            <div class="w-14 h-14 rounded-2xl bg-[#520B1B] text-[#FAF6EB] flex items-center justify-center font-bold text-2xl shadow-md group-hover:scale-110 transition-transform">
-              👁️
-            </div>
-            <h3 class="font-display text-xl font-extrabold text-gray-900">
-              Lecture fluide & optimisée
-            </h3>
-            <p class="text-sm text-gray-600 leading-relaxed">
-              Visionneuse ergonomique pensée pour les petits écrans de smartphones et ordinateurs. Zoom net, navigation par pages, lecture reposante pour les yeux.
-            </p>
-          </div>
-          <div class="pt-2 border-t border-[#6B1124]/10 flex items-center gap-1.5 text-xs font-bold text-[#6B1124]">
-            <span>Confort de lecture</span>
-            <span>✓</span>
-          </div>
-        </div>
-
-      </div>
-    </div>
-  </section>
-
-  <!-- ==================== FONCTIONNALITÉS COMPLÉMENTAIRES ==================== -->
-  <section id="fonctionnalites" class="py-20 bg-[#FAF6EB] border-b border-[#6B1124]/10">
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-      
-      <div class="grid lg:grid-cols-2 gap-12 items-center">
-        <div class="space-y-6">
-          <span class="text-xs font-extrabold uppercase tracking-widest text-[#6B1124] bg-[#6B1124]/10 px-3.5 py-1.5 rounded-full">
-            Écosystème Académique
-          </span>
-          <h2 class="font-display text-3xl sm:text-4xl font-extrabold text-gray-900 tracking-tight">
-            Tout le nécessaire pour valider vos semestres avec brio
-          </h2>
-          <p class="text-gray-600 font-light text-base sm:text-lg leading-relaxed">
-            CauZon réunit des milliers de ressources universitaires validées par des enseignants et des étudiants majors de promotion.
-          </p>
-
-          <div class="space-y-4 pt-2">
-            <div class="flex items-start gap-3.5">
-              <div class="w-7 h-7 rounded-full bg-[#6B1124] text-white flex items-center justify-center font-bold text-sm flex-shrink-0 mt-0.5">
-                ✓
-              </div>
-              <div>
-                <h4 class="font-bold text-gray-900 text-base">Aperçu avant achat transparent</h4>
-                <p class="text-sm text-gray-600">Consultez les premières pages gratuitement pour évaluer la clarté et la qualité avant de débloquer le document.</p>
-              </div>
-            </div>
-
-            <div class="flex items-start gap-3.5">
-              <div class="w-7 h-7 rounded-full bg-[#6B1124] text-white flex items-center justify-center font-bold text-sm flex-shrink-0 mt-0.5">
-                ✓
-              </div>
-              <div>
-                <h4 class="font-bold text-gray-900 text-base">Annales corrigées d'examens récents</h4>
-                <p class="text-sm text-gray-600">Entraînez-vous sur les sujets réels des années précédentes avec des corrigés détaillés et méthodologiques.</p>
-              </div>
-            </div>
-
-            <div class="flex items-start gap-3.5">
-              <div class="w-7 h-7 rounded-full bg-[#6B1124] text-white flex items-center justify-center font-bold text-sm flex-shrink-0 mt-0.5">
-                ✓
-              </div>
-              <div>
-                <h4 class="font-bold text-gray-900 text-base">Recherche rapide par filière & matière</h4>
-                <p class="text-sm text-gray-600">Droit, Économie, Gestion, Sciences, Médecine, Informatique : trouvez exactement la ressource recherchée en quelques secondes.</p>
-              </div>
-            </div>
-          </div>
-
-          <div class="pt-4">
-            <a href="https://app.cauzon.ci" data-role="web-app-open" class="inline-flex items-center gap-2 px-6 py-3.5 rounded-xl bg-[#6B1124] text-white font-extrabold text-sm shadow-md hover:bg-[#520B1B] hover:scale-105 transition-all">
-              <span>Explorer le catalogue CauZon</span>
-              <span>→</span>
-            </a>
-          </div>
-        </div>
-
-        <!-- Visualisation Cartes d'études -->
-        <div class="bg-white p-8 rounded-3xl shadow-xl border border-[#6B1124]/10 space-y-6">
-          <div class="flex items-center justify-between pb-4 border-b border-gray-100">
-            <div class="flex items-center gap-3">
-              <div class="w-10 h-10 rounded-xl bg-[#6B1124]/10 text-[#6B1124] flex items-center justify-center font-extrabold text-lg">
-                🎓
-              </div>
-              <div>
-                <div class="font-bold text-gray-900">Ressources Récentes</div>
-                <div class="text-xs text-gray-500">Mises à jour quotidiennes</div>
-              </div>
-            </div>
-            <span class="text-xs bg-[#10B981]/15 text-[#059669] font-bold px-2.5 py-1 rounded-full">
-              En direct
-            </span>
-          </div>
-
-          <div class="space-y-3">
-            <div class="p-4 rounded-2xl bg-[#FAF6EB] border border-[#6B1124]/10 flex items-center justify-between">
-              <div class="space-y-1">
-                <span class="text-[10px] font-bold uppercase text-[#6B1124] tracking-wider">Droit Privé • Licence 2</span>
-                <h5 class="font-bold text-sm text-gray-900">Droit des Obligations & Contrats (Fiches + Annales)</h5>
-                <span class="text-xs text-gray-500">38 pages • Aperçu gratuit inclus</span>
-              </div>
-              <span class="px-3 py-1 bg-white text-[#6B1124] font-extrabold text-xs rounded-xl border border-[#6B1124]/20 shadow-sm">
-                200 FCFA
-              </span>
-            </div>
-
-            <div class="p-4 rounded-2xl bg-[#FAF6EB] border border-[#6B1124]/10 flex items-center justify-between">
-              <div class="space-y-1">
-                <span class="text-[10px] font-bold uppercase text-[#D97706] tracking-wider">Économie & Gestion • Licence 1</span>
-                <h5 class="font-bold text-sm text-gray-900">Microéconomie : Théorie du Consommateur & Exercices</h5>
-                <span class="text-xs text-gray-500">45 pages • Avec corrigés</span>
-              </div>
-              <span class="px-3 py-1 bg-white text-[#6B1124] font-extrabold text-xs rounded-xl border border-[#6B1124]/20 shadow-sm">
-                200 FCFA
-              </span>
-            </div>
-
-            <div class="p-4 rounded-2xl bg-[#FAF6EB] border border-[#6B1124]/10 flex items-center justify-between">
-              <div class="space-y-1">
-                <span class="text-[10px] font-bold uppercase text-[#10B981] tracking-wider">Sciences & TIC • Licence 3</span>
-                <h5 class="font-bold text-sm text-gray-900">Bases de Données Relationnelles & Modélisation SQL</h5>
-                <span class="text-xs text-gray-500">52 pages • Schémas inclus</span>
-              </div>
-              <span class="px-3 py-1 bg-white text-[#6B1124] font-extrabold text-xs rounded-xl border border-[#6B1124]/20 shadow-sm">
-                200 FCFA
-              </span>
-            </div>
-          </div>
-
-          <div class="pt-2 text-center">
-            <span class="text-xs text-gray-500">
-              Tarif public unique : 200 FCFA / document ou inclus dans le Pass VIP (1 000 FCFA / 30 jours).
-            </span>
-          </div>
-        </div>
-
-      </div>
-    </div>
-  </section>
-
-  <!-- ==================== 4. SECTION OFFRES & ACCÈS VIP ==================== -->
-  <section id="tarifs" class="py-24 bg-white border-b border-[#6B1124]/10">
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-      
-      <div class="text-center max-w-3xl mx-auto space-y-4">
-        <span class="text-xs font-extrabold uppercase tracking-widest text-[#6B1124] bg-[#6B1124]/10 px-3.5 py-1.5 rounded-full">
-          Tarifs Officiels Transparents
-        </span>
-        <h2 class="font-display text-3xl sm:text-4xl font-extrabold text-gray-900 tracking-tight">
-          Des formules claires, adaptées à votre budget étudiant
-        </h2>
-        <p class="text-gray-600 font-light text-base sm:text-lg">
-          Consultez l'aperçu gratuit de chaque cours, achetez à l'unité, activez le Pass VIP ou publiez vos propres cours pour gagner 50 FCFA par acquisition.
-        </p>
-      </div>
-
-      <!-- 🛡️ Charte Droits d'Auteur & Partenariats Écoles -->
-      <div class="mt-10 max-w-4xl mx-auto p-4 sm:p-5 rounded-2xl bg-[#6B1124]/5 border border-[#6B1124]/15 flex items-start sm:items-center gap-3.5 text-xs sm:text-sm text-gray-700 shadow-sm">
-        <div class="w-9 h-9 rounded-xl bg-[#6B1124] text-white flex items-center justify-center font-bold text-base flex-shrink-0 mt-0.5 sm:mt-0 shadow-sm">
-          🛡️
-        </div>
-        <p class="leading-relaxed">
-          <strong class="text-[#6B1124] font-bold">Protection stricte des droits d'auteur :</strong> En accord avec nos enseignants, posteurs et établissements partenaires, l'ensemble des cours, fiches et annales sont protégés et consultables <strong>exclusivement en lecture sécurisée au sein de l'application cauZon</strong> (avec synchronisation hors-ligne chiffrée in-app). Tout téléchargement, extraction ou partage externe de fichiers bruts est formellement interdit et neutralisé.
-        </p>
-      </div>
-
-      <!-- Grille des 4 Modalités Officielles cauZon -->
-      <div class="mt-14 max-w-7xl mx-auto grid sm:grid-cols-2 lg:grid-cols-4 gap-6 items-stretch">
-        
-        <!-- Modalité 1 : Achat à l'acte (200 FCFA / doc) -->
-        <div class="pricing-card bg-[#FAF6EB] p-7 rounded-3xl border border-[#6B1124]/20 flex flex-col justify-between space-y-6 shadow-sm hover:shadow-md transition-shadow">
-          <div class="space-y-5">
-            <div class="flex items-center justify-between">
-              <span class="text-[11px] font-bold uppercase tracking-wider text-emerald-800 bg-emerald-100 px-2.5 py-1 rounded-full">
-                📚 À l'unité / Lot
-              </span>
-              <span class="text-xs text-gray-500 font-medium">À vie</span>
-            </div>
-
+        <div class="features-grid">
+          <article class="feature-card">
             <div>
-              <h3 class="font-display text-xl font-extrabold text-gray-900">Achat à l'acte</h3>
-              <p class="text-xs text-gray-600 mt-1">Acquérez définitivement vos cours et annales à l'unité ou en lot.</p>
+              <div class="feature-icon" aria-hidden="true">
+                <svg class="icon-lg" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z"/>
+                </svg>
+              </div>
+              <h3>Mode hors-ligne instantané</h3>
+              <p>
+                Les cours synchronisés restent consultables à tout moment dans le coffre-fort chiffré de l'application, sans consommer de data ni dépendre du réseau.
+              </p>
             </div>
-
-            <div class="flex items-baseline gap-1.5">
-              <span class="font-display text-4xl font-black text-gray-900">200</span>
-              <span class="text-base font-bold text-gray-600">FCFA</span>
-              <span class="text-[11px] text-gray-500">/ document</span>
+            <div class="feature-foot">
+              <span>100 % hors-connexion</span>
+              <span aria-hidden="true">✓</span>
             </div>
+          </article>
 
-            <ul class="space-y-3 text-xs text-gray-700 pt-4 border-t border-[#6B1124]/10">
-              <li class="flex items-start gap-2.5">
-                <span class="text-[#10B981] font-bold text-sm">✓</span>
-                <span><strong>Aperçu gratuit (≥ 1 page)</strong> avant tout achat</span>
-              </li>
-              <li class="flex items-start gap-2.5">
-                <span class="text-[#10B981] font-bold text-sm">✓</span>
-                <span><strong>Accès permanent à vie</strong>, avec ou sans Pass VIP</span>
-              </li>
-              <li class="flex items-start gap-2.5">
-                <span class="text-[#10B981] font-bold text-sm">✓</span>
-                <span>Achat groupé par sélection multiple (N × 200 FCFA)</span>
-              </li>
-              <li class="flex items-start gap-2.5">
-                <span class="text-[#10B981] font-bold text-sm">✓</span>
-                <span>Lecture hors-ligne sécurisée in-app (0 data)</span>
-              </li>
-              <li class="flex items-start gap-2.5">
-                <span class="text-[#10B981] font-bold text-sm">✓</span>
-                <span>Inclus dans votre bibliothèque (21 places de base)</span>
-              </li>
-            </ul>
-          </div>
-
-          <div class="pt-4">
-            <a href="https://app.cauzon.ci" data-role="web-app-open" class="w-full py-3 rounded-xl bg-[#6B1124] text-white hover:bg-[#520B1B] font-extrabold text-xs shadow-md transition-all text-center flex items-center justify-center gap-1.5">
-              <span>Choisir un cours</span>
-              <span>→</span>
-            </a>
-          </div>
-        </div>
-
-        <!-- Modalité 2 : Pass VIP Mensuel (1 000 FCFA / 30 jours) [FEATURED] -->
-        <div class="pricing-card bg-hero-header text-[#FAF6EB] p-7 rounded-3xl border-2 border-amber-400/60 shadow-xl flex flex-col justify-between space-y-6 relative overflow-hidden">
-          
-          <!-- Badge VIP Populaire -->
-          <div class="absolute top-4 right-4">
-            <span class="text-[10px] uppercase font-extrabold tracking-wider px-2.5 py-0.5 bg-gold-gradient text-[#3D0613] rounded-full shadow-sm">
-              👑 Recommandé
-            </span>
-          </div>
-
-          <div class="space-y-5">
+          <article class="feature-card">
             <div>
-              <span class="text-[11px] font-bold uppercase tracking-wider text-amber-300 bg-white/10 px-2.5 py-1 rounded-full">
-                Pass Étudiant
-              </span>
+              <div class="feature-icon" aria-hidden="true">
+                <svg class="icon-lg" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z"/>
+                </svg>
+              </div>
+              <h3>Mobile Money local</h3>
+              <p>
+                Payez en quelques secondes par Wave, Orange Money, MTN MoMo ou Moov Money. Pas besoin de carte bancaire, tarifs ronds et transparents.
+              </p>
             </div>
+            <div class="feature-foot">
+              <span>Wave · Orange · MTN · Moov</span>
+              <span aria-hidden="true">✓</span>
+            </div>
+          </article>
 
+          <article class="feature-card">
             <div>
-              <h3 class="font-display text-xl font-extrabold text-white">Pass VIP Mensuel</h3>
-              <p class="text-xs text-[#FAF6EB]/80 mt-1">La formule la plus rentable dès 5 documents par mois.</p>
+              <div class="feature-icon" aria-hidden="true">
+                <svg class="icon-lg" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"/>
+                </svg>
+              </div>
+              <h3>Bibliothèque personnelle</h3>
+              <p>
+                Regroupez vos documents acquis et importez vos propres PDF personnels dans un espace privé synchronisé entre vos appareils autorisés.
+              </p>
             </div>
-
-            <div class="flex items-baseline gap-1.5">
-              <span class="font-display text-4xl font-black text-amber-300">1 000</span>
-              <span class="text-base font-bold text-[#FAF6EB]">FCFA</span>
-              <span class="text-[11px] text-[#FAF6EB]/70">/ 30 jours</span>
+            <div class="feature-foot">
+              <span>Coffre-fort synchronisé</span>
+              <span aria-hidden="true">✓</span>
             </div>
+          </article>
 
-            <ul class="space-y-3 text-xs text-[#FAF6EB]/90 pt-4 border-t border-white/15">
-              <li class="flex items-start gap-2.5">
-                <span class="text-amber-400 font-bold text-sm">★</span>
-                <span><strong>10 acquisitions VIP incluses</strong> (lecture hors-ligne 30 j)</span>
-              </li>
-              <li class="flex items-start gap-2.5">
-                <span class="text-amber-400 font-bold text-sm">★</span>
-                <span><strong>Consultation libre</strong> de l'intégralité du catalogue en ligne</span>
-              </li>
-              <li class="flex items-start gap-2.5">
-                <span class="text-amber-400 font-bold text-sm">★</span>
-                <span><strong>Import de vos PDF personnels</strong> dans votre coffre-fort Cloud</span>
-              </li>
-              <li class="flex items-start gap-2.5">
-                <span class="text-amber-400 font-bold text-sm">★</span>
-                <span><strong>Bascule VIP → Achat permanent</strong> pour 200 F à tout moment</span>
-              </li>
-              <li class="flex items-start gap-2.5">
-                <span class="text-amber-400 font-bold text-sm">★</span>
-                <span>Sans prélèvement automatique à l'expiration</span>
-              </li>
-            </ul>
-          </div>
-
-          <div class="pt-4">
-            <a href="https://app.cauzon.ci" data-role="web-app-open" class="w-full py-3 rounded-xl bg-gold-gradient text-[#3D0613] hover:opacity-95 font-black text-xs shadow-lg glow-gold hover:scale-105 active:scale-95 transition-all text-center flex items-center justify-center gap-1.5">
-              <span>Activer le Pass VIP</span>
-              <span>⚡</span>
-            </a>
-          </div>
-        </div>
-
-        <!-- Modalité 3 : Extensions de Capacité (1 500 FCFA) -->
-        <div class="pricing-card bg-[#FAF6EB] p-7 rounded-3xl border border-[#6B1124]/15 flex flex-col justify-between space-y-6 shadow-sm hover:shadow-md transition-shadow">
-          <div class="space-y-5">
-            <div class="flex items-center justify-between">
-              <span class="text-[11px] font-bold uppercase tracking-wider text-amber-800 bg-amber-100 px-2.5 py-1 rounded-full">
-                📁 Extensions
-              </span>
-              <span class="text-xs text-gray-500 font-medium">Cumulable</span>
-            </div>
-
+          <article class="feature-card">
             <div>
-              <h3 class="font-display text-xl font-extrabold text-gray-900">Pack Extension</h3>
-              <p class="text-xs text-gray-600 mt-1">Agrandissez votre bibliothèque ou votre espace créateur.</p>
+              <div class="feature-icon" aria-hidden="true">
+                <svg class="icon-lg" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/>
+                </svg>
+              </div>
+              <h3>Lecture nette &amp; ergonomique</h3>
+              <p>
+                Visionneuse PDF rapide conçue pour les écrans de téléphones comme d'ordinateurs : zoom précis sur les formules, schémas et textes.
+              </p>
             </div>
-
-            <div class="flex items-baseline gap-1.5">
-              <span class="font-display text-4xl font-black text-gray-900">1 500</span>
-              <span class="text-base font-bold text-gray-600">FCFA</span>
-              <span class="text-[11px] text-gray-500">/ extension</span>
+            <div class="feature-foot">
+              <span>Confort d'étude</span>
+              <span aria-hidden="true">✓</span>
             </div>
-
-            <ul class="space-y-3 text-xs text-gray-700 pt-4 border-t border-[#6B1124]/10">
-              <li class="flex items-start gap-2.5">
-                <span class="text-[#10B981] font-bold text-sm">✓</span>
-                <span><strong>Bibliothèque : +21 documents</strong> supplémentaires (base 21)</span>
-              </li>
-              <li class="flex items-start gap-2.5">
-                <span class="text-[#10B981] font-bold text-sm">✓</span>
-                <span><strong>Espace Posteur : +400 Mo</strong> de stockage Cloud (base 400 Mo)</span>
-              </li>
-              <li class="flex items-start gap-2.5">
-                <span class="text-[#10B981] font-bold text-sm">✓</span>
-                <span>Stockage privé synchronisé entre vos 2 appareils actifs</span>
-              </li>
-              <li class="flex items-start gap-2.5">
-                <span class="text-[#10B981] font-bold text-sm">✓</span>
-                <span>Extensions cumulables à tout moment selon vos besoins</span>
-              </li>
-            </ul>
-          </div>
-
-          <div class="pt-4">
-            <a href="https://app.cauzon.ci" data-role="web-app-open" class="w-full py-3 rounded-xl bg-white text-[#6B1124] border-2 border-[#6B1124] hover:bg-[#6B1124] hover:text-white font-extrabold text-xs shadow-sm hover:shadow transition-all text-center flex items-center justify-center gap-1.5">
-              <span>Étendre mon espace</span>
-              <span>→</span>
-            </a>
-          </div>
+          </article>
         </div>
-
-        <!-- Modalité 4 : Espace Posteur / Créateur (+50 FCFA / acquisition) -->
-        <div class="pricing-card bg-[#FAF6EB] p-7 rounded-3xl border border-[#6B1124]/15 flex flex-col justify-between space-y-6 shadow-sm hover:shadow-md transition-shadow">
-          <div class="space-y-5">
-            <div class="flex items-center justify-between">
-              <span class="text-[11px] font-bold uppercase tracking-wider text-[#6B1124] bg-[#6B1124]/10 px-2.5 py-1 rounded-full">
-                🎓 Posteurs
-              </span>
-              <span class="text-xs text-gray-500 font-medium">Créateurs</span>
-            </div>
-
-            <div>
-              <h3 class="font-display text-xl font-extrabold text-gray-900">Espace Posteur</h3>
-              <p class="text-xs text-gray-600 mt-1">Partagez vos meilleurs cours & annales et générez des revenus.</p>
-            </div>
-
-            <div class="flex items-baseline gap-1.5">
-              <span class="font-display text-4xl font-black text-emerald-700">+50</span>
-              <span class="text-base font-bold text-gray-600">FCFA</span>
-              <span class="text-[11px] text-gray-500">/ acquisition</span>
-            </div>
-
-            <ul class="space-y-3 text-xs text-gray-700 pt-4 border-t border-[#6B1124]/10">
-              <li class="flex items-start gap-2.5">
-                <span class="text-[#10B981] font-bold text-sm">✓</span>
-                <span><strong>Mode Commercial : +50 FCFA</strong> par achat ou acquisition VIP</span>
-              </li>
-              <li class="flex items-start gap-2.5">
-                <span class="text-[#10B981] font-bold text-sm">✓</span>
-                <span><strong>Mode Bénévole</strong> disponible (contribution solidaire 0 F)</span>
-              </li>
-              <li class="flex items-start gap-2.5">
-                <span class="text-[#10B981] font-bold text-sm">✓</span>
-                <span><strong>400 Mo offerts</strong> à l'activation (PDF ≤ 100 Mo, ≥ 2 pages)</span>
-              </li>
-              <li class="flex items-start gap-2.5">
-                <span class="text-[#10B981] font-bold text-sm">✓</span>
-                <span>Retrait Mobile Money sécurisé dès <strong>5 000 FCFA</strong></span>
-              </li>
-            </ul>
-          </div>
-
-          <div class="pt-4">
-            <a href="https://app.cauzon.ci" data-role="web-app-open" class="w-full py-3 rounded-xl bg-white text-[#6B1124] border-2 border-[#6B1124] hover:bg-[#6B1124] hover:text-white font-extrabold text-xs shadow-sm hover:shadow transition-all text-center flex items-center justify-center gap-1.5">
-              <span>Ouvrir mon Espace Posteur</span>
-              <span>→</span>
-            </a>
-          </div>
-        </div>
-
       </div>
+    </section>
 
-      <!-- Mention et réassurance paiement Mobile Money -->
-      <div class="mt-12 text-center max-w-2xl mx-auto space-y-2">
-        <p class="text-xs text-gray-600 font-medium">
-          💳 <strong>Paiements 100% sécurisés par Mobile Money :</strong> Wave, Orange Money, MTN MoMo, Moov Money et Cartes Bancaires.
-        </p>
-        <p class="text-[11px] text-gray-500">
-          Validation instantanée en quelques secondes, sans frais cachés ni reconduction tacite imprévue.
-        </p>
-      </div>
-
-    </div>
-  </section>
-
-  <!-- ==================== SECTION CONTACT & ASSISTANCE ==================== -->
-  <section id="contact" class="py-20 bg-[#FAF6EB] border-b border-[#6B1124]/10">
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-      
-      <div class="max-w-4xl mx-auto bg-white rounded-3xl p-8 sm:p-12 shadow-xl border border-[#6B1124]/10">
-        <div class="grid md:grid-cols-2 gap-8 items-center">
-          <div class="space-y-4">
-            <span class="text-xs font-extrabold uppercase tracking-widest text-[#6B1124] bg-[#6B1124]/10 px-3.5 py-1.5 rounded-full">
-              Assistance & Écoute
-            </span>
-            <h2 class="font-display text-2xl sm:text-3xl font-extrabold text-gray-900 tracking-tight">
-              Une question ? Notre équipe est là pour vous.
+    <!-- ==================== 4. SECTION CATALOGUE & FONCTIONNALITÉS ==================== -->
+    <section id="fonctionnalites" class="section section-cream">
+      <div class="container">
+        <div class="split-grid">
+          <div>
+            <span class="eyebrow">Écosystème académique</span>
+            <h2 class="section-title" style="text-align: left;">
+              Tout l'essentiel pour valider vos semestres avec méthode
             </h2>
-            <p class="text-gray-600 text-sm leading-relaxed">
-              Besoin d'un cours spécifique, d'une assistance pour le paiement Mobile Money ou de renseignements sur le Pass VIP ? Écrivez-nous directement.
+            <p class="section-subtitle" style="text-align: left;">
+              cauZon rassemble des cours magistraux, fiches synthétiques et annales corrigées publiés par l'équipe et par des créateurs étudiants vérifiés.
             </p>
 
-            <div class="space-y-3 pt-2 text-sm text-gray-700">
-              <div class="flex items-center gap-3">
-                <span class="text-lg">📍</span>
+            <div class="checklist">
+              <div class="check-row">
+                <span class="check-mark" aria-hidden="true">✓</span>
+                <div>
+                  <h4>Aperçu gratuit avant tout achat</h4>
+                  <p>Consultez librement les premières pages de chaque document pour vérifier sa clarté et sa pertinence avant de le débloquer.</p>
+                </div>
+              </div>
+
+              <div class="check-row">
+                <span class="check-mark" aria-hidden="true">✓</span>
+                <div>
+                  <h4>Sélection multiple &amp; partage direct</h4>
+                  <p>Achetez ou partagez un ou plusieurs cours en un lien court sécurisé qui s'ouvre directement dans cauZon.</p>
+                </div>
+              </div>
+
+              <div class="check-row">
+                <span class="check-mark" aria-hidden="true">✓</span>
+                <div>
+                  <h4>Recherche par filière et discipline</h4>
+                  <p>Droit, Économie, Gestion, Sciences, Informatique, Lettres : retrouvez rapidement le support exact dont vous avez besoin.</p>
+                </div>
+              </div>
+            </div>
+
+            <div style="margin-top: 28px;">
+              <a href="https://app.cauzon.ci" data-role="web-app-open" class="btn btn-primary">
+                <span>Explorer le catalogue cauZon</span>
+                <span aria-hidden="true">→</span>
+              </a>
+            </div>
+          </div>
+
+          <div class="catalog-preview">
+            <div class="catalog-head">
+              <div class="catalog-head-left">
+                <div class="catalog-head-icon" aria-hidden="true">
+                  <svg class="icon-lg" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 14l9-5-9-5-9 5 9 5z"/>
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 14l6.16-3.422a12.083 12.083 0 01.665 6.479A11.952 11.952 0 0012 20.055a11.952 11.952 0 00-6.824-2.998 12.078 12.078 0 01.665-6.479L12 14z"/>
+                  </svg>
+                </div>
+                <div>
+                  <div class="catalog-head-title">Ressources récentes</div>
+                  <div class="catalog-head-sub">Exemples disponibles dans le catalogue</div>
+                </div>
+              </div>
+              <span class="catalog-status">En ligne</span>
+            </div>
+
+            <div class="catalog-list">
+              <div class="catalog-item">
+                <div>
+                  <span class="catalog-meta">Droit Privé · Licence 2</span>
+                  <h5>Droit des Obligations &amp; Contrats (Fiches + Annales)</h5>
+                  <span class="catalog-item-sub">38 pages · Aperçu gratuit inclus</span>
+                </div>
+                <span class="price-pill">200 FCFA</span>
+              </div>
+
+              <div class="catalog-item">
+                <div>
+                  <span class="catalog-meta">Économie &amp; Gestion · Licence 1</span>
+                  <h5>Microéconomie : Théorie du Consommateur &amp; Exercices</h5>
+                  <span class="catalog-item-sub">45 pages · Avec corrigés</span>
+                </div>
+                <span class="price-pill">200 FCFA</span>
+              </div>
+
+              <div class="catalog-item">
+                <div>
+                  <span class="catalog-meta">Sciences &amp; Informatique · Licence 3</span>
+                  <h5>Bases de Données Relationnelles &amp; Modélisation SQL</h5>
+                  <span class="catalog-item-sub">52 pages · Schémas inclus</span>
+                </div>
+                <span class="price-pill">200 FCFA</span>
+              </div>
+            </div>
+
+            <p class="catalog-foot">
+              Tarif public unique : 200 FCFA / document ou inclus dans le Pass VIP (1 000 FCFA / 30 jours).
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 5. SECTION TARIFS & PASS VIP ==================== -->
+    <section id="tarifs" class="section section-white">
+      <div class="container">
+        <div class="section-header">
+          <span class="eyebrow">Tarifs officiels transparents</span>
+          <h2 class="section-title">Des formules claires, adaptées au budget étudiant</h2>
+          <p class="section-subtitle">
+            Consultez l'aperçu gratuit de chaque cours, achetez à l'unité, activez le Pass VIP ou publiez vos propres supports pour percevoir 50 FCFA par acquisition.
+          </p>
+        </div>
+
+        <div class="charter-banner">
+          <div class="charter-icon" aria-hidden="true">
+            <svg class="icon" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/>
+            </svg>
+          </div>
+          <p>
+            <strong>Protection stricte des droits d'auteur :</strong> en accord avec nos enseignants, posteurs et établissements partenaires, tous les cours et annales sont consultables <strong>exclusivement en lecture sécurisée au sein de l'application cauZon</strong> (avec synchronisation hors-ligne chiffrée in-app). Toute extraction ou redistribution externe de fichiers bruts est interdite.
+          </p>
+        </div>
+
+        <div class="pricing-grid">
+          <!-- Formule 1 : Achat à l'acte -->
+          <article class="pricing-card">
+            <div>
+              <div class="pricing-top">
+                <span class="pricing-tag">À l'unité / Lot</span>
+                <span class="pricing-period-label">À vie</span>
+              </div>
+              <h3>Achat à l'acte</h3>
+              <p class="pricing-desc">Acquérez définitivement vos cours et annales à l'unité ou en sélection groupée.</p>
+              <div class="pricing-amount">
+                <span class="amount-value">200</span>
+                <span class="amount-currency">FCFA</span>
+                <span class="amount-unit">/ document</span>
+              </div>
+              <ul class="pricing-list">
+                <li><span class="pricing-check">✓</span><span><strong>Aperçu gratuit (≥ 1 page)</strong> avant tout achat</span></li>
+                <li><span class="pricing-check">✓</span><span><strong>Accès permanent à vie</strong>, avec ou sans Pass VIP</span></li>
+                <li><span class="pricing-check">✓</span><span>Achat groupé par sélection multiple (N × 200 FCFA)</span></li>
+                <li><span class="pricing-check">✓</span><span>Lecture hors-ligne sécurisée in-app</span></li>
+                <li><span class="pricing-check">✓</span><span>Inclus dans votre bibliothèque (21 places de base)</span></li>
+              </ul>
+            </div>
+            <a href="https://app.cauzon.ci" data-role="web-app-open" class="btn btn-primary btn-sm btn-full">
+              <span>Choisir un cours</span>
+              <span aria-hidden="true">→</span>
+            </a>
+          </article>
+
+          <!-- Formule 2 : Pass VIP Mensuel (Mise en avant strictement bordeaux / crème) -->
+          <article class="pricing-card featured">
+            <div>
+              <div class="pricing-top">
+                <span class="pricing-tag">Pass Étudiant</span>
+                <span class="pricing-recommended">Recommandé</span>
+              </div>
+              <h3>Pass VIP Mensuel</h3>
+              <p class="pricing-desc">La formule la plus avantageuse dès 5 documents par mois.</p>
+              <div class="pricing-amount">
+                <span class="amount-value">1 000</span>
+                <span class="amount-currency">FCFA</span>
+                <span class="amount-unit">/ 30 jours</span>
+              </div>
+              <ul class="pricing-list">
+                <li><span class="pricing-check">✓</span><span><strong>10 acquisitions VIP incluses</strong> (hors-ligne 30 jours)</span></li>
+                <li><span class="pricing-check">✓</span><span><strong>Consultation libre</strong> de l'intégralité du catalogue en ligne</span></li>
+                <li><span class="pricing-check">✓</span><span><strong>Import de vos PDF personnels</strong> dans votre coffre-fort Cloud</span></li>
+                <li><span class="pricing-check">✓</span><span><strong>Bascule VIP → Achat permanent</strong> pour 200 F à tout moment</span></li>
+                <li><span class="pricing-check">✓</span><span>Sans prélèvement automatique à l'expiration</span></li>
+              </ul>
+            </div>
+            <a href="https://app.cauzon.ci" data-role="web-app-open" class="btn btn-cream btn-sm btn-full">
+              <span>Activer le Pass VIP</span>
+              <span aria-hidden="true">→</span>
+            </a>
+          </article>
+
+          <!-- Formule 3 : Pack Extension -->
+          <article class="pricing-card">
+            <div>
+              <div class="pricing-top">
+                <span class="pricing-tag">Extensions</span>
+                <span class="pricing-period-label">Cumulable</span>
+              </div>
+              <h3>Pack Extension</h3>
+              <p class="pricing-desc">Agrandissez votre bibliothèque ou votre espace créateur selon vos besoins.</p>
+              <div class="pricing-amount">
+                <span class="amount-value">1 500</span>
+                <span class="amount-currency">FCFA</span>
+                <span class="amount-unit">/ extension</span>
+              </div>
+              <ul class="pricing-list">
+                <li><span class="pricing-check">✓</span><span><strong>Bibliothèque : +21 documents</strong> supplémentaires (base 21)</span></li>
+                <li><span class="pricing-check">✓</span><span><strong>Espace Posteur : +400 Mo</strong> de stockage Cloud (base 400 Mo)</span></li>
+                <li><span class="pricing-check">✓</span><span>Synchronisé entre vos 2 appareils actifs</span></li>
+                <li><span class="pricing-check">✓</span><span>Extensions cumulables à tout moment</span></li>
+              </ul>
+            </div>
+            <a href="https://app.cauzon.ci" data-role="web-app-open" class="btn btn-outline btn-sm btn-full">
+              <span>Étendre mon espace</span>
+              <span aria-hidden="true">→</span>
+            </a>
+          </article>
+
+          <!-- Formule 4 : Espace Posteur -->
+          <article class="pricing-card">
+            <div>
+              <div class="pricing-top">
+                <span class="pricing-tag">Créateurs</span>
+                <span class="pricing-period-label">Posteurs</span>
+              </div>
+              <h3>Espace Posteur</h3>
+              <p class="pricing-desc">Publiez vos propres cours et annales vérifiés pour aider vos pairs.</p>
+              <div class="pricing-amount">
+                <span class="amount-value">+50</span>
+                <span class="amount-currency">FCFA</span>
+                <span class="amount-unit">/ acquisition</span>
+              </div>
+              <ul class="pricing-list">
+                <li><span class="pricing-check">✓</span><span><strong>Mode Commercial : +50 FCFA</strong> par achat ou acquisition VIP</span></li>
+                <li><span class="pricing-check">✓</span><span><strong>Mode Bénévole</strong> disponible (contribution solidaire 0 F)</span></li>
+                <li><span class="pricing-check">✓</span><span><strong>400 Mo offerts</strong> à l'activation (PDF ≤ 100 Mo, ≥ 2 pages)</span></li>
+                <li><span class="pricing-check">✓</span><span>Retrait Mobile Money sécurisé dès <strong>5 000 FCFA</strong></span></li>
+              </ul>
+            </div>
+            <a href="https://app.cauzon.ci" data-role="web-app-open" class="btn btn-outline btn-sm btn-full">
+              <span>Ouvrir mon Espace Posteur</span>
+              <span aria-hidden="true">→</span>
+            </a>
+          </article>
+        </div>
+
+        <p class="payment-reassurance">
+          <strong>Paiements sécurisés Mobile Money :</strong> Wave, Orange Money, MTN MoMo, Moov Money et Cartes Bancaires — validation instantanée sans frais cachés.
+        </p>
+      </div>
+    </section>
+
+    <!-- ==================== 6. SECTION PREMIERS TESTEURS ANDROID (APK) ==================== -->
+    <section id="testeurs-apk" class="section section-cream">
+      <div class="container">
+        <div class="testers-card">
+          <div>
+            <span class="eyebrow">Accès Premiers Testeurs</span>
+            <h2 class="section-title" style="text-align: left;">
+              Télécharger l'APK Android officiel cauZon
+            </h2>
+            <p class="section-subtitle" style="text-align: left;">
+              Avant l'ouverture sur Google Play, les premiers testeurs Android peuvent installer directement l'APK officiel signé, ou utiliser la version Web / PWA sur iPhone et ordinateur avec le même compte.
+            </p>
+
+            <div class="testers-meta">
+              <span class="meta-chip">Version 1.0.0 · Bêta Testeurs</span>
+              <span class="meta-chip">Android 8.0+</span>
+              <span class="meta-chip">Package com.cauzon.app</span>
+              <span class="meta-chip">Liens partagés natifs actifs</span>
+            </div>
+
+            <div class="testers-actions">
+              <a href="https://pub-921156881e4c40c69c49e96f83cf27a4.r2.dev/releases/cauzon-latest.apk" data-role="apk-download" download="cauzon-latest.apk" class="btn btn-primary">
+                <svg class="icon-sm" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/>
+                </svg>
+                <span>Télécharger cauzon-latest.apk</span>
+              </a>
+              <a href="https://app.cauzon.ci" data-role="web-app-open" class="btn btn-outline">
+                <span>Ouvrir la version Web / PWA</span>
+                <span aria-hidden="true">→</span>
+              </a>
+            </div>
+          </div>
+
+          <div class="steps-panel">
+            <h3>Installation en 3 étapes sur Android</h3>
+            <div class="step-item">
+              <span class="step-num">1</span>
+              <p><strong>Téléchargez le fichier :</strong> cliquez sur « Télécharger cauzon-latest.apk » depuis Chrome (si vous venez de WhatsApp, ouvrez d'abord la page dans Chrome).</p>
+            </div>
+            <div class="step-item">
+              <span class="step-num">2</span>
+              <p><strong>Autorisez l'installation :</strong> ouvrez <code>cauzon-latest.apk</code> et validez « Autoriser depuis cette source » si Android vous le demande.</p>
+            </div>
+            <div class="step-item">
+              <span class="step-num">3</span>
+              <p><strong>Connectez-vous :</strong> utilisez votre compte Google ; vos acquisitions, favoris et liens partagés fonctionnent de façon identique entre l'APK et <code>app.cauzon.ci</code>.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 7. SECTION CONTACT & ASSISTANCE ==================== -->
+    <section id="contact" class="section section-white">
+      <div class="container">
+        <div class="contact-card">
+          <div>
+            <span class="eyebrow">Assistance &amp; Écoute</span>
+            <h2 class="section-title" style="text-align: left; font-size: clamp(24px, 3vw, 32px);">
+              Une question ou un retour de test ?
+            </h2>
+            <p class="section-subtitle" style="text-align: left; font-size: 14.5px;">
+              Besoin d'aide pour installer l'APK, suggérer un cours ou signaler une amélioration ? Notre équipe académique en Côte d'Ivoire vous répond rapidement.
+            </p>
+
+            <div class="contact-info-list">
+              <div class="contact-info-row">
+                <svg class="icon" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"/>
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"/>
+                </svg>
                 <span>Abidjan, Côte d'Ivoire</span>
               </div>
-              <div class="flex items-center gap-3">
-                <span class="text-lg">📧</span>
-                <a href="mailto:contact@cauzon.ci" class="text-[#6B1124] font-semibold hover:underline">contact@cauzon.ci</a>
+              <div class="contact-info-row">
+                <svg class="icon" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"/>
+                </svg>
+                <a href="mailto:contact@cauzon.ci" class="contact-link">contact@cauzon.ci</a>
               </div>
-              <div class="flex items-center gap-3">
-                <span class="text-lg">💬</span>
+              <div class="contact-info-row">
+                <svg class="icon" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z"/>
+                </svg>
                 <span>Assistance WhatsApp disponible 7j/7</span>
               </div>
             </div>
 
-            <!-- Réseaux Sociaux Section Contact -->
-            <div class="pt-5 border-t border-gray-100">
-              <span class="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-3">Rejoignez la communauté CauZon :</span>
-              <div class="flex items-center gap-3">
-                <!-- TikTok -->
-                <a href="https://www.tiktok.com/@cauzon.ci" target="_blank" rel="noopener noreferrer" aria-label="TikTok CauZon" class="w-10 h-10 rounded-xl bg-[#FAF6EB] hover:bg-[#6B1124] text-[#6B1124] hover:text-[#FAF6EB] flex items-center justify-center transition-all duration-200 border border-[#6B1124]/15 hover:scale-110 shadow-sm" title="Compte TikTok Officiel">
-                  <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24"><path d="M12.525.02c1.31-.02 2.61-.01 3.91-.02.08 1.53.63 3.09 1.75 4.17 1.12 1.11 2.7 1.62 4.24 1.79v4.03c-1.44-.05-2.89-.35-4.2-.97-.57-.26-1.1-.59-1.62-.93-.01 2.92.01 5.84-.02 8.75-.08 1.4-.54 2.79-1.35 3.94-1.31 1.92-3.58 3.17-5.91 3.21-1.43.08-2.86-.31-4.08-1.03-2.02-1.19-3.44-3.37-3.65-5.71-.02-.5-.03-1-.01-1.49.18-1.9 1.12-3.72 2.58-4.96 1.66-1.44 3.98-2.13 6.15-1.72.02 1.48-.04 2.96-.04 4.44-.99-.32-2.15-.23-3.02.37-.63.41-1.11 1.04-1.36 1.75-.21.51-.24 1.07-.14 1.61.24 1.64 1.82 3.02 3.5 2.87 1.12-.01 2.19-.66 2.77-1.61.19-.33.4-.67.41-1.06.1-1.79.06-3.57.07-5.36.01-4.03-.01-8.05.02-12.07z"/></svg>
-                </a>
-                <!-- Instagram -->
-                <a href="https://www.instagram.com/cauzon.ci" target="_blank" rel="noopener noreferrer" aria-label="Instagram CauZon" class="w-10 h-10 rounded-xl bg-[#FAF6EB] hover:bg-[#6B1124] text-[#6B1124] hover:text-[#FAF6EB] flex items-center justify-center transition-all duration-200 border border-[#6B1124]/15 hover:scale-110 shadow-sm" title="Page Instagram Officielle">
-                  <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" rx="5" ry="5"/><path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z"/><line x1="17.5" y1="6.5" x2="17.51" y2="6.5"/></svg>
-                </a>
-                <!-- Facebook -->
-                <a href="https://www.facebook.com/@cauzon.ci" target="_blank" rel="noopener noreferrer" aria-label="Facebook CauZon" class="w-10 h-10 rounded-xl bg-[#FAF6EB] hover:bg-[#6B1124] text-[#6B1124] hover:text-[#FAF6EB] flex items-center justify-center transition-all duration-200 border border-[#6B1124]/15 hover:scale-110 shadow-sm" title="Page Facebook Officielle">
-                  <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24"><path d="M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z"/></svg>
-                </a>
-              </div>
+            <div class="social-row" aria-label="Réseaux sociaux cauZon">
+              <a href="https://www.tiktok.com/@cauzon.ci" target="_blank" rel="noopener noreferrer" aria-label="TikTok cauZon" class="social-btn" title="TikTok officiel cauZon">
+                <svg class="icon" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M12.525.02c1.31-.02 2.61-.01 3.91-.02.08 1.53.63 3.09 1.75 4.17 1.12 1.11 2.7 1.62 4.24 1.79v4.03c-1.44-.05-2.89-.35-4.2-.97-.57-.26-1.1-.59-1.62-.93-.01 2.92.01 5.84-.02 8.75-.08 1.4-.54 2.79-1.35 3.94-1.31 1.92-3.58 3.17-5.91 3.21-1.43.08-2.86-.31-4.08-1.03-2.02-1.19-3.44-3.37-3.65-5.71-.02-.5-.03-1-.01-1.49.18-1.9 1.12-3.72 2.58-4.96 1.66-1.44 3.98-2.13 6.15-1.72.02 1.48-.04 2.96-.04 4.44-.99-.32-2.15-.23-3.02.37-.63.41-1.11 1.04-1.36 1.75-.21.51-.24 1.07-.14 1.61.24 1.64 1.82 3.02 3.5 2.87 1.12-.01 2.19-.66 2.77-1.61.19-.33.4-.67.41-1.06.1-1.79.06-3.57.07-5.36.01-4.03-.01-8.05.02-12.07z"/></svg>
+              </a>
+              <a href="https://www.instagram.com/cauzon.ci" target="_blank" rel="noopener noreferrer" aria-label="Instagram cauZon" class="social-btn" title="Instagram officiel cauZon">
+                <svg class="icon" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="2" width="20" height="20" rx="5" ry="5"/><path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z"/><line x1="17.5" y1="6.5" x2="17.51" y2="6.5"/></svg>
+              </a>
+              <a href="https://www.facebook.com/@cauzon.ci" target="_blank" rel="noopener noreferrer" aria-label="Facebook cauZon" class="social-btn" title="Facebook officiel cauZon">
+                <svg class="icon" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z"/></svg>
+              </a>
             </div>
           </div>
 
-          <div class="bg-[#FAF6EB] p-6 rounded-2xl border border-[#6B1124]/10 text-center space-y-4">
-            <div class="w-12 h-12 rounded-full bg-[#10B981] text-white flex items-center justify-center font-bold text-xl mx-auto shadow-md">
-              💬
+          <div class="support-box">
+            <div class="support-icon" aria-hidden="true">
+              <svg class="icon-lg" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z"/>
+              </svg>
             </div>
-            <h3 class="font-display text-lg font-bold text-gray-900">Support Rapide WhatsApp</h3>
-            <p class="text-xs text-gray-600">
-              Échangez directement avec notre équipe d'assistance académique en Côte d'Ivoire.
-            </p>
-            <a href="https://wa.me/2250585988248?text=Bonjour%20cauZon,%20j'aimerais%20avoir%20des%20informations." id="whatsapp-support-link" target="_blank" rel="noopener noreferrer" class="inline-flex items-center justify-center gap-2 w-full py-3 rounded-xl bg-[#10B981] hover:bg-[#059669] text-white font-extrabold text-sm shadow-md transition-all">
+            <h3>Support rapide WhatsApp</h3>
+            <p>Échangez directement avec notre équipe pour toute question sur vos cours ou vos retours de test.</p>
+            <a href="https://wa.me/2250585988248?text=Bonjour%20cauZon,%20j'aimerais%20avoir%20des%20informations." id="whatsapp-support-link" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm btn-full">
               <span>Discuter sur WhatsApp</span>
+              <span aria-hidden="true">→</span>
             </a>
           </div>
         </div>
       </div>
+    </section>
 
-    </div>
-  </section>
+  </main>
 
-  <!-- ==================== 5. FOOTER & RÉASSURANCE ==================== -->
-  <footer class="bg-[#3D0613] text-[#FAF6EB] pt-16 pb-12 border-t border-white/10">
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-      
-      <div class="grid sm:grid-cols-2 lg:grid-cols-4 gap-10 pb-12 border-b border-white/10">
-        
-        <!-- Colonne 1 : À propos -->
-        <div class="space-y-4">
-          <div class="flex items-center gap-3">
-            <div class="w-9 h-9 rounded-lg overflow-hidden bg-[#520B1B] border border-white/20 flex-shrink-0">
-              <img src="assets/icon.png" alt="CauZon" class="w-full h-full object-cover">
-            </div>
-            <span class="text-xl font-black font-display text-white">CauZon</span>
-          </div>
-          <p class="text-xs text-[#FAF6EB]/70 leading-relaxed">
-            Vos cours et ressources académiques partout avec vous. La plateforme de révision universitaire pensée pour le succès des étudiants.
-          </p>
-          
-          <!-- Barre des Réseaux Sociaux Footer -->
-          <div class="pt-2 flex items-center gap-2.5">
-            <a href="https://www.tiktok.com/@cauzon.ci" target="_blank" rel="noopener noreferrer" aria-label="TikTok CauZon" class="w-9 h-9 rounded-xl bg-white/10 hover:bg-[#FAF6EB] text-[#FAF6EB] hover:text-[#6B1124] flex items-center justify-center transition-all duration-200 border border-white/15 hover:border-amber-400 hover:scale-110 shadow-sm" title="TikTok CauZon">
-              <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24"><path d="M12.525.02c1.31-.02 2.61-.01 3.91-.02.08 1.53.63 3.09 1.75 4.17 1.12 1.11 2.7 1.62 4.24 1.79v4.03c-1.44-.05-2.89-.35-4.2-.97-.57-.26-1.1-.59-1.62-.93-.01 2.92.01 5.84-.02 8.75-.08 1.4-.54 2.79-1.35 3.94-1.31 1.92-3.58 3.17-5.91 3.21-1.43.08-2.86-.31-4.08-1.03-2.02-1.19-3.44-3.37-3.65-5.71-.02-.5-.03-1-.01-1.49.18-1.9 1.12-3.72 2.58-4.96 1.66-1.44 3.98-2.13 6.15-1.72.02 1.48-.04 2.96-.04 4.44-.99-.32-2.15-.23-3.02.37-.63.41-1.11 1.04-1.36 1.75-.21.51-.24 1.07-.14 1.61.24 1.64 1.82 3.02 3.5 2.87 1.12-.01 2.19-.66 2.77-1.61.19-.33.4-.67.41-1.06.1-1.79.06-3.57.07-5.36.01-4.03-.01-8.05.02-12.07z"/></svg>
-            </a>
-            <a href="https://www.instagram.com/cauzon.ci" target="_blank" rel="noopener noreferrer" aria-label="Instagram CauZon" class="w-9 h-9 rounded-xl bg-white/10 hover:bg-[#FAF6EB] text-[#FAF6EB] hover:text-[#6B1124] flex items-center justify-center transition-all duration-200 border border-white/15 hover:border-amber-400 hover:scale-110 shadow-sm" title="Instagram CauZon">
-              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" rx="5" ry="5"/><path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z"/><line x1="17.5" y1="6.5" x2="17.51" y2="6.5"/></svg>
-            </a>
-            <a href="https://www.facebook.com/@cauzon.ci" target="_blank" rel="noopener noreferrer" aria-label="Facebook CauZon" class="w-9 h-9 rounded-xl bg-white/10 hover:bg-[#FAF6EB] text-[#FAF6EB] hover:text-[#6B1124] flex items-center justify-center transition-all duration-200 border border-white/15 hover:border-amber-400 hover:scale-110 shadow-sm" title="Facebook CauZon">
-              <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24"><path d="M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z"/></svg>
-            </a>
-          </div>
-        </div>
+  <!-- ==================== 8. FOOTER SOBRE ==================== -->
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
 
-        <!-- Colonne 2 : Liens rapides -->
-        <div class="space-y-3">
-          <h4 class="text-sm font-bold text-white uppercase tracking-wider">Navigation</h4>
-          <ul class="space-y-2 text-xs text-[#FAF6EB]/70">
-            <li><a href="#fonctionnalites" class="hover:text-amber-300 transition-colors">Fonctionnalités</a></li>
-            <li><a href="#avantages" class="hover:text-amber-300 transition-colors">Avantages</a></li>
-            <li><a href="#tarifs" class="hover:text-amber-300 transition-colors">Tarifs & Pass VIP</a></li>
-            <li><a href="#contact" class="hover:text-amber-300 transition-colors">Assistance & Contact</a></li>
-          </ul>
-        </div>
-
-        <!-- Colonne 3 : Applications -->
-        <div class="space-y-3">
-          <h4 class="text-sm font-bold text-white uppercase tracking-wider">Accès Direct</h4>
-          <ul class="space-y-2 text-xs text-[#FAF6EB]/70">
-            <li>
-              <a href="https://app.cauzon.ci" data-role="web-app-open" class="hover:text-amber-300 transition-colors flex items-center gap-1.5">
-                <span>Application Web / PWA (iOS & PC)</span>
-                <span>→</span>
-              </a>
-            </li>
-            <li>
-              <a href="https://pub-921156881e4c40c69c49e96f83c127a4.r2.dev/releases/cauzon-latest.apk" data-role="apk-download" download="cauzon-latest.apk" class="hover:text-amber-300 transition-colors flex items-center gap-1.5">
-                <span>Télécharger l'APK Android</span>
-                <span>↓</span>
-              </a>
-            </li>
-            <li>
-              <span class="text-amber-300 font-medium">iPhone / iPad : Safari → Sur l'écran d'accueil</span>
-            </li>
-          </ul>
-        </div>
-
-        <!-- Colonne 4 : Légal & Conformité -->
-        <div class="space-y-3">
-          <h4 class="text-sm font-bold text-white uppercase tracking-wider">Conformité & Légal</h4>
-          <ul class="space-y-2 text-xs text-[#FAF6EB]/70">
-            <li><button class="btn-open-cgu hover:text-amber-300 transition-colors text-left">Conditions Générales d'Utilisation (CGU)</button></li>
-            <li><button class="btn-open-privacy hover:text-amber-300 transition-colors text-left">Politique de Confidentialité</button></li>
-            <li><button class="btn-open-mentions hover:text-amber-300 transition-colors text-left">Mentions Légales & Données Personnelles</button></li>
-          </ul>
-        </div>
-
-      </div>
-
-      <!-- Bas de page officiel -->
-      <div class="pt-8 flex flex-col md:flex-row items-center justify-between gap-4 text-xs text-[#FAF6EB]/60 text-center md:text-left">
         <div>
-          <p class="font-medium text-[#FAF6EB]/80">
-            Fait avec passion pour les étudiants universitaires en Côte d'Ivoire et d'Afrique de l'Ouest.
+          <div class="footer-brand">
+            <div class="footer-brand-logo">
+              <img src="assets/icon.png" alt="cauZon">
+            </div>
+            <span class="footer-brand-name">cauZon</span>
+          </div>
+          <p class="footer-text">
+            Vos cours et ressources académiques partout avec vous. La plateforme de révision universitaire conçue pour le succès des étudiants en Côte d'Ivoire.
           </p>
-          <p class="mt-1">
-            Copyright © 2026 CauZon. Tous droits réservés.
-          </p>
+          <div class="footer-social">
+            <a href="https://www.tiktok.com/@cauzon.ci" target="_blank" rel="noopener noreferrer" aria-label="TikTok cauZon">
+              <svg class="icon-sm" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M12.525.02c1.31-.02 2.61-.01 3.91-.02.08 1.53.63 3.09 1.75 4.17 1.12 1.11 2.7 1.62 4.24 1.79v4.03c-1.44-.05-2.89-.35-4.2-.97-.57-.26-1.1-.59-1.62-.93-.01 2.92.01 5.84-.02 8.75-.08 1.4-.54 2.79-1.35 3.94-1.31 1.92-3.58 3.17-5.91 3.21-1.43.08-2.86-.31-4.08-1.03-2.02-1.19-3.44-3.37-3.65-5.71-.02-.5-.03-1-.01-1.49.18-1.9 1.12-3.72 2.58-4.96 1.66-1.44 3.98-2.13 6.15-1.72.02 1.48-.04 2.96-.04 4.44-.99-.32-2.15-.23-3.02.37-.63.41-1.11 1.04-1.36 1.75-.21.51-.24 1.07-.14 1.61.24 1.64 1.82 3.02 3.5 2.87 1.12-.01 2.19-.66 2.77-1.61.19-.33.4-.67.41-1.06.1-1.79.06-3.57.07-5.36.01-4.03-.01-8.05.02-12.07z"/></svg>
+            </a>
+            <a href="https://www.instagram.com/cauzon.ci" target="_blank" rel="noopener noreferrer" aria-label="Instagram cauZon">
+              <svg class="icon-sm" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="2" width="20" height="20" rx="5" ry="5"/><path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z"/><line x1="17.5" y1="6.5" x2="17.51" y2="6.5"/></svg>
+            </a>
+            <a href="https://www.facebook.com/@cauzon.ci" target="_blank" rel="noopener noreferrer" aria-label="Facebook cauZon">
+              <svg class="icon-sm" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z"/></svg>
+            </a>
+          </div>
         </div>
-        <div class="flex items-center gap-4">
-          <span class="inline-flex items-center gap-1.5 text-xs text-[#FAF6EB]/70">
-            <span class="w-2 h-2 rounded-full bg-[#10B981]"></span>
-            <span>Système 100% Opérationnel</span>
-          </span>
+
+        <div class="footer-col">
+          <h4>Navigation</h4>
+          <ul class="footer-links">
+            <li><a href="#avantages">Avantages</a></li>
+            <li><a href="#fonctionnalites">Catalogue</a></li>
+            <li><a href="#tarifs">Tarifs &amp; Pass VIP</a></li>
+            <li><a href="#testeurs-apk">Testeurs APK Android</a></li>
+            <li><a href="#contact">Assistance &amp; Contact</a></li>
+          </ul>
         </div>
+
+        <div class="footer-col">
+          <h4>Accès direct</h4>
+          <ul class="footer-links">
+            <li>
+              <a href="https://app.cauzon.ci" data-role="web-app-open">Application Web / PWA (iOS &amp; PC) →</a>
+            </li>
+            <li>
+              <a href="https://pub-921156881e4c40c69c49e96f83cf27a4.r2.dev/releases/cauzon-latest.apk" data-role="apk-download" download="cauzon-latest.apk">Télécharger l'APK Android ↓</a>
+            </li>
+            <li>
+              <span>iPhone / iPad : Safari → Sur l'écran d'accueil</span>
+            </li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h4>Conformité &amp; Légal</h4>
+          <ul class="footer-links">
+            <li><button type="button" class="btn-open-cgu">Conditions Générales d'Utilisation (CGU)</button></li>
+            <li><button type="button" class="btn-open-privacy">Politique de Confidentialité</button></li>
+            <li><button type="button" class="btn-open-mentions">Mentions Légales &amp; Données</button></li>
+          </ul>
+        </div>
+
       </div>
 
+      <div class="footer-bottom">
+        <div>
+          <p>Conçu pour les étudiants universitaires en Côte d'Ivoire et en Afrique de l'Ouest.</p>
+          <p>Copyright © 2026 cauZon (cauzon.ci). Tous droits réservés.</p>
+        </div>
+        <span class="footer-status">
+          <span class="footer-status-dot" aria-hidden="true"></span>
+          <span>Plateforme opérationnelle</span>
+        </span>
+      </div>
     </div>
   </footer>
 
-  <!-- ==================== MODALE LÉGALE INTERACTIVE (CGU & CONFIDENTIALITÉ) ==================== -->
-  <div id="legal-modal" class="legal-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
-    <div class="legal-modal-content bg-white w-full max-w-3xl max-h-[85vh] rounded-3xl shadow-2xl flex flex-col overflow-hidden">
-      
-      <!-- En-tête de la modale avec onglets -->
-      <div class="px-6 pt-5 pb-3 border-b border-gray-100 flex items-center justify-between bg-[#FAF6EB]">
-        <div class="flex items-center gap-6">
-          <button id="tab-cgu" class="text-sm pb-2 border-b-2 border-[#6B1124] text-[#6B1124] font-bold transition-all">
-            Conditions Générales d'Utilisation
-          </button>
-          <button id="tab-privacy" class="text-sm pb-2 border-b-2 border-transparent text-gray-500 hover:text-gray-900 transition-all">
-            Politique de Confidentialité & Données
-          </button>
+  <!-- ==================== 9. MODALE LÉGALE (CGU & CONFIDENTIALITÉ) ==================== -->
+  <div id="legal-modal" class="legal-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="tab-cgu">
+    <div class="legal-modal-content">
+
+      <div class="legal-modal-header">
+        <div class="legal-tabs">
+          <button type="button" id="tab-cgu" class="legal-tab is-active">Conditions Générales d'Utilisation</button>
+          <button type="button" id="tab-privacy" class="legal-tab">Politique de Confidentialité</button>
         </div>
-        <button class="btn-close-legal p-2 rounded-xl text-gray-400 hover:text-gray-700 hover:bg-gray-100 transition-colors">
-          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+        <button type="button" class="btn-close-legal legal-close" aria-label="Fermer la fenêtre">
+          <svg class="icon" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/>
           </svg>
         </button>
       </div>
 
-      <!-- Contenu textuel avec défilement fluide -->
-      <div class="p-6 sm:p-8 overflow-y-auto space-y-6 text-sm text-gray-600 leading-relaxed">
-        
-        <!-- Contenu CGU -->
-        <div id="content-cgu" class="space-y-4">
-          <h3 class="font-display text-lg font-bold text-gray-900">Conditions Générales d'Utilisation de la Plateforme CauZon</h3>
+      <div class="legal-modal-body">
+        <div id="content-cgu" class="legal-section">
+          <h3>Conditions Générales d'Utilisation de la Plateforme cauZon</h3>
           <p>
-            Bienvenue sur <strong>CauZon</strong> (accessible via <em>cauzon.ci</em> et <em>app.cauzon.ci</em>). L'utilisation de notre plateforme éducative implique l'acceptation pleine, entière et sans réserve des présentes conditions générales.
+            Bienvenue sur <strong>cauZon</strong> (accessible via <em>cauzon.ci</em> et <em>app.cauzon.ci</em>). L'utilisation de notre plateforme éducative implique l'acceptation pleine, entière et sans réserve des présentes conditions générales.
           </p>
 
-          <h4 class="font-bold text-gray-900 pt-2">1. Objet du Service & Consultation Sécurisée</h4>
+          <h4>1. Objet du Service &amp; Consultation Sécurisée</h4>
           <p>
-            CauZon est une plateforme académique numérique mettant à disposition des étudiants des cours magistraux, fiches de révision universitaires et annales corrigées d'examens. La consultation s'effectue <strong>exclusivement en lecture numérique sécurisée au sein de l'application CauZon</strong> (application Web PWA et application native Android).
+            cauZon met à disposition des étudiants des cours magistraux, fiches de révision universitaires et annales corrigées d'examens. La consultation s'effectue <strong>exclusivement en lecture numérique sécurisée au sein de l'application cauZon</strong> (application Web PWA et application native Android).
           </p>
 
-          <h4 class="font-bold text-gray-900 pt-2">2. Protection Stricte des Droits d'Auteur & Partenariats Écoles</h4>
+          <h4>2. Protection Stricte des Droits d'Auteur &amp; Partenariats Écoles</h4>
           <p>
-            Tous les contenus hébergés sur CauZon font l'objet d'une protection juridique rigoureuse au titre de la propriété intellectuelle, conformément aux conventions passées avec nos établissements et enseignants partenaires. 
+            Tous les contenus hébergés sur cauZon sont protégés au titre de la propriété intellectuelle, conformément aux engagements pris envers les enseignants, posteurs et établissements partenaires.
           </p>
-          <p class="p-3 bg-red-50 border-l-4 border-[#6B1124] text-xs text-gray-700 font-medium">
-            <strong>Interdiction absolue d'extraction externe :</strong> Les documents ne peuvent en aucun cas être téléchargés, extraits sous forme de fichier brut (PDF/Word), transférés, copiés ou partagés hors de l'application. La lecture hors-ligne s'effectue uniquement via le bac à sable chiffré intégré à CauZon. Toute tentative de contournement des verrous techniques (DRM) ou de diffusion non autorisée est passible de poursuites et de suspension immédiate du compte.
+          <p class="legal-callout">
+            <strong>Interdiction absolue d'extraction externe :</strong> les documents ne peuvent en aucun cas être téléchargés ou extraits sous forme de fichier brut hors de l'application. La lecture hors-ligne s'effectue uniquement via le stockage sécurisé intégré à cauZon. Toute tentative de contournement expose à la suspension immédiate du compte.
           </p>
 
-          <h4 class="font-bold text-gray-900 pt-2">3. Modalités Financières, Tarifs et Règles d'Accès</h4>
-          <p>
-            L'accès aux ressources est régi par quatre modalités officielles, claires et transparentes :
-          </p>
-          <ul class="space-y-2 text-xs list-disc pl-5">
-            <li>
-              <strong>Achat à l'acte (200 FCFA par document) :</strong> Chaque cours dispose d'un aperçu gratuit d'au moins 1 page avant achat. L'achat à l'acte (individuel ou en lot N × 200 FCFA) confère un droit d'accès permanent et à vie au document au sein de votre bibliothèque cauZon, <strong>que vous soyez abonné ou non au Pass VIP</strong>, avec lecture hors-ligne sécurisée in-app.
-            </li>
-            <li>
-              <strong>Abonnement Pass VIP Mensuel (1 000 FCFA / 30 jours) :</strong> Inclut <strong>10 acquisitions VIP</strong> consultables hors-ligne, la consultation libre du catalogue en ligne pendant 30 jours et l'import de vos propres PDF personnels. À l'expiration du Pass VIP, les documents VIP se reverrouillent automatiquement tant que le pass n'est pas renouvelé (les documents achetés à l'acte restent définitivement ouverts). Vous pouvez basculer un document VIP en accès permanent à tout moment pour 200 FCFA.
-            </li>
-            <li>
-              <strong>Extensions de Capacité (1 500 FCFA) :</strong> Permet d'étendre au choix la capacité de votre bibliothèque de <strong>+21 documents</strong> (au-delà des 21 places de base) ou votre espace de publication posteur de <strong>+400 Mo</strong> (au-delà des 400 Mo de base).
-            </li>
-            <li>
-              <strong>Espace Posteur / Créateur :</strong> Les créateurs publiant en mode commercial perçoivent <strong>+50 FCFA</strong> par acquisition unique (retrait Mobile Money dès 5 000 FCFA). Un mode bénévole solidaire (0 FCFA de rémunération posteur) est également disponible.
-            </li>
+          <h4>3. Modalités Financières, Tarifs et Règles d'Accès</h4>
+          <ul>
+            <li><strong>Achat à l'acte (200 FCFA / document) :</strong> aperçu gratuit d'au moins 1 page avant achat. L'achat individuel ou groupé (N × 200 FCFA) confère un droit d'accès permanent à vie au sein de votre bibliothèque cauZon, avec ou sans Pass VIP, avec lecture hors-ligne in-app.</li>
+            <li><strong>Pass VIP Mensuel (1 000 FCFA / 30 jours) :</strong> inclut 10 acquisitions VIP consultables hors-ligne, la consultation libre du catalogue en ligne pendant 30 jours et l'import de vos PDF personnels. À l'expiration du Pass VIP, les documents VIP se reverrouillent automatiquement (les achats à l'acte restent définitivement ouverts). Bascule VIP → Achat permanent possible à tout moment pour 200 FCFA.</li>
+            <li><strong>Extensions de Capacité (1 500 FCFA) :</strong> +21 places dans votre bibliothèque (au-delà des 21 places de base) ou +400 Mo de stockage posteur (au-delà des 400 Mo de base).</li>
+            <li><strong>Espace Posteur / Créateur :</strong> mode commercial à +50 FCFA par acquisition unique (retrait Mobile Money dès 5 000 FCFA) ou mode bénévole solidaire (0 FCFA).</li>
           </ul>
 
-          <h4 class="font-bold text-gray-900 pt-2">4. Paiements Mobile Money & Sécurité des Transactions</h4>
+          <h4>4. Paiements Mobile Money &amp; Sécurité des Transactions</h4>
           <p>
-            Les transactions sont traitées via une <strong>passerelle de paiement Mobile Money agréée</strong> (Wave, Orange Money, MTN MoMo, Moov Money et Cartes Bancaires). Les paiements sont chiffrés, conformes aux normes de sécurité PCI-DSS et s'effectuent sans aucun prélèvement automatique imprévu.
+            Les transactions sont traitées via une passerelle Mobile Money agréée (Wave, Orange Money, MTN MoMo, Moov Money et Cartes Bancaires), sans reconduction automatique imprévue.
           </p>
         </div>
 
-        <!-- Contenu Confidentialité -->
-        <div id="content-privacy" class="hidden space-y-4">
-          <h3 class="font-display text-lg font-bold text-gray-900">Politique de Confidentialité & Protection des Données Personnelles</h3>
+        <div id="content-privacy" class="legal-section hidden">
+          <h3>Politique de Confidentialité &amp; Protection des Données</h3>
           <p>
-            CauZon accorde une importance capitale à la protection de la vie privée des étudiants conformément aux dispositions légales en vigueur en Côte d'Ivoire (Loi relative à la protection des données à caractère personnel) et aux standards internationaux.
+            cauZon protège la vie privée des étudiants conformément à la législation en vigueur en Côte d'Ivoire relative à la protection des données à caractère personnel et aux standards internationaux.
           </p>
-          <h4 class="font-bold text-gray-900 pt-2">1. Données Collectées & Minimisation</h4>
+
+          <h4>1. Données Collectées &amp; Minimisation</h4>
           <p>
-            Nous collectons uniquement les informations strictement nécessaires au bon fonctionnement de votre compte : adresse email (via Google OAuth sécurisé), nom d'affichage et identifiant technique anonymisé d'appareil (Device ID) servant à la synchronisation du cache hors-ligne et à la sécurité de votre compte (jusqu'à 2 appareils actifs simultanément).
+            Nous collectons uniquement les données nécessaires au fonctionnement du compte : adresse e-mail (via Google OAuth), nom d'affichage et identifiant technique anonymisé d'appareil (Device ID) servant à la synchronisation hors-ligne et à la sécurité du compte (quota souple de 2 appareils actifs).
           </p>
-          <h4 class="font-bold text-gray-900 pt-2">2. Confidentialité des Documents Personnels</h4>
+
+          <h4>2. Confidentialité des Documents Personnels</h4>
           <p>
-            Lorsque vous importez des fichiers PDF personnels dans votre bibliothèque, ceux-ci sont stockés dans un espace Cloud chiffré et strictement isolé (bucket privé). Vos documents personnels ne sont jamais partagés avec des tiers ni rendus publics.
+            Les PDF personnels importés dans votre bibliothèque sont stockés dans un espace Cloud privé et strictement cloisonné. Ils ne sont jamais partagés ni rendus publics.
           </p>
-          <h4 class="font-bold text-gray-900 pt-2">3. Désactivation & Droit à l'Oubli</h4>
+
+          <h4>3. Désactivation &amp; Droit à l'Oubli</h4>
           <p>
-            Vous disposez du droit de désactiver votre compte et de purger l'intégralité de vos données personnelles à tout moment directement depuis les paramètres de l'application ou en contactant notre équipe à <strong>support@cauzon.ci</strong>.
+            Vous pouvez désactiver votre compte et purger vos données personnelles à tout moment depuis les paramètres de l'application ou en écrivant à <strong>contact@cauzon.ci</strong>.
           </p>
         </div>
-
       </div>
 
-      <!-- Pied de la modale -->
-      <div class="px-6 py-4 bg-gray-50 border-t border-gray-100 flex justify-end">
-        <button class="btn-close-legal px-6 py-2.5 rounded-xl bg-[#6B1124] text-white font-bold text-sm hover:bg-[#520B1B] transition-colors">
-          Fermer
-        </button>
+      <div class="legal-modal-footer">
+        <button type="button" class="btn-close-legal btn btn-primary btn-sm">Fermer</button>
       </div>
-
     </div>
   </div>
 
-  <!-- Scripts interactifs CauZon -->
   <script src="script.js"></script>
-
 </body>
 </html>

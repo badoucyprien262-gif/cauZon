@@ -1,17 +1,17 @@
 /* ==============================================================================
-   cauZon.ci — Scripts JavaScript Vanille Optimisés & Sans Dépendance
-   - Détection automatique de l'appareil (Android → APK direct R2, iOS → PWA + guide
-     Safari "Sur l'écran d'accueil", PC → Web/PWA + lien APK secondaire)
-   - Navigation mobile & Sticky Header
-   - FAQ Accordéon fluide
-   - Modale juridique (CGU & Politique de confidentialité)
+   cauzon.ci — Scripts JavaScript Vanille Autonomes (Zéro dépendance)
+   - Détection fiable d'appareil : Android (mobile/tablette) vs iOS vs Desktop
+   - Détection des navigateurs intégrés (WhatsApp, Facebook, Instagram, TikTok)
+   - Bascule manuelle permanente (APK Android / Web PWA) : les 2 choix restent
+     toujours visibles et accessibles sur tous les appareils
+   - Navigation mobile accessible & Modale juridique (CGU / Confidentialité)
 ============================================================================== */
 
 document.addEventListener('DOMContentLoaded', () => {
   // URLs officielles de distribution cauZon
   const OFFICIAL_APP_URL = 'https://app.cauzon.ci';
   const OFFICIAL_APK_URL =
-    'https://pub-921156881e4c40c69c49e96f83c127a4.r2.dev/releases/cauzon-latest.apk';
+    'https://pub-921156881e4c40c69c49e96f83cf27a4.r2.dev/releases/cauzon-latest.apk';
 
   // Support WhatsApp officiel cauZon
   const WHATSAPP_PHONE_NUMBER = '2250585988248';
@@ -20,114 +20,116 @@ document.addEventListener('DOMContentLoaded', () => {
     WHATSAPP_DEFAULT_TEXT
   )}`;
 
-  // ── 1. Détection automatique d'appareil (Android / iOS / PC) ───────────────
+  // ── 1. Détection fiable d'appareil + navigateur intégré (WebView) ──────────
   function detectDevice() {
     const ua = navigator.userAgent || '';
-    const platform = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '';
+    const uadPlatform =
+      (navigator.userAgentData && navigator.userAgentData.platform) || '';
+    const legacyPlatform = navigator.platform || '';
+    const platform = `${uadPlatform} ${legacyPlatform}`;
 
     const isIos =
       /iPhone|iPad|iPod/i.test(ua) ||
+      /\biOS\b/i.test(uadPlatform) ||
       ((/Macintosh|MacIntel/i.test(platform) || /Macintosh/i.test(ua)) &&
         typeof navigator.maxTouchPoints === 'number' &&
         navigator.maxTouchPoints > 1);
 
     if (isIos) return 'ios';
-    if (/Android/i.test(ua)) return 'android';
+
+    const isAndroid =
+      /\bAndroid\b/i.test(uadPlatform) ||
+      /Android|HarmonyOS|Silk|KFAPWI/i.test(ua);
+
+    if (isAndroid) return 'android';
+
     return 'desktop';
   }
 
-  const device = detectDevice();
+  function isInAppWebView() {
+    const ua = navigator.userAgent || '';
+    return /WhatsApp|FBAN|FBAV|Instagram|TikTok|BytedanceWebview|Snapchat|Line\//i.test(ua);
+  }
+
+  const detectedDevice = detectDevice();
+  const inAppBrowser = isInAppWebView();
+
   const primaryCta = document.getElementById('hero-cta-primary');
   const primaryLabel = document.getElementById('hero-cta-primary-label');
   const primaryBadge = document.getElementById('hero-cta-primary-badge');
   const secondaryCta = document.getElementById('hero-cta-secondary');
   const secondaryLabel = document.getElementById('hero-cta-secondary-label');
   const secondaryBadge = document.getElementById('hero-cta-secondary-badge');
-  const deviceBanner = document.getElementById('device-guidance-banner');
+  const guidanceText = document.getElementById('device-guidance-text');
   const iosGuideCard = document.getElementById('ios-install-guide');
   const androidTipCard = document.getElementById('android-install-tip');
+  const webviewNotice = document.getElementById('webview-notice');
+  const tabModePwa = document.getElementById('tab-mode-pwa');
+  const tabModeAndroid = document.getElementById('tab-mode-android');
 
-  // Synchroniser tous les liens directs APK du site vers Cloudflare R2 public
+  // Synchroniser tous les liens APK et Web/PWA de la page
   document.querySelectorAll('a[data-role="apk-download"]').forEach((el) => {
     el.setAttribute('href', OFFICIAL_APK_URL);
     el.setAttribute('download', 'cauzon-latest.apk');
   });
 
-  // Synchroniser tous les liens directs Web/PWA vers app.cauzon.ci (même onglet)
   document.querySelectorAll('a[data-role="web-app-open"]').forEach((el) => {
     el.setAttribute('href', OFFICIAL_APP_URL);
     el.removeAttribute('target');
   });
 
-  if (primaryCta && secondaryCta && primaryLabel && secondaryLabel) {
-    if (device === 'android') {
-      // Android : APK direct en priorité + accès Web/PWA en secondaire
+  function applyAccessMode(mode) {
+    if (!primaryCta || !secondaryCta || !primaryLabel || !secondaryLabel) return;
+
+    const isAndroidMode = mode === 'android';
+
+    if (tabModeAndroid) {
+      tabModeAndroid.setAttribute('aria-pressed', isAndroidMode ? 'true' : 'false');
+    }
+    if (tabModePwa) {
+      tabModePwa.setAttribute('aria-pressed', isAndroidMode ? 'false' : 'true');
+    }
+
+    if (isAndroidMode) {
       primaryCta.setAttribute('href', OFFICIAL_APK_URL);
       primaryCta.setAttribute('download', 'cauzon-latest.apk');
       primaryCta.removeAttribute('target');
       primaryLabel.textContent = "Télécharger l'APK Android";
       if (primaryBadge) {
-        primaryBadge.textContent = 'Recommandé Android';
-        primaryBadge.classList.remove('hidden');
+        primaryBadge.textContent =
+          detectedDevice === 'android' ? 'Recommandé Android' : 'v1.0.0 Testeurs';
       }
 
       secondaryCta.setAttribute('href', OFFICIAL_APP_URL);
       secondaryCta.removeAttribute('download');
       secondaryCta.removeAttribute('target');
-      secondaryLabel.textContent = 'Ouvrir en version Web';
+      secondaryLabel.textContent = "Ouvrir l'application Web";
       if (secondaryBadge) {
-        secondaryBadge.textContent = 'Sans installation';
-        secondaryBadge.classList.remove('hidden');
+        secondaryBadge.textContent = 'app.cauzon.ci';
       }
 
       if (androidTipCard) androidTipCard.classList.remove('hidden');
       if (iosGuideCard) iosGuideCard.classList.add('hidden');
-      if (deviceBanner) {
-        deviceBanner.textContent = 'Appareil Android détecté · Téléchargement direct APK sécurisé';
-        deviceBanner.classList.remove('hidden');
+      if (webviewNotice) {
+        webviewNotice.classList.toggle('hidden', !inAppBrowser);
       }
-    } else if (device === 'ios') {
-      // iPhone / iPad : PWA dans le même onglet + guide Safari "Sur l'écran d'accueil"
-      primaryCta.setAttribute('href', OFFICIAL_APP_URL);
-      primaryCta.removeAttribute('download');
-      primaryCta.removeAttribute('target');
-      primaryLabel.textContent = "Ouvrir l'application cauZon";
-      if (primaryBadge) {
-        primaryBadge.textContent = 'Optimisé iPhone / iPad';
-        primaryBadge.classList.remove('hidden');
-      }
-
-      secondaryCta.setAttribute('href', '#ios-install-guide');
-      secondaryCta.removeAttribute('download');
-      secondaryCta.removeAttribute('target');
-      secondaryLabel.textContent = 'Installer sur mon iPhone';
-      if (secondaryBadge) {
-        secondaryBadge.textContent = '2 étapes Safari';
-        secondaryBadge.classList.remove('hidden');
-      }
-      secondaryCta.addEventListener('click', (e) => {
-        if (iosGuideCard) {
-          e.preventDefault();
-          iosGuideCard.classList.remove('hidden');
-          iosGuideCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        }
-      });
-
-      if (iosGuideCard) iosGuideCard.classList.remove('hidden');
-      if (androidTipCard) androidTipCard.classList.add('hidden');
-      if (deviceBanner) {
-        deviceBanner.textContent = "iPhone / iPad détecté · Même application complète en Web / PWA";
-        deviceBanner.classList.remove('hidden');
+      if (guidanceText) {
+        guidanceText.textContent =
+          detectedDevice === 'android'
+            ? 'Appareil Android détecté · APK officiel recommandé'
+            : 'Mode Android (APK) · Téléchargement direct du fichier signé';
       }
     } else {
-      // PC (Windows / Mac / Linux) : Web / PWA en priorité + APK Android en secondaire
       primaryCta.setAttribute('href', OFFICIAL_APP_URL);
       primaryCta.removeAttribute('download');
       primaryCta.removeAttribute('target');
-      primaryLabel.textContent = 'Ouvrir cauZon sur PC (Web / PWA)';
+      primaryLabel.textContent =
+        detectedDevice === 'ios'
+          ? "Ouvrir l'application (iOS / PWA)"
+          : "Ouvrir l'application Web / PWA";
       if (primaryBadge) {
-        primaryBadge.textContent = 'Accès immédiat';
-        primaryBadge.classList.remove('hidden');
+        primaryBadge.textContent =
+          detectedDevice === 'ios' ? 'Optimisé iPhone / iPad' : 'Accès immédiat';
       }
 
       secondaryCta.setAttribute('href', OFFICIAL_APK_URL);
@@ -135,18 +137,37 @@ document.addEventListener('DOMContentLoaded', () => {
       secondaryCta.removeAttribute('target');
       secondaryLabel.textContent = "Télécharger l'APK Android";
       if (secondaryBadge) {
-        secondaryBadge.textContent = 'Pour téléphone Android';
-        secondaryBadge.classList.remove('hidden');
+        secondaryBadge.textContent = 'Pour Android';
       }
 
-      if (iosGuideCard) iosGuideCard.classList.add('hidden');
       if (androidTipCard) androidTipCard.classList.add('hidden');
-      if (deviceBanner) {
-        deviceBanner.textContent =
-          'Ordinateur détecté · Application complète dans votre navigateur (Chrome / Edge / Safari)';
-        deviceBanner.classList.remove('hidden');
+      if (iosGuideCard) {
+        iosGuideCard.classList.toggle('hidden', detectedDevice !== 'ios');
+      }
+      if (webviewNotice) {
+        webviewNotice.classList.add('hidden');
+      }
+      if (guidanceText) {
+        if (detectedDevice === 'ios') {
+          guidanceText.textContent = 'iPhone / iPad détecté · Application Web / PWA recommandée';
+        } else if (detectedDevice === 'android') {
+          guidanceText.textContent = 'Mode Web / PWA · Sans installation (APK disponible à côté)';
+        } else {
+          guidanceText.textContent = 'Ordinateur détecté · Application Web / PWA recommandée';
+        }
       }
     }
+  }
+
+  // Initialisation automatique selon l'appareil détecté
+  applyAccessMode(detectedDevice === 'android' ? 'android' : 'pwa');
+
+  // Bascule manuelle toujours disponible
+  if (tabModeAndroid) {
+    tabModeAndroid.addEventListener('click', () => applyAccessMode('android'));
+  }
+  if (tabModePwa) {
+    tabModePwa.addEventListener('click', () => applyAccessMode('pwa'));
   }
 
   // ── 2. Menu Mobile ─────────────────────────────────────────────────────────
@@ -155,32 +176,19 @@ document.addEventListener('DOMContentLoaded', () => {
 
   if (menuBtn && mobileMenu) {
     menuBtn.addEventListener('click', () => {
-      mobileMenu.classList.toggle('hidden');
+      const isHidden = mobileMenu.classList.toggle('hidden');
+      menuBtn.setAttribute('aria-expanded', isHidden ? 'false' : 'true');
     });
 
     mobileMenu.querySelectorAll('a').forEach((link) => {
       link.addEventListener('click', () => {
         mobileMenu.classList.add('hidden');
+        menuBtn.setAttribute('aria-expanded', 'false');
       });
     });
   }
 
-  // ── 3. FAQ Accordéon fluide ────────────────────────────────────────────────
-  const faqItems = document.querySelectorAll('.faq-item');
-  faqItems.forEach((item) => {
-    const header = item.querySelector('.faq-header');
-    if (header) {
-      header.addEventListener('click', () => {
-        const isActive = item.classList.contains('active');
-        faqItems.forEach((other) => {
-          if (other !== item) other.classList.remove('active');
-        });
-        item.classList.toggle('active', !isActive);
-      });
-    }
-  });
-
-  // ── 4. Modale Légale (CGU & Confidentialité) ──────────────────────────────
+  // ── 3. Modale Légale (CGU & Confidentialité) ──────────────────────────────
   const legalModal = document.getElementById('legal-modal');
   const closeLegalBtns = document.querySelectorAll('.btn-close-legal');
   const openCguBtns = document.querySelectorAll('.btn-open-cgu, .btn-open-mentions');
@@ -192,36 +200,24 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function showLegalTab(tab) {
     if (!contentCgu || !contentPrivacy || !tabCgu || !tabPrivacy) return;
-    if (tab === 'cgu') {
-      contentCgu.classList.remove('hidden');
-      contentPrivacy.classList.add('hidden');
-      tabCgu.classList.add('border-[#6B1124]', 'text-[#6B1124]', 'font-bold');
-      tabCgu.classList.remove('border-transparent', 'text-gray-500');
-      tabPrivacy.classList.remove('border-[#6B1124]', 'text-[#6B1124]', 'font-bold');
-      tabPrivacy.classList.add('border-transparent', 'text-gray-500');
-    } else {
-      contentPrivacy.classList.remove('hidden');
-      contentCgu.classList.add('hidden');
-      tabPrivacy.classList.add('border-[#6B1124]', 'text-[#6B1124]', 'font-bold');
-      tabPrivacy.classList.remove('border-transparent', 'text-gray-500');
-      tabCgu.classList.remove('border-[#6B1124]', 'text-[#6B1124]', 'font-bold');
-      tabCgu.classList.add('border-transparent', 'text-gray-500');
-    }
+    const isCgu = tab === 'cgu';
+    contentCgu.classList.toggle('hidden', !isCgu);
+    contentPrivacy.classList.toggle('hidden', isCgu);
+    tabCgu.classList.toggle('is-active', isCgu);
+    tabPrivacy.classList.toggle('is-active', !isCgu);
   }
 
   function openLegalModal(tab = 'cgu') {
-    if (legalModal) {
-      showLegalTab(tab);
-      legalModal.classList.add('active');
-      document.body.style.overflow = 'hidden';
-    }
+    if (!legalModal) return;
+    showLegalTab(tab);
+    legalModal.classList.add('active');
+    document.body.style.overflow = 'hidden';
   }
 
   function closeLegalModal() {
-    if (legalModal) {
-      legalModal.classList.remove('active');
-      document.body.style.overflow = '';
-    }
+    if (!legalModal) return;
+    legalModal.classList.remove('active');
+    document.body.style.overflow = '';
   }
 
   openCguBtns.forEach((btn) =>
@@ -248,14 +244,22 @@ document.addEventListener('DOMContentLoaded', () => {
     })
   );
 
+  if (legalModal) {
+    legalModal.addEventListener('click', (e) => {
+      if (e.target === legalModal) {
+        closeLegalModal();
+      }
+    });
+  }
+
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && legalModal && legalModal.classList.contains('active')) {
       closeLegalModal();
     }
   });
 
-  // Synchronisation dynamique de tous les liens WhatsApp du site
+  // Synchronisation dynamique des liens WhatsApp
   document.querySelectorAll('a[href*="wa.me"]').forEach((link) => {
-    link.href = WHATSAPP_URL;
+    link.setAttribute('href', WHATSAPP_URL);
   });
 });
