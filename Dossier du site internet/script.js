@@ -11,7 +11,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // URLs officielles de distribution cauZon
   const OFFICIAL_APP_URL = 'https://app.cauzon.ci';
   const OFFICIAL_APK_URL =
-    'https://pub-921156881e4c40c69c49e96f83cf27a4.r2.dev/releases/cauzon-latest.apk';
+    'https://github.com/badoucyprien262-gif/cauZon/releases/download/cauZon_APK_Testeurs/cauzon-latest.apk';
 
   // Support WhatsApp officiel cauZon
   const WHATSAPP_PHONE_NUMBER = '2250585988248';
