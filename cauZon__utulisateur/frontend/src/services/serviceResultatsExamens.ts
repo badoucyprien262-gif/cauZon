@@ -108,6 +108,8 @@ export async function rechercherResultatExamenExact(
 ): Promise<{
   found: boolean;
   invalidFormat?: boolean;
+  notYetActive?: boolean;
+  activatesAt?: string;
   normalizedKey?: string;
   resultat?: ResultatExamenNeutre | null;
   error?: string;
@@ -123,6 +125,8 @@ export async function rechercherResultatExamenExact(
       return {
         found: false,
         invalidFormat: Boolean(data?.invalid_format),
+        notYetActive: Boolean(data?.not_yet_active),
+        activatesAt: typeof data?.activates_at === 'string' ? data.activates_at : undefined,
         normalizedKey: data?.normalized_key,
         resultat: null,
       };
@@ -143,6 +147,7 @@ export async function rechercherResultatExamenExact(
       lookupKey: data.lookup_key,
       estGratuit: Boolean(data.est_gratuit),
       prixFcfa: Number(data.prix_fcfa || 0),
+      activatesAt: typeof data.activates_at === 'string' ? data.activates_at : undefined,
       expiresAt: data.expires_at,
       hasPhoto: Boolean(data.has_photo),
       photoR2Key: data.photo_r2_key || null,
@@ -225,6 +230,7 @@ export async function obtenirResultatExamenDebloque(entryId: string): Promise<{
       photoR2Key: data.photo_r2_key || null,
       photoSignedUrl,
       estGratuit: Boolean(data.est_gratuit),
+      activatesAt: typeof data.activates_at === 'string' ? data.activates_at : undefined,
       expiresAt: data.expires_at,
     },
   };
@@ -263,6 +269,7 @@ export async function publierLotResultatsPosteur(params: {
   prefixe: string;
   annee: number;
   dureeJours: number;
+  activatesAt?: string | null;
   estGratuit: boolean;
   naturePublication: NaturePublication;
   hasMatieresNotes: boolean;
@@ -272,6 +279,7 @@ export async function publierLotResultatsPosteur(params: {
   success: boolean;
   batchId?: string;
   cleCampagne?: string;
+  activatesAt?: string;
   expiresAt?: string;
   message: string;
 }> {
@@ -284,6 +292,7 @@ export async function publierLotResultatsPosteur(params: {
     prefixe: params.prefixe.trim(),
     annee: params.annee,
     duree_jours: Math.min(45, Math.max(1, Math.floor(params.dureeJours))),
+    ...(params.activatesAt ? { activates_at: params.activatesAt } : {}),
     est_gratuit: params.estGratuit,
     nature_publication: params.naturePublication,
     has_matieres_notes: params.hasMatieresNotes,
@@ -326,13 +335,19 @@ export async function publierLotResultatsPosteur(params: {
     }
   }
 
-  params.onProgress?.(100, 'Publication des résultats terminée !');
+  const estProgramme =
+    Boolean(createRes.activates_at) && new Date(createRes.activates_at).getTime() > Date.now() + 60_000;
+
+  params.onProgress?.(100, estProgramme ? 'Publication programmée avec succès !' : 'Publication des résultats terminée !');
   return {
     success: true,
     batchId,
     cleCampagne: createRes.cle_campagne_norm,
+    activatesAt: createRes.activates_at,
     expiresAt: createRes.expires_at,
-    message: `Résultats publiés (${createRes.total_candidats} candidats · clé ${createRes.cle_campagne_norm}:MATRICULE).`,
+    message: estProgramme
+      ? `Résultats programmés (${createRes.total_candidats} candidats · clé ${createRes.cle_campagne_norm}:MATRICULE).`
+      : `Résultats publiés (${createRes.total_candidats} candidats · clé ${createRes.cle_campagne_norm}:MATRICULE).`,
   };
 }
 

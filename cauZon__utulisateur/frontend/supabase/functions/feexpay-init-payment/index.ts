@@ -722,13 +722,16 @@ serve(async (req: Request) => {
 
       const { data: entryRow } = await supabaseAdmin
         .from("exam_result_entries")
-        .select("id, batch_id, exam_result_batches!inner(id, titre, author_id, est_gratuit, prix_fcfa, status, expires_at)")
+        .select("id, batch_id, exam_result_batches!inner(id, titre, author_id, est_gratuit, prix_fcfa, status, activates_at, expires_at)")
         .eq("id", resultEntryId)
         .maybeSingle();
 
       const batchRow = (entryRow as any)?.exam_result_batches;
       if (!entryRow || !batchRow || batchRow.status !== "active" || new Date(batchRow.expires_at).getTime() <= Date.now()) {
         return json({ success: false, code: "RESULT_EXPIRED", message: "Ce résultat temporaire a expiré ou n'est plus disponible." }, 404);
+      }
+      if (batchRow.activates_at && new Date(batchRow.activates_at).getTime() > Date.now()) {
+        return json({ success: false, code: "RESULT_NOT_YET_ACTIVE", message: "Ce résultat est programmé et n'est pas encore ouvert à la consultation." }, 403);
       }
       if (batchRow.est_gratuit) {
         return json({ success: false, code: "RESULT_FREE", message: "Ce résultat est gratuit : aucun paiement requis." }, 409);

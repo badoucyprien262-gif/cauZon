@@ -266,17 +266,19 @@ serve(async (req: Request) => {
 
       const { data: entry } = await supabaseAdmin
         .from("exam_result_entries")
-        .select("id, photo_r2_key, exam_result_batches!inner(status, expires_at)")
+        .select("id, photo_r2_key, exam_result_batches!inner(status, activates_at, expires_at)")
         .eq("id", entryId)
         .maybeSingle();
 
       const batchInfo = (entry as any)?.exam_result_batches;
+      const nowMs = Date.now();
       if (
         !entry ||
         !entry.photo_r2_key ||
         !batchInfo ||
         batchInfo.status !== "active" ||
-        new Date(batchInfo.expires_at).getTime() <= Date.now()
+        (batchInfo.activates_at && new Date(batchInfo.activates_at).getTime() > nowMs) ||
+        new Date(batchInfo.expires_at).getTime() <= nowMs
       ) {
         return json({ success: false, signedUrl: null }, 200);
       }
@@ -462,7 +464,22 @@ serve(async (req: Request) => {
       }
 
       const now = new Date();
-      const expiresAt = new Date(now.getTime() + dureeJours * 24 * 60 * 60 * 1000);
+      let activatesAt = now;
+      if (body.activates_at !== undefined && body.activates_at !== null && String(body.activates_at).trim() !== "") {
+        const parsedAct = new Date(String(body.activates_at).trim());
+        if (Number.isNaN(parsedAct.getTime())) {
+          return json({ success: false, message: "Date d'activation programmée invalide." }, 400);
+        }
+        if (parsedAct.getTime() < now.getTime() - 15 * 60 * 1000) {
+          return json({ success: false, message: "La date d'activation programmée ne peut pas être dans le passé." }, 400);
+        }
+        if (parsedAct.getTime() > now.getTime() + 365 * 24 * 60 * 60 * 1000) {
+          return json({ success: false, message: "La programmation ne peut pas dépasser 365 jours à l'avance." }, 400);
+        }
+        activatesAt = parsedAct.getTime() < now.getTime() ? now : parsedAct;
+      }
+
+      const expiresAt = new Date(activatesAt.getTime() + dureeJours * 24 * 60 * 60 * 1000);
 
       const { data: batch, error: batchErr } = await supabaseAdmin
         .from("exam_result_batches")
@@ -478,12 +495,13 @@ serve(async (req: Request) => {
           prix_fcfa: estGratuit ? 0 : 200,
           nature_publication: naturePublication,
           duree_jours: dureeJours,
+          activates_at: activatesAt.toISOString(),
           expires_at: expiresAt.toISOString(),
           has_matieres_notes: hasMatieresNotes,
           total_candidats: preparedEntries.length,
           status: "active",
         })
-        .select("id, cle_campagne_norm, expires_at")
+        .select("id, cle_campagne_norm, activates_at, expires_at")
         .single();
 
       if (batchErr || !batch) {
@@ -510,6 +528,7 @@ serve(async (req: Request) => {
         success: true,
         batch_id: batch.id,
         cle_campagne_norm: batch.cle_campagne_norm,
+        activates_at: batch.activates_at,
         expires_at: batch.expires_at,
         total_candidats: preparedEntries.length,
       });

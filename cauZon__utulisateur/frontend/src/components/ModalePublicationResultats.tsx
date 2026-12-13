@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   StyleSheet,
   Text,
@@ -25,7 +25,10 @@ import {
   verifierDisponibiliteCleCampagne,
 } from '../services/serviceResultatsExamens';
 import type {
+  ConfigStatutImport,
   LigneResultatImportee,
+  ModeStatutImport,
+  OperateurComparaisonStatut,
   ResultatAnalyseFichierImport,
 } from '../types/resultatsExamens';
 
@@ -35,14 +38,87 @@ interface ModalePublicationResultatsProps {
   onSuccess: () => void;
 }
 
+interface PalierUi {
+  id: string;
+  operateur: OperateurComparaisonStatut;
+  seuilTxt: string;
+  libelle: string;
+}
+
 const DUREES_RAPIDES = [7, 15, 30, 45];
+const OPERATEURS_STATUT: OperateurComparaisonStatut[] = ['>=', '>', '<=', '<'];
+const DECIMALES_ARRONDI: Array<0 | 1 | 2> = [0, 1, 2];
+
+function creerPaliersParDefaut(): PalierUi[] {
+  return [{ id: 'palier-1', operateur: '>=', seuilTxt: '10', libelle: 'ADMIS' }];
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+function formaterDateChamp(d: Date): string {
+  return `${pad2(d.getDate())}/${pad2(d.getMonth() + 1)}/${d.getFullYear()}`;
+}
+
+function formaterHeureChamp(d: Date): string {
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+function formaterDateHeureFr(d: Date): string {
+  try {
+    return `${d.toLocaleDateString('fr-FR', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+    })} à ${pad2(d.getHours())}h${pad2(d.getMinutes())}`;
+  } catch {
+    return `${formaterDateChamp(d)} à ${formaterHeureChamp(d)}`;
+  }
+}
+
+function parserDateHeureLocale(dateTxt: string, heureTxt: string): Date | null {
+  const dm = String(dateTxt || '').trim().match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  const hm = String(heureTxt || '').trim().match(/^(\d{2}):(\d{2})$/);
+  if (!dm || !hm) return null;
+
+  const day = Number(dm[1]);
+  const month = Number(dm[2]);
+  const year = Number(dm[3]);
+  const hours = Number(hm[1]);
+  const minutes = Number(hm[2]);
+
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hours < 0 || hours > 23 || minutes < 0 || minutes > 59) {
+    return null;
+  }
+
+  const dt = new Date(year, month - 1, day, hours, minutes, 0, 0);
+  if (
+    Number.isNaN(dt.getTime()) ||
+    dt.getFullYear() !== year ||
+    dt.getMonth() !== month - 1 ||
+    dt.getDate() !== day
+  ) {
+    return null;
+  }
+  return dt;
+}
+
+function dateDemainMatin(): Date {
+  const d = new Date();
+  d.setDate(d.getDate() + 1);
+  d.setHours(8, 0, 0, 0);
+  return d;
+}
 
 /**
  * Assistant en 2 étapes orienté utilisateur non technique pour les résultats temporaires :
- * - Étape 1 : Fichier des candidats (.xlsx ou .csv), option "Détails des matières et notes"
- *             (avec complément uniquement si aucune matière/note n'est détectée dans le fichier),
+ * - Étape 1 : Fichier des candidats (.xlsx ou .csv), option "Détails des matières et notes",
+ *             option "Statut / Décision" (désactivée par défaut ; colonne fichier ou règle
+ *             automatique sur moyenne/note avec >, >=, <, <= et arrondi préalable),
  *             Archive des photos (.zip) et Fichier de correspondance photos (.txt) optionnel.
- * - Étape 2 : Résumé lisible, clé libre `PREFIXE-ANNEE:MATRICULE`, durée 1–45 jours,
+ * - Étape 2 : Résumé lisible, clé libre `PREFIXE-ANNEE:MATRICULE`, début d'activation
+ *             (immédiat ou programmé) + durée en jours entiers (1 à 45 j) + dates calculées,
  *             accès Gratuit (0 F) ou Payant (200 F · Commercial +50 F / Bénévole 0 F).
  */
 export default function ModalePublicationResultats({
@@ -62,16 +138,26 @@ export default function ModalePublicationResultats({
   const [fichierTxtPhotos, setFichierTxtPhotos] = useState<{ uri: string; name: string; count: number } | null>(null);
   const [activerMatieresNotes, setActiverMatieresNotes] = useState(false);
 
+  // Option Statut / Décision (DÉSACTIVÉE par défaut => statut = null)
+  const [activerStatut, setActiverStatut] = useState(false);
+  const [modeStatutActif, setModeStatutActif] = useState<'colonne_fichier' | 'regle_moyenne'>('regle_moyenne');
+  const [decimalesArrondi, setDecimalesArrondi] = useState<0 | 1 | 2>(2);
+  const [paliersUi, setPaliersUi] = useState<PalierUi[]>(creerPaliersParDefaut);
+  const [libelleParDefaut, setLibelleParDefaut] = useState('AJOURNÉ');
+
   const [analyseEnCours, setAnalyseEnCours] = useState(false);
   const [analyse, setAnalyse] = useState<ResultatAnalyseFichierImport | null>(null);
   const [lignesFinales, setLignesFinales] = useState<LigneResultatImportee[]>([]);
   const [photosAssociees, setPhotosAssociees] = useState(0);
 
-  // Étape 2 : Configuration finale
+  // Étape 2 : Configuration finale & programmation
   const [titre, setTitre] = useState('');
   const [etablissement, setEtablissement] = useState('');
   const [prefixe, setPrefixe] = useState('');
   const [anneeTxt, setAnneeTxt] = useState(String(new Date().getFullYear()));
+  const [modeActivation, setModeActivation] = useState<'immediat' | 'programme'>('immediat');
+  const [dateActivationTxt, setDateActivationTxt] = useState(() => formaterDateChamp(dateDemainMatin()));
+  const [heureActivationTxt, setHeureActivationTxt] = useState(() => formaterHeureChamp(dateDemainMatin()));
   const [dureeJoursTxt, setDureeJoursTxt] = useState('30');
   const [estGratuit, setEstGratuit] = useState(true);
   const [naturePublication, setNaturePublication] = useState<NaturePublication>('commercial');
@@ -84,14 +170,40 @@ export default function ModalePublicationResultats({
   const [progressionPct, setProgressionPct] = useState(0);
   const [progressionLibelle, setProgressionLibelle] = useState('');
 
+  const analyseReqIdRef = useRef(0);
+
+  const configStatutCourante = useMemo<ConfigStatutImport>(() => {
+    const mode: ModeStatutImport = activerStatut ? modeStatutActif : 'aucun';
+    return {
+      mode,
+      decimalesArrondi,
+      paliers: paliersUi.map((p) => {
+        const parsed = Number(String(p.seuilTxt || '').trim().replace(',', '.'));
+        return {
+          id: p.id,
+          operateur: p.operateur,
+          seuil: Number.isFinite(parsed) && String(p.seuilTxt || '').trim() !== '' ? parsed : NaN,
+          libelle: p.libelle.trim(),
+        };
+      }),
+      libelleParDefaut: libelleParDefaut.trim(),
+    };
+  }, [activerStatut, modeStatutActif, decimalesArrondi, paliersUi, libelleParDefaut]);
+
   useEffect(() => {
     if (!visible) {
+      const demain = dateDemainMatin();
       setEtape(1);
       setFichierCandidats(null);
       setFichierComplementMatieres(null);
       setFichierZip(null);
       setFichierTxtPhotos(null);
       setActiverMatieresNotes(false);
+      setActiverStatut(false);
+      setModeStatutActif('regle_moyenne');
+      setDecimalesArrondi(2);
+      setPaliersUi(creerPaliersParDefaut());
+      setLibelleParDefaut('AJOURNÉ');
       setAnalyse(null);
       setLignesFinales([]);
       setPhotosAssociees(0);
@@ -99,6 +211,9 @@ export default function ModalePublicationResultats({
       setEtablissement('');
       setPrefixe('');
       setAnneeTxt(String(new Date().getFullYear()));
+      setModeActivation('immediat');
+      setDateActivationTxt(formaterDateChamp(demain));
+      setHeureActivationTxt(formaterHeureChamp(demain));
       setDureeJoursTxt('30');
       setEstGratuit(true);
       setNaturePublication('commercial');
@@ -115,8 +230,10 @@ export default function ModalePublicationResultats({
     zipFile: { uri: string; name: string } | null,
     txtFile: { uri: string; name: string; count: number } | null,
     complementFile: { uri: string; name: string } | null,
-    avecMatieresNotes: boolean
+    avecMatieresNotes: boolean,
+    cfgStatut: ConfigStatutImport
   ) => {
+    const reqId = ++analyseReqIdRef.current;
     setAnalyseEnCours(true);
     try {
       const res = await analyserFichierResultats({
@@ -125,7 +242,9 @@ export default function ModalePublicationResultats({
         activerMatieresNotes: avecMatieresNotes,
         complementMatieresUri: complementFile?.uri || null,
         complementMatieresName: complementFile?.name || null,
+        configStatut: cfgStatut,
       });
+      if (reqId !== analyseReqIdRef.current) return;
       setAnalyse(res);
 
       let lignes = res.lignesValides;
@@ -138,6 +257,7 @@ export default function ModalePublicationResultats({
           mapTxt = parsedTxt.map;
         }
         const zipRes = await associerZipPhotosAuxLignes(zipFile.uri, lignes, mapTxt);
+        if (reqId !== analyseReqIdRef.current) return;
         lignes = zipRes.lignesMisesAJour;
         matched = zipRes.photosAssocieesCount;
       }
@@ -145,9 +265,28 @@ export default function ModalePublicationResultats({
       setLignesFinales(lignes);
       setPhotosAssociees(matched);
     } finally {
-      setAnalyseEnCours(false);
+      if (reqId === analyseReqIdRef.current) {
+        setAnalyseEnCours(false);
+      }
     }
   };
+
+  // Ré-analyse débouncée quand le posteur ajuste les règles de statut sur un fichier déjà chargé
+  useEffect(() => {
+    if (!visible || !fichierCandidats) return;
+    const timer = setTimeout(() => {
+      void executerAnalyse(
+        fichierCandidats,
+        fichierZip,
+        fichierTxtPhotos,
+        fichierComplementMatieres,
+        activerMatieresNotes,
+        configStatutCourante
+      );
+    }, 260);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [configStatutCourante]);
 
   const choisirFichierCandidats = async () => {
     try {
@@ -171,7 +310,7 @@ export default function ModalePublicationResultats({
       const next = { uri: asset.uri, name };
       setFichierCandidats(next);
       setFichierComplementMatieres(null);
-      await executerAnalyse(next, fichierZip, fichierTxtPhotos, null, activerMatieresNotes);
+      await executerAnalyse(next, fichierZip, fichierTxtPhotos, null, activerMatieresNotes, configStatutCourante);
     } catch (err: any) {
       afficherToast(err?.message || 'Impossible de sélectionner ce fichier.', 'Erreur', 'erreur');
     }
@@ -199,7 +338,14 @@ export default function ModalePublicationResultats({
       const nextComp = { uri: asset.uri, name };
       setFichierComplementMatieres(nextComp);
       if (fichierCandidats) {
-        await executerAnalyse(fichierCandidats, fichierZip, fichierTxtPhotos, nextComp, activerMatieresNotes);
+        await executerAnalyse(
+          fichierCandidats,
+          fichierZip,
+          fichierTxtPhotos,
+          nextComp,
+          activerMatieresNotes,
+          configStatutCourante
+        );
       }
     } catch (err: any) {
       afficherToast(err?.message || 'Impossible de lire ce fichier complémentaire.', 'Erreur', 'erreur');
@@ -227,7 +373,8 @@ export default function ModalePublicationResultats({
           nextZip,
           fichierTxtPhotos,
           fichierComplementMatieres,
-          activerMatieresNotes
+          activerMatieresNotes,
+          configStatutCourante
         );
       }
     } catch (err: any) {
@@ -257,7 +404,8 @@ export default function ModalePublicationResultats({
           fichierZip,
           nextTxt,
           fichierComplementMatieres,
-          activerMatieresNotes
+          activerMatieresNotes,
+          configStatutCourante
         );
       }
     } catch (err: any) {
@@ -270,16 +418,117 @@ export default function ModalePublicationResultats({
     const nextComp = val ? fichierComplementMatieres : null;
     if (!val) setFichierComplementMatieres(null);
     if (fichierCandidats) {
-      await executerAnalyse(fichierCandidats, fichierZip, fichierTxtPhotos, nextComp, val);
+      await executerAnalyse(
+        fichierCandidats,
+        fichierZip,
+        fichierTxtPhotos,
+        nextComp,
+        val,
+        configStatutCourante
+      );
     }
   };
 
+  const ajouterPalierStatut = () => {
+    if (paliersUi.length >= 6) return;
+    setPaliersUi((prev) => [
+      ...prev,
+      {
+        id: `palier-${Date.now()}-${prev.length + 1}`,
+        operateur: '>=',
+        seuilTxt: '12',
+        libelle: '',
+      },
+    ]);
+  };
+
+  const modifierPalierStatut = (id: string, patch: Partial<PalierUi>) => {
+    setPaliersUi((prev) => prev.map((p) => (p.id === id ? { ...p, ...patch } : p)));
+  };
+
+  const supprimerPalierStatut = (id: string) => {
+    setPaliersUi((prev) => (prev.length <= 1 ? prev : prev.filter((p) => p.id !== id)));
+  };
+
+  const appliquerRaccourciProgrammation = (type: 'plus1h' | 'demain8h' | 'dans2j') => {
+    const d = new Date();
+    if (type === 'plus1h') {
+      d.setHours(d.getHours() + 1, 0, 0, 0);
+    } else if (type === 'demain8h') {
+      d.setDate(d.getDate() + 1);
+      d.setHours(8, 0, 0, 0);
+    } else {
+      d.setDate(d.getDate() + 2);
+      d.setHours(8, 0, 0, 0);
+    }
+    setDateActivationTxt(formaterDateChamp(d));
+    setHeureActivationTxt(formaterHeureChamp(d));
+  };
+
   const anneeNum = Number(anneeTxt.replace(/[^\d]/g, '').slice(0, 4));
-  const dureeJoursNum = Math.min(45, Math.max(1, Math.floor(Number(dureeJoursTxt) || 0)));
+  const dureeJoursBrute = Number(dureeJoursTxt);
+  const dureeJoursValide = Number.isInteger(dureeJoursBrute) && dureeJoursBrute >= 1 && dureeJoursBrute <= 45;
+  const dureeJoursNum = Math.min(45, Math.max(1, Math.floor(dureeJoursBrute || 0)));
+
   const cleApercu = useMemo(
     () => construireCleCampagneNormalisee(prefixe, anneeNum),
     [prefixe, anneeNum]
   );
+
+  // Validation de la fenêtre d'activation (immédiate ou programmée) et calcul exact de fin
+  const validationProgrammation = useMemo(() => {
+    const now = new Date();
+    if (modeActivation === 'immediat') {
+      const fin = new Date(now.getTime() + dureeJoursNum * 24 * 60 * 60 * 1000);
+      return {
+        valide: true,
+        erreur: null as string | null,
+        debut: now,
+        fin,
+        activatesAtIso: null as string | null,
+      };
+    }
+
+    const parsed = parserDateHeureLocale(dateActivationTxt, heureActivationTxt);
+    if (!parsed) {
+      return {
+        valide: false,
+        erreur: 'Saisissez une date (JJ/MM/AAAA) et une heure (HH:MM) valides.',
+        debut: null as Date | null,
+        fin: null as Date | null,
+        activatesAtIso: null as string | null,
+      };
+    }
+
+    if (parsed.getTime() <= now.getTime() + 60_000) {
+      return {
+        valide: false,
+        erreur: 'La date et l’heure programmées doivent être dans le futur (au moins +2 min).',
+        debut: parsed,
+        fin: null as Date | null,
+        activatesAtIso: null as string | null,
+      };
+    }
+
+    if (parsed.getTime() > now.getTime() + 365 * 24 * 60 * 60 * 1000) {
+      return {
+        valide: false,
+        erreur: 'La programmation ne peut pas dépasser 365 jours à l’avance.',
+        debut: parsed,
+        fin: null as Date | null,
+        activatesAtIso: null as string | null,
+      };
+    }
+
+    const fin = new Date(parsed.getTime() + dureeJoursNum * 24 * 60 * 60 * 1000);
+    return {
+      valide: true,
+      erreur: null as string | null,
+      debut: parsed,
+      fin,
+      activatesAtIso: parsed.toISOString(),
+    };
+  }, [modeActivation, dateActivationTxt, heureActivationTxt, dureeJoursNum]);
 
   // Vérification de disponibilité de PREFIXE-ANNEE à l'étape 2
   useEffect(() => {
@@ -310,7 +559,7 @@ export default function ModalePublicationResultats({
   const libelleEtatMatieresNotes = useMemo(() => {
     if (!activerMatieresNotes) {
       return analyse?.colonnesIgnoreesModeSimple
-        ? 'Désactivée (colonnes de notes/moyenne ignorées)'
+        ? 'Désactivée (colonnes de notes ignorées)'
         : 'Désactivée (publication simple)';
     }
     if (analyse && analyse.matieresDetecteesCount > 0) {
@@ -327,6 +576,24 @@ export default function ModalePublicationResultats({
     return 'Activée · en attente de matières et notes';
   }, [activerMatieresNotes, analyse]);
 
+  const libelleEtatStatut = useMemo(() => {
+    if (!activerStatut) return 'Désactivé (aucun statut publié)';
+    const rep = analyse?.repartitionStatuts || {};
+    const entries = Object.entries(rep);
+    const resumeRep = entries.length > 0 ? entries.map(([k, v]) => `${k} : ${v}`).join(' · ') : '';
+
+    if (modeStatutActif === 'colonne_fichier') {
+      return resumeRep ? `Colonne fichier (${resumeRep})` : 'Colonne du fichier (STATUT / DECISION)';
+    }
+    const src =
+      analyse?.sourceMoyennePourStatut === 'moyenne_matieres'
+        ? 'moyenne des notes'
+        : 'colonne MOYENNE';
+    return resumeRep
+      ? `Automatique sur ${src} · arrondi ${decimalesArrondi} déc. (${resumeRep})`
+      : `Automatique sur ${src} · arrondi ${decimalesArrondi} déc.`;
+  }, [activerStatut, modeStatutActif, decimalesArrondi, analyse]);
+
   const peutPasserEtape2 = Boolean(analyse?.ok && lignesFinales.length > 0 && !analyseEnCours);
   const peutPublier = Boolean(
     peutPasserEtape2 &&
@@ -334,8 +601,8 @@ export default function ModalePublicationResultats({
       cleApercu.length >= 7 &&
       anneeNum >= 2000 &&
       anneeNum <= 2100 &&
-      Number(dureeJoursTxt) >= 1 &&
-      Number(dureeJoursTxt) <= 45 &&
+      dureeJoursValide &&
+      validationProgrammation.valide &&
       cleDisponible !== false &&
       !verifCleEnCours &&
       !publicationEnCours
@@ -345,9 +612,12 @@ export default function ModalePublicationResultats({
     if (!peutPublier || !analyse) return;
     setPublicationEnCours(true);
     setProgressionPct(5);
-    setProgressionLibelle('Préparation de la publication temporaire…');
+    setProgressionLibelle(
+      modeActivation === 'programme'
+        ? 'Préparation de la publication programmée…'
+        : 'Préparation de la publication temporaire…'
+    );
 
-    // Strictement piloté par l'interrupteur choisi par le posteur
     const hasMatieresNotesFinal = Boolean(activerMatieresNotes);
 
     const res = await publierLotResultatsPosteur({
@@ -356,6 +626,7 @@ export default function ModalePublicationResultats({
       prefixe,
       annee: anneeNum,
       dureeJours: dureeJoursNum,
+      activatesAt: validationProgrammation.activatesAtIso,
       estGratuit,
       naturePublication: estGratuit ? 'benevole' : naturePublication,
       hasMatieresNotes: hasMatieresNotesFinal,
@@ -373,7 +644,11 @@ export default function ModalePublicationResultats({
       return;
     }
 
-    afficherToast(res.message, 'Résultats publiés', 'succes');
+    afficherToast(
+      res.message,
+      modeActivation === 'programme' ? 'Résultats programmés' : 'Résultats publiés',
+      'succes'
+    );
     onSuccess();
     onClose();
   };
@@ -388,7 +663,7 @@ export default function ModalePublicationResultats({
                 Publication de résultats · Étape {etape} / 2
               </Text>
               <Text style={styles.headerTitle}>
-                {etape === 1 ? 'Choisir vos fichiers' : 'Réglages & mise en ligne'}
+                {etape === 1 ? 'Choisir vos fichiers & options' : 'Programmation & mise en ligne'}
               </Text>
             </View>
             {!publicationEnCours && (
@@ -406,10 +681,10 @@ export default function ModalePublicationResultats({
                   <Text style={styles.infoBoxTitle}>Comment préparer votre fichier Excel</Text>
                   <Text style={styles.infoBoxTxt}>
                     • Colonnes indispensables : <Text style={styles.bold}>MATRICULE</Text> et{' '}
-                    <Text style={styles.bold}>NOM ET PRENOMS</Text> (l'ordre n'a pas d'importance).
-                    {'\n'}• Colonnes facultatives : <Text style={styles.bold}>STATUT / DECISION</Text>,{' '}
-                    <Text style={styles.bold}>MOYENNE</Text> et les colonnes de matières (ex. Maths, Français…).
-                    {'\n'}• Si votre classeur Excel contient plusieurs onglets (ex. Résultats, Matières, Photos), cauZon repère automatiquement la bonne feuille.
+                    <Text style={styles.bold}>NOM ET PRENOMS</Text> (ordre libre).
+                    {'\n'}• Colonnes facultatives : <Text style={styles.bold}>MOYENNE</Text>,{' '}
+                    <Text style={styles.bold}>STATUT / DECISION</Text> et les colonnes de matières (ex. Maths, Français…).
+                    {'\n'}• Les classeurs multi-onglets (ex. Résultats, Matières, Photos) sont détectés automatiquement.
                   </Text>
                 </View>
 
@@ -436,7 +711,7 @@ export default function ModalePublicationResultats({
                     <Text style={styles.toggleSub}>
                       {activerMatieresNotes
                         ? 'Activée : cauZon lit les notes par matière sur votre fichier (chaque matière doit avoir une note numérique).'
-                        : 'Désactivée : seules l’identité et la décision sont publiées ; d’éventuelles colonnes de notes ou moyenne sont ignorées sans bloquer.'}
+                        : 'Désactivée : seules les infos simples sont publiées ; d’éventuelles colonnes de notes sont ignorées sans bloquer.'}
                     </Text>
                   </View>
                   <Switch
@@ -475,7 +750,8 @@ export default function ModalePublicationResultats({
                               fichierZip,
                               fichierTxtPhotos,
                               null,
-                              activerMatieresNotes
+                              activerMatieresNotes,
+                              configStatutCourante
                             );
                           }
                         }}
@@ -486,7 +762,168 @@ export default function ModalePublicationResultats({
                   </TouchableOpacity>
                 )}
 
-                {/* 3. Archive des photos (.zip) — optionnel */}
+                {/* 3. Option Statut / Décision (DÉSACTIVÉE par défaut pour compositions simples) */}
+                <View style={styles.optionCard}>
+                  <View style={styles.toggleRowInner}>
+                    <View style={{ flex: 1, paddingRight: 10 }}>
+                      <Text style={styles.toggleTitle}>Statut / Décision (optionnel)</Text>
+                      <Text style={styles.toggleSub}>
+                        {activerStatut
+                          ? 'Activé : attribue un statut depuis le fichier ou par règle automatique sur la moyenne.'
+                          : 'Désactivé par défaut : aucun statut (ADMIS / AJOURNÉ) n’est affiché, idéal pour les compositions simples.'}
+                      </Text>
+                    </View>
+                    <Switch
+                      value={activerStatut}
+                      onValueChange={setActiverStatut}
+                      trackColor={{ false: couleurs.bordure, true: '#6B1124' }}
+                      thumbColor="#FFFFFF"
+                    />
+                  </View>
+
+                  {activerStatut && (
+                    <View style={styles.statutConfigWrap}>
+                      <View style={styles.twoCols}>
+                        <TouchableOpacity
+                          style={[
+                            styles.miniModeBtn,
+                            modeStatutActif === 'colonne_fichier' && styles.miniModeBtnActive,
+                          ]}
+                          onPress={() => setModeStatutActif('colonne_fichier')}
+                        >
+                          <Text
+                            style={[
+                              styles.miniModeTxt,
+                              modeStatutActif === 'colonne_fichier' && styles.miniModeTxtActive,
+                            ]}
+                          >
+                            Colonne du fichier
+                          </Text>
+                          <Text style={styles.miniModeSub}>Lit STATUT / DECISION</Text>
+                        </TouchableOpacity>
+
+                        <TouchableOpacity
+                          style={[
+                            styles.miniModeBtn,
+                            modeStatutActif === 'regle_moyenne' && styles.miniModeBtnActive,
+                          ]}
+                          onPress={() => setModeStatutActif('regle_moyenne')}
+                        >
+                          <Text
+                            style={[
+                              styles.miniModeTxt,
+                              modeStatutActif === 'regle_moyenne' && styles.miniModeTxtActive,
+                            ]}
+                          >
+                            Règle automatique
+                          </Text>
+                          <Text style={styles.miniModeSub}>Calculé sur la moyenne</Text>
+                        </TouchableOpacity>
+                      </View>
+
+                      {modeStatutActif === 'regle_moyenne' && (
+                        <View style={styles.regleBox}>
+                          {/* Arrondi commercial préalable */}
+                          <View style={styles.fieldGroup}>
+                            <Text style={styles.smallLabel}>Arrondi des décimales avant comparaison</Text>
+                            <View style={styles.pillsRow}>
+                              {DECIMALES_ARRONDI.map((dec) => {
+                                const active = decimalesArrondi === dec;
+                                return (
+                                  <TouchableOpacity
+                                    key={dec}
+                                    style={[styles.smallPill, active && styles.pillBtnActive]}
+                                    onPress={() => setDecimalesArrondi(dec)}
+                                  >
+                                    <Text style={[styles.smallPillTxt, active && styles.pillBtnTxtActive]}>
+                                      {dec === 0 ? 'Entier (0 déc.)' : `${dec} décimale${dec > 1 ? 's' : ''}`}
+                                    </Text>
+                                  </TouchableOpacity>
+                                );
+                              })}
+                            </View>
+                          </View>
+
+                          {/* Paliers ordonnés (>, >=, <, <=) */}
+                          <View style={styles.fieldGroup}>
+                            <Text style={styles.smallLabel}>
+                              Paliers évalués dans l'ordre (le 1er qui correspond s'applique)
+                            </Text>
+                            {paliersUi.map((palier, idx) => (
+                              <View key={palier.id} style={styles.palierCard}>
+                                <View style={styles.palierTopRow}>
+                                  <Text style={styles.palierIndex}>Palier {idx + 1}</Text>
+                                  <View style={styles.opsRow}>
+                                    {OPERATEURS_STATUT.map((op) => {
+                                      const active = palier.operateur === op;
+                                      return (
+                                        <TouchableOpacity
+                                          key={op}
+                                          style={[styles.opBtn, active && styles.opBtnActive]}
+                                          onPress={() => modifierPalierStatut(palier.id, { operateur: op })}
+                                        >
+                                          <Text style={[styles.opBtnTxt, active && styles.opBtnTxtActive]}>{op}</Text>
+                                        </TouchableOpacity>
+                                      );
+                                    })}
+                                  </View>
+                                  {paliersUi.length > 1 && (
+                                    <TouchableOpacity onPress={() => supprimerPalierStatut(palier.id)}>
+                                      <Ionicons name="trash-outline" size={16} color="#DC2626" />
+                                    </TouchableOpacity>
+                                  )}
+                                </View>
+
+                                <View style={styles.twoCols}>
+                                  <TextInput
+                                    style={[styles.inputCompact, { flex: 0.7 }]}
+                                    value={palier.seuilTxt}
+                                    onChangeText={(t) =>
+                                      modifierPalierStatut(palier.id, {
+                                        seuilTxt: t.replace(/[^0-9.,]/g, '').slice(0, 7),
+                                      })
+                                    }
+                                    keyboardType="decimal-pad"
+                                    placeholder="Seuil (ex. 10)"
+                                    placeholderTextColor={couleurs.texteSecondaire}
+                                  />
+                                  <TextInput
+                                    style={[styles.inputCompact, { flex: 1.3 }]}
+                                    value={palier.libelle}
+                                    onChangeText={(t) => modifierPalierStatut(palier.id, { libelle: t })}
+                                    placeholder="Statut (ex. ADMIS, BIEN…)"
+                                    placeholderTextColor={couleurs.texteSecondaire}
+                                  />
+                                </View>
+                              </View>
+                            ))}
+
+                            {paliersUi.length < 6 && (
+                              <TouchableOpacity style={styles.addPalierBtn} onPress={ajouterPalierStatut}>
+                                <Ionicons name="add-circle-outline" size={16} color={couleurs.primaire} />
+                                <Text style={styles.addPalierTxt}>Ajouter un palier (ex. Mention)</Text>
+                              </TouchableOpacity>
+                            )}
+                          </View>
+
+                          {/* Libellé par défaut si aucun palier ne correspond */}
+                          <View style={styles.fieldGroup}>
+                            <Text style={styles.smallLabel}>Sinon (statut par défaut, optionnel)</Text>
+                            <TextInput
+                              style={styles.inputCompact}
+                              value={libelleParDefaut}
+                              onChangeText={setLibelleParDefaut}
+                              placeholder="Ex. AJOURNÉ (laisser vide si aucun)"
+                              placeholderTextColor={couleurs.texteSecondaire}
+                            />
+                          </View>
+                        </View>
+                      )}
+                    </View>
+                  )}
+                </View>
+
+                {/* 4. Archive des photos (.zip) — optionnel */}
                 <TouchableOpacity style={styles.pickerBtnSecondary} onPress={choisirArchivePhotosZip} activeOpacity={0.85}>
                   <Ionicons name="images-outline" size={22} color={couleurs.primaire} />
                   <View style={{ flex: 1 }}>
@@ -508,7 +945,8 @@ export default function ModalePublicationResultats({
                             null,
                             null,
                             fichierComplementMatieres,
-                            activerMatieresNotes
+                            activerMatieresNotes,
+                            configStatutCourante
                           );
                         }
                       }}
@@ -518,7 +956,7 @@ export default function ModalePublicationResultats({
                   ) : null}
                 </TouchableOpacity>
 
-                {/* 4. Fichier de correspondance photos (.txt) — optionnel */}
+                {/* 5. Fichier de correspondance photos (.txt) — optionnel */}
                 {fichierZip && (
                   <TouchableOpacity
                     style={styles.pickerBtnSecondary}
@@ -546,7 +984,8 @@ export default function ModalePublicationResultats({
                               fichierZip,
                               null,
                               fichierComplementMatieres,
-                              activerMatieresNotes
+                              activerMatieresNotes,
+                              configStatutCourante
                             );
                           }
                         }}
@@ -597,11 +1036,16 @@ export default function ModalePublicationResultats({
                         <Text style={styles.summaryLine}>
                           • Détails des matières et notes : <Text style={styles.bold}>{libelleEtatMatieresNotes}</Text>
                         </Text>
-                        {analyse.colonnesDetectees.statut && (
-                          <Text style={styles.summaryLine}>
-                            • Décision / Statut : <Text style={styles.bold}>Inclus</Text>
-                          </Text>
-                        )}
+                        <Text style={styles.summaryLine}>
+                          • Statut / Décision : <Text style={styles.bold}>{libelleEtatStatut}</Text>
+                        </Text>
+                        {activerStatut &&
+                          modeStatutActif === 'regle_moyenne' &&
+                          (analyse.candidatsSansMoyennePourStatut || 0) > 0 && (
+                            <Text style={styles.summaryWarn}>
+                              • Note : {analyse.candidatsSansMoyennePourStatut} candidat(s) sans moyenne numérique (statut laissé vide).
+                            </Text>
+                          )}
                       </View>
                     )}
 
@@ -618,7 +1062,7 @@ export default function ModalePublicationResultats({
                   disabled={!peutPasserEtape2}
                   onPress={() => setEtape(2)}
                 >
-                  <Text style={styles.btnPrimaryTxt}>Continuer vers les réglages finaux</Text>
+                  <Text style={styles.btnPrimaryTxt}>Continuer vers la programmation</Text>
                   <Ionicons name="arrow-forward" size={16} color="#FAF6EB" />
                 </TouchableOpacity>
               </View>
@@ -634,6 +1078,9 @@ export default function ModalePublicationResultats({
                   </Text>
                   <Text style={styles.summaryLine}>
                     • Détails des matières et notes : <Text style={styles.bold}>{libelleEtatMatieresNotes}</Text>
+                  </Text>
+                  <Text style={styles.summaryLine}>
+                    • Statut / Décision : <Text style={styles.bold}>{libelleEtatStatut}</Text>
                   </Text>
                 </View>
 
@@ -705,9 +1152,98 @@ export default function ModalePublicationResultats({
                   ) : null}
                 </View>
 
-                {/* Durée de validité (1 à 45 jours max) */}
+                {/* Début d'activation : Immédiat ou Programmé */}
                 <View style={styles.fieldGroup}>
-                  <Text style={styles.label}>Durée de disponibilité avant suppression automatique (45 jours max) *</Text>
+                  <Text style={styles.label}>Début de disponibilité *</Text>
+                  <View style={styles.twoCols}>
+                    <TouchableOpacity
+                      style={[styles.choiceCard, modeActivation === 'immediat' && styles.choiceCardActive]}
+                      onPress={() => setModeActivation('immediat')}
+                      disabled={publicationEnCours}
+                    >
+                      <Text style={[styles.choiceTitle, modeActivation === 'immediat' && styles.choiceTitleActive]}>
+                        Maintenant
+                      </Text>
+                      <Text style={styles.choiceSub}>Activation immédiate</Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={[styles.choiceCard, modeActivation === 'programme' && styles.choiceCardActive]}
+                      onPress={() => setModeActivation('programme')}
+                      disabled={publicationEnCours}
+                    >
+                      <Text style={[styles.choiceTitle, modeActivation === 'programme' && styles.choiceTitleActive]}>
+                        Programmer
+                      </Text>
+                      <Text style={styles.choiceSub}>Date & heure d'ouverture</Text>
+                    </TouchableOpacity>
+                  </View>
+
+                  {modeActivation === 'programme' && (
+                    <View style={styles.scheduleBox}>
+                      <View style={styles.pillsRow}>
+                        <TouchableOpacity
+                          style={styles.smallPill}
+                          onPress={() => appliquerRaccourciProgrammation('plus1h')}
+                          disabled={publicationEnCours}
+                        >
+                          <Text style={styles.smallPillTxt}>+1 heure</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={styles.smallPill}
+                          onPress={() => appliquerRaccourciProgrammation('demain8h')}
+                          disabled={publicationEnCours}
+                        >
+                          <Text style={styles.smallPillTxt}>Demain 08h00</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={styles.smallPill}
+                          onPress={() => appliquerRaccourciProgrammation('dans2j')}
+                          disabled={publicationEnCours}
+                        >
+                          <Text style={styles.smallPillTxt}>Dans 2 jours</Text>
+                        </TouchableOpacity>
+                      </View>
+
+                      <View style={styles.twoCols}>
+                        <View style={{ flex: 1.2 }}>
+                          <Text style={styles.smallLabel}>Date d'activation (JJ/MM/AAAA)</Text>
+                          <TextInput
+                            style={styles.inputCompact}
+                            value={dateActivationTxt}
+                            onChangeText={(t) => setDateActivationTxt(t.replace(/[^0-9/]/g, '').slice(0, 10))}
+                            placeholder="15/07/2026"
+                            placeholderTextColor={couleurs.texteSecondaire}
+                            keyboardType="numbers-and-punctuation"
+                            editable={!publicationEnCours}
+                          />
+                        </View>
+                        <View style={{ flex: 0.8 }}>
+                          <Text style={styles.smallLabel}>Heure (HH:MM)</Text>
+                          <TextInput
+                            style={styles.inputCompact}
+                            value={heureActivationTxt}
+                            onChangeText={(t) => setHeureActivationTxt(t.replace(/[^0-9:]/g, '').slice(0, 5))}
+                            placeholder="08:00"
+                            placeholderTextColor={couleurs.texteSecondaire}
+                            keyboardType="numbers-and-punctuation"
+                            editable={!publicationEnCours}
+                          />
+                        </View>
+                      </View>
+
+                      {validationProgrammation.erreur ? (
+                        <Text style={styles.reportErrTxt}>{validationProgrammation.erreur}</Text>
+                      ) : null}
+                    </View>
+                  )}
+                </View>
+
+                {/* Durée de validité en jours entiers (1 à 45 jours max à partir de l'activation) */}
+                <View style={styles.fieldGroup}>
+                  <Text style={styles.label}>
+                    Durée en jours entiers à partir de l'activation (1 à 45 jours max) *
+                  </Text>
                   <View style={styles.pillsRow}>
                     {DUREES_RAPIDES.map((d) => {
                       const active = Number(dureeJoursTxt) === d;
@@ -733,6 +1269,26 @@ export default function ModalePublicationResultats({
                       editable={!publicationEnCours}
                     />
                   </View>
+
+                  {validationProgrammation.valide && validationProgrammation.debut && validationProgrammation.fin && (
+                    <View style={styles.windowPreviewBox}>
+                      <Text style={styles.windowPreviewLine}>
+                        • Début :{' '}
+                        <Text style={styles.bold}>
+                          {modeActivation === 'immediat'
+                            ? 'Immédiat (dès la publication)'
+                            : formaterDateHeureFr(validationProgrammation.debut)}
+                        </Text>
+                      </Text>
+                      <Text style={styles.windowPreviewLine}>
+                        • Fin automatique :{' '}
+                        <Text style={styles.bold}>
+                          {formaterDateHeureFr(validationProgrammation.fin)}
+                        </Text>{' '}
+                        ({dureeJoursNum} jour{dureeJoursNum > 1 ? 's' : ''})
+                      </Text>
+                    </View>
+                  )}
                 </View>
 
                 {/* Gratuit vs Payant (200 FCFA) */}
@@ -829,8 +1385,16 @@ export default function ModalePublicationResultats({
                       <ActivityIndicator size="small" color="#FAF6EB" />
                     ) : (
                       <>
-                        <Ionicons name="checkmark-circle-outline" size={17} color="#FAF6EB" />
-                        <Text style={styles.btnPrimaryTxt}>Publier ({lignesFinales.length})</Text>
+                        <Ionicons
+                          name={modeActivation === 'programme' ? 'calendar-outline' : 'checkmark-circle-outline'}
+                          size={17}
+                          color="#FAF6EB"
+                        />
+                        <Text style={styles.btnPrimaryTxt}>
+                          {modeActivation === 'programme'
+                            ? `Programmer (${lignesFinales.length})`
+                            : `Publier (${lignesFinales.length})`}
+                        </Text>
                       </>
                     )}
                   </TouchableOpacity>
@@ -959,6 +1523,18 @@ const getStyles = (c: any) =>
       borderWidth: 1,
       borderColor: c.bordure,
     },
+    optionCard: {
+      backgroundColor: c.fondCarte,
+      borderRadius: 14,
+      padding: 13,
+      borderWidth: 1,
+      borderColor: c.bordure,
+      gap: 12,
+    },
+    toggleRowInner: {
+      flexDirection: 'row',
+      alignItems: 'center',
+    },
     toggleTitle: {
       fontSize: 13,
       fontWeight: '800',
@@ -968,6 +1544,154 @@ const getStyles = (c: any) =>
       fontSize: 11.5,
       color: c.texteSecondaire,
       marginTop: 2,
+      lineHeight: 16,
+    },
+    statutConfigWrap: {
+      gap: 10,
+      paddingTop: 6,
+      borderTopWidth: 1,
+      borderTopColor: c.bordure,
+    },
+    miniModeBtn: {
+      flex: 1,
+      borderRadius: 11,
+      padding: 10,
+      borderWidth: 1,
+      borderColor: c.bordure,
+      backgroundColor: c.fond,
+      gap: 2,
+    },
+    miniModeBtnActive: {
+      borderColor: '#6B1124',
+      backgroundColor: c.estSombre ? 'rgba(107,17,36,0.24)' : 'rgba(107,17,36,0.07)',
+    },
+    miniModeTxt: {
+      fontSize: 12,
+      fontWeight: '800',
+      color: c.texte,
+    },
+    miniModeTxtActive: {
+      color: c.primaire,
+    },
+    miniModeSub: {
+      fontSize: 10.5,
+      color: c.texteSecondaire,
+    },
+    regleBox: {
+      gap: 10,
+      backgroundColor: c.fond,
+      borderRadius: 12,
+      padding: 11,
+      borderWidth: 1,
+      borderColor: c.bordure,
+    },
+    smallLabel: {
+      fontSize: 11,
+      fontWeight: '700',
+      color: c.texteSecondaire,
+    },
+    smallPill: {
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      borderRadius: 8,
+      backgroundColor: c.fondCarte,
+      borderWidth: 1,
+      borderColor: c.bordure,
+    },
+    smallPillTxt: {
+      fontSize: 11.5,
+      fontWeight: '700',
+      color: c.texte,
+    },
+    palierCard: {
+      backgroundColor: c.fondCarte,
+      borderRadius: 10,
+      padding: 10,
+      borderWidth: 1,
+      borderColor: c.bordure,
+      gap: 8,
+    },
+    palierTopRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 6,
+    },
+    palierIndex: {
+      fontSize: 11,
+      fontWeight: '800',
+      color: c.primaire,
+    },
+    opsRow: {
+      flexDirection: 'row',
+      gap: 5,
+      flex: 1,
+      justifyContent: 'flex-end',
+    },
+    opBtn: {
+      paddingHorizontal: 9,
+      paddingVertical: 4,
+      borderRadius: 7,
+      backgroundColor: c.fond,
+      borderWidth: 1,
+      borderColor: c.bordure,
+    },
+    opBtnActive: {
+      backgroundColor: '#6B1124',
+      borderColor: '#6B1124',
+    },
+    opBtnTxt: {
+      fontSize: 12,
+      fontWeight: '800',
+      color: c.texte,
+    },
+    opBtnTxtActive: {
+      color: '#FAF6EB',
+    },
+    inputCompact: {
+      backgroundColor: c.fondCarte,
+      borderWidth: 1,
+      borderColor: c.bordure,
+      borderRadius: 10,
+      paddingHorizontal: 10,
+      paddingVertical: 8,
+      fontSize: 12.5,
+      color: c.texte,
+    },
+    addPalierBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      paddingVertical: 6,
+    },
+    addPalierTxt: {
+      fontSize: 12,
+      fontWeight: '800',
+      color: c.primaire,
+    },
+    scheduleBox: {
+      marginTop: 6,
+      backgroundColor: c.fondCarte,
+      borderRadius: 12,
+      padding: 12,
+      borderWidth: 1,
+      borderColor: c.bordure,
+      gap: 10,
+    },
+    windowPreviewBox: {
+      marginTop: 6,
+      backgroundColor: c.fondCarte,
+      borderRadius: 11,
+      padding: 10,
+      borderWidth: 1,
+      borderColor: c.bordure,
+      borderLeftWidth: 3,
+      borderLeftColor: '#6B1124',
+      gap: 3,
+    },
+    windowPreviewLine: {
+      fontSize: 11.5,
+      color: c.texteSecondaire,
       lineHeight: 16,
     },
     loadingRow: {
@@ -1010,6 +1734,12 @@ const getStyles = (c: any) =>
       fontSize: 12,
       color: c.texteSecondaire,
       lineHeight: 17,
+    },
+    summaryWarn: {
+      fontSize: 11.5,
+      color: '#D97706',
+      fontWeight: '700',
+      lineHeight: 16,
     },
     recapFinalBox: {
       backgroundColor: c.fondCarte,

@@ -12,8 +12,15 @@
 //                      (colonnes par matière OU paire MATIERES/NOTES) puis feuilles annexes,
 //                      valide la règle mutuelle obligatoire + valeurs numériques propres ;
 //                      ne demande un fichier complémentaire que si rien n'est détecté.
-//       * DÉSACTIVÉE : ignore proprement les colonnes matières/notes/moyenne présentes
-//                      sans jamais bloquer le posteur.
+//       * DÉSACTIVÉE : matieresNotes = null ; n'échoue jamais si le fichier contient
+//                      des notes ou une moyenne.
+//   - Option "Statut / Décision" (DÉSACTIVÉE PAR DÉFAUT => statut = null) :
+//       * 'aucun'           : statut = null (compositions simples)
+//       * 'colonne_fichier' : lit la colonne STATUT / DECISION
+//       * 'regle_moyenne'   : évalue les paliers ordonnés (>, >=, <, <=) après
+//                             arrondi commercial exact à 0, 1 ou 2 décimales ;
+//                             extrait la moyenne numérique même en mode simple
+//                             (tout en gardant matieresNotes = null).
 //   - Photos (.zip) : association auto par matricule (sous-dossiers tolérés) +
 //     fichier .txt optionnel (`MATRICULE = NOM_FICHIER` ou `MATRICULE:NOM_FICHIER`)
 //     + repli silhouette grisée par défaut.
@@ -23,13 +30,22 @@ import { Platform } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
 import { normaliserSegmentCle } from './serviceResultatsExamens';
 import type {
+  ConfigStatutImport,
   ErreurImportResultat,
   LigneResultatImportee,
   MatiereNoteItem,
+  OperateurComparaisonStatut,
   ResultatAnalyseFichierImport,
 } from '../types/resultatsExamens';
 
 const MAX_PHOTO_BYTES = 2 * 1024 * 1024;
+
+const DEFAULT_CONFIG_STATUT: ConfigStatutImport = {
+  mode: 'aucun',
+  decimalesArrondi: 2,
+  paliers: [],
+  libelleParDefaut: '',
+};
 
 function normaliserEntete(raw: string): string {
   return String(raw || '')
@@ -230,7 +246,104 @@ function decouperListeCellule(val: string): string[] {
 }
 
 /**
- * Valide et normalise une note numérique propre (ex. "14", "14,5", "14.5/20", "82 / 100").
+ * Arrondi commercial (half-up) exempt d'erreurs flottantes IEEE-754
+ * (ex. 1.005 -> 1.01 à 2 décimales, 9.995 -> 10 à 2 décimales, 9.5 -> 10 à 0 décimale).
+ */
+export function arrondirCommercialAvantComparaison(valeur: number, decimales: 0 | 1 | 2 = 2): number {
+  if (!Number.isFinite(valeur)) return NaN;
+  const factor = Math.pow(10, decimales);
+  const scaled = valeur * factor;
+  const sign = scaled < 0 ? -1 : 1;
+  const roundedInt = sign * Math.floor(Math.abs(scaled) + 0.5 + 1e-9);
+  return roundedInt / factor;
+}
+
+/**
+ * Compare une note/moyenne à un seuil avec opérateur strict (>, <) ou avec égalité (>=, <=)
+ * en arrondissant d'abord les deux valeurs à `decimales` puis en comparant leurs entiers mis à l'échelle.
+ */
+export function comparerAvecArrondi(
+  valeur: number,
+  operateur: OperateurComparaisonStatut,
+  seuil: number,
+  decimales: 0 | 1 | 2 = 2
+): boolean {
+  if (!Number.isFinite(valeur) || !Number.isFinite(seuil)) return false;
+  const factor = Math.pow(10, decimales);
+  const valInt = Math.round(arrondirCommercialAvantComparaison(valeur, decimales) * factor);
+  const seuilInt = Math.round(arrondirCommercialAvantComparaison(seuil, decimales) * factor);
+
+  switch (operateur) {
+    case '>':
+      return valInt > seuilInt;
+    case '>=':
+      return valInt >= seuilInt;
+    case '<':
+      return valInt < seuilInt;
+    case '<=':
+      return valInt <= seuilInt;
+    default:
+      return false;
+  }
+}
+
+/**
+ * Évalue les paliers ordonnés d'une règle de statut automatique sur une valeur numérique.
+ */
+export function evaluerStatutSelonRegle(
+  valeurNumerique: number | null,
+  config: ConfigStatutImport
+): string | null {
+  if (valeurNumerique === null || !Number.isFinite(valeurNumerique)) return null;
+  const paliers = Array.isArray(config.paliers) ? config.paliers : [];
+  for (const palier of paliers) {
+    const lib = String(palier.libelle || '').trim();
+    if (!lib || !Number.isFinite(palier.seuil)) continue;
+    if (comparerAvecArrondi(valeurNumerique, palier.operateur, palier.seuil, config.decimalesArrondi)) {
+      return lib;
+    }
+  }
+  const def = String(config.libelleParDefaut || '').trim();
+  return def || null;
+}
+
+/**
+ * Extrait la valeur numérique propre d'une note/moyenne (ex. "14", "14,5", "12.33333", "14,5/20").
+ * Retourne null si la cellule ne représente pas un nombre valide.
+ */
+export function extraireValeurNumeriqueNote(raw: unknown): number | null {
+  const clean = String(raw ?? '')
+    .trim()
+    .replace(/\u00A0|\u202F/g, ' ')
+    .replace(/\s+/g, ' ');
+  if (!clean) return null;
+
+  const match = clean.match(/^(\d{1,4}(?:[.,]\d+)?)(?:\s*\/\s*(\d{1,4}(?:[.,]\d+)?))?$/);
+  if (!match) return null;
+
+  const numVal = Number(match[1].replace(',', '.'));
+  if (!Number.isFinite(numVal) || numVal < 0) return null;
+
+  if (match[2]) {
+    const denVal = Number(match[2].replace(',', '.'));
+    if (!Number.isFinite(denVal) || denVal <= 0 || numVal > denVal) return null;
+  }
+
+  return numVal;
+}
+
+function formaterNombreNotePropre(rawToken: string, numVal: number): string {
+  const normalized = rawToken.replace(',', '.');
+  const decPart = normalized.split('.')[1];
+  if (decPart && decPart.length > 2) {
+    const arrondi = arrondirCommercialAvantComparaison(numVal, 2);
+    return String(arrondi).replace('.', ',');
+  }
+  return rawToken.replace('.', ',');
+}
+
+/**
+ * Valide et normalise une note numérique propre (ex. "14", "14,5", "14.5/20", "12.333333" -> "12,33").
  * Retourne null si la valeur n'est pas numérique propre.
  */
 function normaliserNoteNumerique(raw: unknown): string | null {
@@ -240,21 +353,22 @@ function normaliserNoteNumerique(raw: unknown): string | null {
     .replace(/\s+/g, ' ');
   if (!clean) return null;
 
-  const match = clean.match(/^(\d{1,3}(?:[.,]\d{1,2})?)(?:\s*\/\s*(\d{1,3}(?:[.,]\d{1,2})?))?$/);
+  const match = clean.match(/^(\d{1,4}(?:[.,]\d+)?)(?:\s*\/\s*(\d{1,4}(?:[.,]\d+)?))?$/);
   if (!match) return null;
 
   const numVal = Number(match[1].replace(',', '.'));
   if (!Number.isFinite(numVal) || numVal < 0) return null;
 
+  const numFmt = formaterNombreNotePropre(match[1], numVal);
+
   if (match[2]) {
     const denVal = Number(match[2].replace(',', '.'));
     if (!Number.isFinite(denVal) || denVal <= 0 || numVal > denVal) return null;
-    const numFmt = match[1].replace('.', ',');
-    const denFmt = match[2].replace('.', ',');
+    const denFmt = formaterNombreNotePropre(match[2], denVal);
     return `${numFmt}/${denFmt}`;
   }
 
-  return match[1].replace('.', ',');
+  return numFmt;
 }
 
 interface FeuilleDetectee {
@@ -407,7 +521,6 @@ function detecterColonnesMatieresDirectes(
 
     if (normHeader && COLONNES_ADMIN_NON_MATIERES.has(normHeader)) continue;
 
-    // Échantillonner les valeurs de cette colonne sur les lignes candidats
     let nonEmpty = 0;
     let numericLike = 0;
     for (let r = feuille.headerRowIdx + 1; r < feuille.matrix.length; r++) {
@@ -426,7 +539,6 @@ function detecterColonnesMatieresDirectes(
       continue;
     }
 
-    // Colonne de matière détectée si en-tête présent et majorité (>= 50 %) ou présence de notes numériques
     if (rawHeader && numericLike > 0 && numericLike / nonEmpty >= 0.5) {
       subjectCols.push({ idx: col, label: rawHeader });
     }
@@ -435,9 +547,6 @@ function detecterColonnesMatieresDirectes(
   return { subjectCols, orphanNumericCols };
 }
 
-/**
- * Extrait les éventuelles correspondances photos d'une feuille annexe ("Photos").
- */
 function extrairePhotosFeuillesAnnexes(
   XLSX: any,
   workbook: any,
@@ -464,10 +573,6 @@ function extrairePhotosFeuillesAnnexes(
   return map;
 }
 
-/**
- * Extrait les matières & notes depuis une feuille annexe (ou un fichier complémentaire)
- * en format long (`MATRICULE | MATIERE | NOTE`) ou format large (`MATRICULE | Maths | Physique ...`).
- */
 function extraireMatieresNotesDepuisMatrice(matrix: any[][]): {
   byMatricule: Map<string, MatiereNoteItem[]>;
   subjectNames: string[];
@@ -600,6 +705,37 @@ function extraireMatieresNotesDepuisMatrice(matrix: any[][]): {
   return { byMatricule, subjectNames: Array.from(subjectSet), erreurs };
 }
 
+function calculerMoyenneDepuisItems(items: MatiereNoteItem[]): number | null {
+  if (!items || items.length === 0) return null;
+  let sum = 0;
+  let count = 0;
+  for (const it of items) {
+    const v = extraireValeurNumeriqueNote(it.note);
+    if (v !== null) {
+      sum += v;
+      count += 1;
+    }
+  }
+  return count > 0 ? sum / count : null;
+}
+
+function calculerMoyenneColonnesDirectes(
+  row: any[],
+  subjectCols: Array<{ idx: number; label: string }>
+): number | null {
+  if (!subjectCols.length) return null;
+  let sum = 0;
+  let count = 0;
+  for (const sc of subjectCols) {
+    const v = extraireValeurNumeriqueNote(row[sc.idx]);
+    if (v !== null) {
+      sum += v;
+      count += 1;
+    }
+  }
+  return count > 0 ? sum / count : null;
+}
+
 function resultatEchecBase(
   nomFichier: string,
   format: 'xlsx' | 'csv',
@@ -633,7 +769,8 @@ function resultatEchecBase(
 
 /**
  * Analyse intelligente du fichier principal des candidats (.xlsx prioritaire ou .csv),
- * avec prise en charge multi-feuilles et fichier complémentaire optionnel pour Matières & Notes.
+ * avec prise en charge multi-feuilles, fichier complémentaire optionnel pour Matières & Notes,
+ * et gestion du statut optionnel (désactivé par défaut, colonne fichier, ou règle sur la moyenne/note).
  */
 export async function analyserFichierResultats(params: {
   fileUri: string;
@@ -641,9 +778,11 @@ export async function analyserFichierResultats(params: {
   activerMatieresNotes: boolean;
   complementMatieresUri?: string | null;
   complementMatieresName?: string | null;
+  configStatut?: ConfigStatutImport | null;
 }): Promise<ResultatAnalyseFichierImport> {
   const lower = (params.fileName || '').toLowerCase();
   const format: 'xlsx' | 'csv' = lower.endsWith('.csv') ? 'csv' : 'xlsx';
+  const configStatut: ConfigStatutImport = params.configStatut || DEFAULT_CONFIG_STATUT;
 
   try {
     const XLSX: any = await import('xlsx');
@@ -735,11 +874,118 @@ export async function analyserFichierResultats(params: {
         Boolean(complementData?.byMatricule.size),
     };
 
+    // Validation préliminaire de la configuration Statut si activée
+    if (configStatut.mode === 'colonne_fichier' && feuille.idxStatut === -1) {
+      return {
+        ...resultatEchecBase(
+          params.fileName,
+          format,
+          'Aucune colonne STATUT / DECISION n’a été trouvée dans ce fichier. Utilisez la règle automatique sur la moyenne ou désactivez le statut.'
+        ),
+        feuillePrincipale: feuille.sheetName,
+        entetesDetectes: feuille.headerRow.filter(Boolean),
+        colonnesDetectees,
+        modeStatutApplique: configStatut.mode,
+      };
+    }
+
+    if (configStatut.mode === 'regle_moyenne') {
+      const paliersValides = (configStatut.paliers || []).filter(
+        (p) => String(p.libelle || '').trim().length > 0 && Number.isFinite(p.seuil)
+      );
+      if (paliersValides.length === 0) {
+        return {
+          ...resultatEchecBase(
+            params.fileName,
+            format,
+            'Ajoutez au moins un palier valide (seuil numérique et libellé, ex. >= 10 -> ADMIS) pour la règle automatique de statut.'
+          ),
+          feuillePrincipale: feuille.sheetName,
+          entetesDetectes: feuille.headerRow.filter(Boolean),
+          colonnesDetectees,
+          modeStatutApplique: configStatut.mode,
+        };
+      }
+      const aUneSourceNumerique =
+        feuille.idxMoyenne !== -1 ||
+        mainSubjectCols.length > 0 ||
+        (params.activerMatieresNotes &&
+          (hasBothPairedCols ||
+            Boolean(annexMatieresData?.byMatricule.size) ||
+            Boolean(complementData?.byMatricule.size)));
+
+      if (!aUneSourceNumerique) {
+        return {
+          ...resultatEchecBase(
+            params.fileName,
+            format,
+            'Aucune colonne MOYENNE (ni notes numériques) n’a été détectée pour appliquer la règle automatique de statut.'
+          ),
+          feuillePrincipale: feuille.sheetName,
+          entetesDetectes: feuille.headerRow.filter(Boolean),
+          colonnesDetectees,
+          modeStatutApplique: configStatut.mode,
+        };
+      }
+    }
+
     const aDesColonnesNotesPresentes =
       mainSubjectCols.length > 0 || hasPairedCols || feuille.idxMoyenne !== -1;
 
+    // Helper d'évaluation du statut par ligne
+    const repartitionStatuts: Record<string, number> = {};
+    let candidatsSansMoyennePourStatut = 0;
+    let sourceMoyennePourStatut: 'colonne_moyenne' | 'moyenne_matieres' | 'aucune' = 'aucune';
+
+    const resoudreStatutLigne = (
+      row: any[],
+      matieresItems: MatiereNoteItem[] | null
+    ): string | null => {
+      if (configStatut.mode === 'aucun') {
+        return null;
+      }
+      if (configStatut.mode === 'colonne_fichier') {
+        const val = feuille.idxStatut !== -1 ? String(row[feuille.idxStatut] ?? '').trim() || null : null;
+        if (val) {
+          repartitionStatuts[val] = (repartitionStatuts[val] || 0) + 1;
+        }
+        return val;
+      }
+      // Mode 'regle_moyenne' : extraction numérique prioritaire depuis MOYENNE, sinon moyenne des matières
+      let valNum: number | null = null;
+      if (feuille.idxMoyenne !== -1) {
+        valNum = extraireValeurNumeriqueNote(row[feuille.idxMoyenne]);
+        if (valNum !== null && sourceMoyennePourStatut === 'aucune') {
+          sourceMoyennePourStatut = 'colonne_moyenne';
+        }
+      }
+      if (valNum === null && matieresItems && matieresItems.length > 0) {
+        valNum = calculerMoyenneDepuisItems(matieresItems);
+        if (valNum !== null && sourceMoyennePourStatut === 'aucune') {
+          sourceMoyennePourStatut = 'moyenne_matieres';
+        }
+      }
+      if (valNum === null && mainSubjectCols.length > 0) {
+        valNum = calculerMoyenneColonnesDirectes(row, mainSubjectCols);
+        if (valNum !== null && sourceMoyennePourStatut === 'aucune') {
+          sourceMoyennePourStatut = 'moyenne_matieres';
+        }
+      }
+
+      if (valNum === null) {
+        candidatsSansMoyennePourStatut += 1;
+        return null;
+      }
+      const computed = evaluerStatutSelonRegle(valNum, configStatut);
+      if (computed) {
+        repartitionStatuts[computed] = (repartitionStatuts[computed] || 0) + 1;
+      }
+      return computed;
+    };
+
     // ── MODE SIMPLE (Option "Détails des matières et notes" DÉSACTIVÉE) ───────
-    // Ne rejette JAMAIS le fichier pour des colonnes de notes/matières/moyenne : on les ignore proprement.
+    // Ne rejette JAMAIS le fichier pour des colonnes de notes/matières/moyenne ;
+    // garde strictement matieresNotes = null (et extrait la moyenne uniquement si la règle statut est active).
     if (!params.activerMatieresNotes) {
       const lignesValides: LigneResultatImportee[] = [];
       const erreurs: ErreurImportResultat[] = [];
@@ -772,15 +1018,16 @@ export async function analyserFichierResultats(params: {
 
         seenMatricules.add(matriculeNorm);
         const photoFromCol = feuille.idxPhoto !== -1 ? String(row[feuille.idxPhoto] ?? '').trim() || null : null;
+        const statutResolu = resoudreStatutLigne(row, null);
 
         lignesValides.push({
           ligneSource: ligneNumero,
           matriculeRaw,
           matriculeNorm,
           nomPrenoms,
-          // Option Matières & Notes désactivée : colonnes moyenne/notes/matières ignorées proprement
+          // Option Matières & Notes désactivée : matieresNotes reste strictement null
           moyenne: null,
-          statut: feuille.idxStatut !== -1 ? String(row[feuille.idxStatut] ?? '').trim() || null : null,
+          statut: statutResolu,
           matieresNotes: null,
           photoNomFichier: photoFromCol || photosAnnexes.get(matriculeNorm) || null,
           photoMatched: false,
@@ -803,6 +1050,10 @@ export async function analyserFichierResultats(params: {
         sourceMatieresNotes: 'aucune',
         besoinComplementMatieresNotes: false,
         colonnesIgnoreesModeSimple: aDesColonnesNotesPresentes,
+        modeStatutApplique: configStatut.mode,
+        sourceMoyennePourStatut,
+        repartitionStatuts,
+        candidatsSansMoyennePourStatut,
         photosAssocieesCount: 0,
         messageErreurGlobal:
           lignesValides.length === 0
@@ -838,6 +1089,7 @@ export async function analyserFichierResultats(params: {
         sourceMatieresNotes: 'aucune',
         besoinComplementMatieresNotes: false,
         colonnesIgnoreesModeSimple: false,
+        modeStatutApplique: configStatut.mode,
         photosAssocieesCount: 0,
         messageErreurGlobal:
           'Règle Matières & Notes : les colonnes MATIERES et NOTES doivent être présentes ensemble (chaque matière doit avoir sa note).',
@@ -862,7 +1114,6 @@ export async function analyserFichierResultats(params: {
       erreurs.push(...complementData.erreurs);
     }
 
-    // Si aucune donnée de matières/notes n'est trouvée dans le classeur principal (ni dans un complément fourni)
     if (sourceMatieresNotes === 'aucune') {
       return {
         ok: false,
@@ -878,6 +1129,7 @@ export async function analyserFichierResultats(params: {
         sourceMatieresNotes: 'aucune',
         besoinComplementMatieresNotes: true,
         colonnesIgnoreesModeSimple: false,
+        modeStatutApplique: configStatut.mode,
         photosAssocieesCount: 0,
         messageErreurGlobal:
           'Aucune colonne de matières et notes n’a été trouvée dans votre fichier principal. Ajoutez un fichier complémentaire des matières et notes ci-dessous, ou désactivez l’option.',
@@ -913,7 +1165,6 @@ export async function analyserFichierResultats(params: {
         continue;
       }
 
-      // Extraction & validation stricte des matières & notes numériques
       let matieresNotes: MatiereNoteItem[] = [];
       let ligneEnErreur = false;
 
@@ -979,7 +1230,6 @@ export async function analyserFichierResultats(params: {
 
       if (ligneEnErreur) continue;
 
-      // Moyenne optionnelle (si présente, validée proprement)
       let moyenneVal: string | null = null;
       if (feuille.idxMoyenne !== -1) {
         const rawMoy = String(row[feuille.idxMoyenne] ?? '').trim();
@@ -998,6 +1248,7 @@ export async function analyserFichierResultats(params: {
 
       seenMatricules.add(matriculeNorm);
       const photoFromCol = feuille.idxPhoto !== -1 ? String(row[feuille.idxPhoto] ?? '').trim() || null : null;
+      const statutResolu = resoudreStatutLigne(row, matieresNotes);
 
       lignesValides.push({
         ligneSource: ligneNumero,
@@ -1005,7 +1256,7 @@ export async function analyserFichierResultats(params: {
         matriculeNorm,
         nomPrenoms,
         moyenne: moyenneVal,
-        statut: feuille.idxStatut !== -1 ? String(row[feuille.idxStatut] ?? '').trim() || null : null,
+        statut: statutResolu,
         matieresNotes,
         photoNomFichier: photoFromCol || photosAnnexes.get(matriculeNorm) || null,
         photoMatched: false,
@@ -1032,6 +1283,10 @@ export async function analyserFichierResultats(params: {
       sourceMatieresNotes,
       besoinComplementMatieresNotes: false,
       colonnesIgnoreesModeSimple: false,
+      modeStatutApplique: configStatut.mode,
+      sourceMoyennePourStatut,
+      repartitionStatuts,
+      candidatsSansMoyennePourStatut,
       photosAssocieesCount: 0,
       messageErreurGlobal:
         lignesValides.length === 0
@@ -1137,7 +1392,6 @@ export async function associerZipPhotosAuxLignes(
   const lignesMisesAJour = lignes.map((ligne) => {
     let found: { base64: string; mime: 'image/jpeg' | 'image/png' | 'image/webp' } | undefined;
 
-    // 1. Priorité au fichier .txt de correspondance optionnel
     const cibleTxt = correspondancesTxt?.get(ligne.matriculeNorm);
     if (cibleTxt) {
       found =
@@ -1145,14 +1399,12 @@ export async function associerZipPhotosAuxLignes(
         byNormBase.get(normaliserSegmentCle(extraireBaseSansExt(cibleTxt)));
     }
 
-    // 2. Sinon colonne PHOTO / feuille annexe Photos
     if (!found && ligne.photoNomFichier) {
       found =
         byExactName.get(normaliserNomFichier(ligne.photoNomFichier)) ||
         byNormBase.get(normaliserSegmentCle(extraireBaseSansExt(ligne.photoNomFichier)));
     }
 
-    // 3. Sinon correspondance automatique nom de fichier == MATRICULE normalisé
     if (!found) {
       found = byNormBase.get(ligne.matriculeNorm);
     }

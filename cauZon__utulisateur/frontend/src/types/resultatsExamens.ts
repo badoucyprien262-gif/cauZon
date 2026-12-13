@@ -10,6 +10,27 @@ export interface MatiereNoteItem {
   note: string;
 }
 
+export type OperateurComparaisonStatut = '>' | '>=' | '<' | '<=';
+
+export type ModeStatutImport = 'aucun' | 'colonne_fichier' | 'regle_moyenne';
+
+export interface PalierStatutRegle {
+  id: string;
+  operateur: OperateurComparaisonStatut;
+  seuil: number;
+  libelle: string;
+}
+
+export interface ConfigStatutImport {
+  mode: ModeStatutImport;
+  /** Nombre de décimales d'arrondi commercial appliqué avant toute comparaison (0, 1 ou 2) */
+  decimalesArrondi: 0 | 1 | 2;
+  /** Paliers évalués dans l'ordre (le premier palier satisfait détermine le statut) */
+  paliers: PalierStatutRegle[];
+  /** Libellé appliqué si aucun palier ne correspond (optionnel, ex. "AJOURNÉ") */
+  libelleParDefaut?: string;
+}
+
 export interface LigneResultatImportee {
   ligneSource: number;
   matriculeRaw: string;
@@ -51,6 +72,11 @@ export interface ResultatAnalyseFichierImport {
   sourceMatieresNotes: 'feuille_principale' | 'feuille_annexe' | 'fichier_complementaire' | 'aucune';
   besoinComplementMatieresNotes: boolean;
   colonnesIgnoreesModeSimple: boolean;
+  /** Statistiques de statut calculées (uniquement si l'option Statut est activée) */
+  modeStatutApplique?: ModeStatutImport;
+  sourceMoyennePourStatut?: 'colonne_moyenne' | 'moyenne_matieres' | 'aucune';
+  repartitionStatuts?: Record<string, number>;
+  candidatsSansMoyennePourStatut?: number;
   photosAssocieesCount: number;
   messageErreurGlobal?: string;
 }
@@ -77,6 +103,7 @@ export interface ResultatExamenNeutre {
   lookupKey: string;
   estGratuit: boolean;
   prixFcfa: number;
+  activatesAt?: string;
   expiresAt: string;
   hasPhoto: boolean;
   photoR2Key?: string | null;
@@ -106,11 +133,12 @@ export interface ResultatExamenDebloque {
   photoR2Key?: string | null;
   photoSignedUrl?: string | null;
   estGratuit: boolean;
+  activatesAt?: string;
   expiresAt: string;
 }
 
 /**
- * Carte de suivi affichée uniquement dans l'Espace Posteur pendant <= 45 jours.
+ * Carte de suivi affichée uniquement dans l'Espace Posteur (programmés + actifs <= 45 jours).
  */
 export interface LotResultatPosteur {
   id: string;
@@ -124,10 +152,13 @@ export interface LotResultatPosteur {
   prix_fcfa: number;
   nature_publication: NaturePublication;
   duree_jours: number;
+  activates_at?: string;
   expires_at: string;
   has_matieres_notes: boolean;
   total_candidats: number;
   downloads_count: number;
   created_at: string;
+  est_programme?: boolean;
+  jours_avant_activation?: number;
   jours_restants: number;
 }

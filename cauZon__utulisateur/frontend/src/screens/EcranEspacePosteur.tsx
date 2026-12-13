@@ -848,59 +848,96 @@ export default function EcranEspacePosteur() {
             </View>
           ) : (
             <View style={{ paddingHorizontal: 16, gap: 10, marginBottom: 14 }}>
-              {lotsResultats.map((lot) => (
-                <View key={lot.id} style={styles.carteResultatSuivi}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap', flex: 1 }}>
-                      <View style={styles.badgeCleResultat}>
-                        <Text style={styles.badgeCleResultatTxt}>{lot.cle_campagne_norm}:MATRICULE</Text>
-                      </View>
-                      <View
-                        style={[
-                          styles.badgeAccesResultat,
-                          { backgroundColor: lot.est_gratuit ? 'rgba(16,185,129,0.14)' : 'rgba(107,17,36,0.12)' },
-                        ]}
-                      >
-                        <Text
+              {lotsResultats.map((lot) => {
+                const estProgramme =
+                  Boolean(lot.est_programme) ||
+                  (Boolean(lot.activates_at) && new Date(lot.activates_at!).getTime() > Date.now());
+                const libelleDebutProgramme = (() => {
+                  if (!estProgramme || !lot.activates_at) return '';
+                  try {
+                    const d = new Date(lot.activates_at);
+                    const datePart = d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' });
+                    const hh = String(d.getHours()).padStart(2, '0');
+                    const mm = String(d.getMinutes()).padStart(2, '0');
+                    return `Débute le ${datePart} à ${hh}h${mm} · ${lot.duree_jours} j`;
+                  } catch {
+                    return `Programmé · ${lot.duree_jours} j`;
+                  }
+                })();
+
+                return (
+                  <View key={lot.id} style={styles.carteResultatSuivi}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap', flex: 1 }}>
+                        <View style={styles.badgeCleResultat}>
+                          <Text style={styles.badgeCleResultatTxt}>{lot.cle_campagne_norm}:MATRICULE</Text>
+                        </View>
+                        <View
                           style={[
-                            styles.badgeAccesResultatTxt,
-                            { color: lot.est_gratuit ? '#059669' : couleurs.primaire },
+                            styles.badgeAccesResultat,
+                            {
+                              backgroundColor: estProgramme
+                                ? 'rgba(217,119,6,0.14)'
+                                : 'rgba(16,185,129,0.14)',
+                            },
                           ]}
                         >
-                          {lot.est_gratuit
-                            ? 'Gratuit'
-                            : `200 F · ${lot.nature_publication === 'commercial' ? '+50 F' : 'Bénévole'}`}
-                        </Text>
+                          <Text
+                            style={[
+                              styles.badgeAccesResultatTxt,
+                              { color: estProgramme ? '#B45309' : '#059669' },
+                            ]}
+                          >
+                            {estProgramme ? 'Programmé' : 'Actif'}
+                          </Text>
+                        </View>
+                        <View
+                          style={[
+                            styles.badgeAccesResultat,
+                            { backgroundColor: lot.est_gratuit ? 'rgba(16,185,129,0.14)' : 'rgba(107,17,36,0.12)' },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.badgeAccesResultatTxt,
+                              { color: lot.est_gratuit ? '#059669' : couleurs.primaire },
+                            ]}
+                          >
+                            {lot.est_gratuit
+                              ? 'Gratuit'
+                              : `200 F · ${lot.nature_publication === 'commercial' ? '+50 F' : 'Bénévole'}`}
+                          </Text>
+                        </View>
                       </View>
+                      <TouchableOpacity
+                        style={styles.btnSupprResultat}
+                        onPress={() => setLotResultatASupprimer(lot)}
+                        accessibilityLabel="Supprimer ce lot de résultats"
+                      >
+                        <Ionicons name="trash-outline" size={14} color="#FFFFFF" />
+                      </TouchableOpacity>
                     </View>
-                    <TouchableOpacity
-                      style={styles.btnSupprResultat}
-                      onPress={() => setLotResultatASupprimer(lot)}
-                      accessibilityLabel="Supprimer ce lot de résultats"
-                    >
-                      <Ionicons name="trash-outline" size={14} color="#FFFFFF" />
-                    </TouchableOpacity>
-                  </View>
 
-                  <Text style={styles.docTitre} numberOfLines={2}>
-                    {lot.titre}
-                  </Text>
-                  {lot.etablissement ? (
-                    <Text style={styles.docMeta} numberOfLines={1}>
-                      {lot.etablissement}
+                    <Text style={styles.docTitre} numberOfLines={2}>
+                      {lot.titre}
                     </Text>
-                  ) : null}
+                    {lot.etablissement ? (
+                      <Text style={styles.docMeta} numberOfLines={1}>
+                        {lot.etablissement}
+                      </Text>
+                    ) : null}
 
-                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 }}>
-                    <Text style={styles.docMeta}>
-                      {lot.total_candidats} candidat{lot.total_candidats > 1 ? 's' : ''} · {lot.downloads_count} téléchargement{lot.downloads_count > 1 ? 's' : ''}
-                    </Text>
-                    <Text style={{ fontSize: 11, fontWeight: '800', color: couleurs.primaire }}>
-                      Expire dans {lot.jours_restants} j
-                    </Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 4, gap: 8 }}>
+                      <Text style={styles.docMeta}>
+                        {lot.total_candidats} candidat{lot.total_candidats > 1 ? 's' : ''} · {lot.downloads_count} téléchargement{lot.downloads_count > 1 ? 's' : ''}
+                      </Text>
+                      <Text style={{ fontSize: 11, fontWeight: '800', color: estProgramme ? '#B45309' : couleurs.primaire }}>
+                        {estProgramme ? libelleDebutProgramme : `Expire dans ${lot.jours_restants} j`}
+                      </Text>
+                    </View>
                   </View>
-                </View>
-              ))}
+                );
+              })}
             </View>
           )}
 

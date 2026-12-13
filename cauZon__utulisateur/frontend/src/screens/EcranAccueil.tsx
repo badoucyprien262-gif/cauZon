@@ -156,6 +156,21 @@ export default function EcranAccueil() {
       if (res.found && res.resultat) {
         setResultatExamenTrouve(res.resultat);
         setResultatExamenMessageVide(null);
+      } else if (res.notYetActive && res.activatesAt) {
+        setResultatExamenTrouve(null);
+        let libelleDate = '';
+        try {
+          const d = new Date(res.activatesAt);
+          const dateFr = d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric' });
+          const hh = String(d.getHours()).padStart(2, '0');
+          const mm = String(d.getMinutes()).padStart(2, '0');
+          libelleDate = `${dateFr} à ${hh}h${mm}`;
+        } catch {
+          libelleDate = res.activatesAt;
+        }
+        setResultatExamenMessageVide(
+          `Résultats disponibles à partir du ${libelleDate} pour "${res.normalizedKey || searchQuery.trim()}". Revenez à l'heure d'ouverture prévue.`
+        );
       } else {
         setResultatExamenTrouve(null);
         setResultatExamenMessageVide(
