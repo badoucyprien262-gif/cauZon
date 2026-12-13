@@ -12,8 +12,22 @@
 import { Platform } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
-import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import type { ResultatExamenDebloque } from '../types/resultatsExamens';
+
+async function chargerPdfLib(): Promise<{ PDFDocument: any; StandardFonts: any; rgb: any }> {
+  // Sur Web, réutiliser en priorité le bundle global différé `/pdf-lib.min.js` s'il est chargé
+  const globalPdfLib =
+    Platform.OS === 'web' && typeof globalThis !== 'undefined' ? (globalThis as any).PDFLib : null;
+  if (globalPdfLib?.PDFDocument && globalPdfLib?.StandardFonts && globalPdfLib?.rgb) {
+    return globalPdfLib;
+  }
+  const mod: any = await import('pdf-lib');
+  const resolved = mod?.PDFDocument ? mod : mod?.default || mod;
+  if (!resolved?.PDFDocument) {
+    throw new Error('Moteur PDF indisponible sur cet appareil.');
+  }
+  return resolved;
+}
 
 /**
  * Convertit le texte UTF-8 vers WinAnsi (supporté par StandardFonts Helvetica)
@@ -74,6 +88,7 @@ async function chargerBytesPhoto(url?: string | null): Promise<{ bytes: Uint8Arr
 export async function genererPdfResultatUnePage(
   resultat: ResultatExamenDebloque
 ): Promise<Uint8Array> {
+  const { PDFDocument, StandardFonts, rgb } = await chargerPdfLib();
   const pdfDoc = await PDFDocument.create();
   const page = pdfDoc.addPage([595.28, 841.89]); // A4 portrait (1 page unique)
   const { width, height } = page.getSize();

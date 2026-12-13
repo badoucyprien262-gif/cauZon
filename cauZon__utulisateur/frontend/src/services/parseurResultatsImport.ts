@@ -12,8 +12,6 @@
 
 import { Platform } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
-import * as XLSX from 'xlsx';
-import JSZip from 'jszip';
 import { normaliserSegmentCle } from './serviceResultatsExamens';
 import type {
   ErreurImportResultat,
@@ -157,6 +155,7 @@ export async function analyserFichierResultats(params: {
   const format: 'xlsx' | 'csv' = lower.endsWith('.csv') ? 'csv' : 'xlsx';
 
   try {
+    const XLSX: any = await import('xlsx');
     const bytes = await lireFichierEnBytes(params.fileUri);
     const workbook =
       format === 'csv'
@@ -406,6 +405,8 @@ export async function associerZipPhotosAuxLignes(
   photosAssocieesCount: number;
   photosIgnoreesCount: number;
 }> {
+  const jsZipMod: any = await import('jszip');
+  const JSZip = jsZipMod?.default || jsZipMod;
   const bytes = await lireFichierEnBytes(zipUri);
   const zip = await JSZip.loadAsync(bytes);
 
@@ -413,7 +414,7 @@ export async function associerZipPhotosAuxLignes(
   const byNormMatricule = new Map<string, { base64: string; mime: 'image/jpeg' | 'image/png' | 'image/webp' }>();
   let photosIgnoreesCount = 0;
 
-  const entries = Object.values(zip.files);
+  const entries: any[] = Object.values(zip.files || {});
   for (const entry of entries) {
     if (entry.dir) continue;
     if (entry.name.startsWith('__MACOSX/') || entry.name.includes('/.')) continue;

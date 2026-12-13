@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { StatusBar } from 'expo-status-bar';
-import { Platform, BackHandler, ToastAndroid, Animated, Easing } from 'react-native';
+import { Platform, BackHandler, ToastAndroid, Animated, Easing, View, Text, TouchableOpacity } from 'react-native';
 import * as ExpoSplashScreen from 'expo-splash-screen';
 
 // Empêche Expo de cacher automatiquement le splash natif avant que
@@ -17,9 +17,94 @@ import EcranChargementAuth from './src/components/EcranChargementAuth';
 import SasDesktopGatekeeper from './src/components/SasDesktopGatekeeper';
 import EcranLimiteAppareils from './src/components/EcranLimiteAppareils';
 import BanniereInstallationPwaTop from './src/components/BanniereInstallationPwaTop';
+import ModaleMiseAJourApp from './src/components/ModaleMiseAJourApp';
 import { initialiserGestionnaireNotifications, synchroniserNotificationsManquees } from './src/services/serviceNotifications';
 import { prechargerDonneesAccueil } from './src/services/serviceDocument';
 import { chargerScriptGoogleGsi } from './src/services/serviceGoogleOneTap';
+import {
+  verifierEtTelechargerMiseAJourOta,
+  verifierVersionApkDistante,
+  type InfoMiseAJourApk,
+} from './src/services/serviceMiseAJour';
+
+class CauzonErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+
+  static getDerivedStateFromError(error: any) {
+    return {
+      hasError: true,
+      message: error?.message ? String(error.message) : 'Erreur inattendue au démarrage.',
+    };
+  }
+
+  componentDidCatch(error: any) {
+    console.error('💥 [CauzonErrorBoundary] Erreur capturée :', error);
+  }
+
+  handleReload = async () => {
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      try {
+        if ('caches' in window) {
+          const keys = await caches.keys();
+          await Promise.all(
+            keys
+              .filter((k) => k !== 'cauzon-public-covers-v2')
+              .map((k) => caches.delete(k).catch(() => {}))
+          );
+        }
+      } catch (_) {}
+      window.location.reload();
+      return;
+    }
+    this.setState({ hasError: false, message: '' });
+  };
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: '#FAF6EB',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 28,
+            gap: 14,
+          }}
+        >
+          <Text style={{ fontSize: 22, fontWeight: '900', color: '#6B1124' }}>cauZon</Text>
+          <Text style={{ fontSize: 15, fontWeight: '700', color: '#2D0A12', textAlign: 'center' }}>
+            Une interruption momentanée s’est produite.
+          </Text>
+          <Text style={{ fontSize: 12.5, color: '#5C494D', textAlign: 'center', maxWidth: 340 }}>
+            {this.state.message}
+          </Text>
+          <TouchableOpacity
+            onPress={this.handleReload}
+            style={{
+              backgroundColor: '#6B1124',
+              paddingHorizontal: 22,
+              paddingVertical: 13,
+              borderRadius: 14,
+              marginTop: 6,
+            }}
+          >
+            <Text style={{ color: '#FAF6EB', fontWeight: '800', fontSize: 14 }}>
+              Recharger l’application
+            </Text>
+          </TouchableOpacity>
+        </View>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 
 const webOrigin =
@@ -76,9 +161,35 @@ export default function App() {
   // splashMounted : le composant Splash est encore dans l'arbre React
   const [appReady, setAppReady] = useState(false);
   const [splashMounted, setSplashMounted] = useState(true);
+  const [otaPrete, setOtaPrete] = useState(false);
+  const [apkUpdateInfo, setApkUpdateInfo] = useState<InfoMiseAJourApk | null>(null);
 
   // Opacité de l'overlay Splash géré par App.tsx (fade-out 250 ms)
   const splashOverlayOpacity = useRef(new Animated.Value(1)).current;
+
+  // 🔄 Vérification silencieuse OTA (EAS Update) + version APK (cauzon.ci/version.json) sur mobile natif
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const [apkInfo, otaRes] = await Promise.all([
+          verifierVersionApkDistante(),
+          verifierEtTelechargerMiseAJourOta(),
+        ]);
+        if (cancelled) return;
+        if (apkInfo?.updateAvailable) {
+          setApkUpdateInfo(apkInfo);
+        } else if (otaRes?.readyToReload) {
+          setOtaPrete(true);
+        }
+      } catch (_) {}
+    }, 2500);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, []);
 
   const notificationListener = useRef<Notifications.EventSubscription | undefined>(undefined);
   const responseListener = useRef<Notifications.EventSubscription | undefined>(undefined);
@@ -313,57 +424,67 @@ export default function App() {
   }, []);
 
   return (
-    <SafeAreaProvider
-      style={[
-        { flex: 1, width: '100%', height: '100%' },
-        Platform.OS === 'web' && ({
-          // @ts-ignore
-          touchAction: 'auto',
-          WebkitOverflowScrolling: 'touch',
-          userSelect: 'none',
-          WebkitUserSelect: 'none',
-        } as any),
-      ]}
-    >
-      <FournisseurApp>
-        <BanniereInstallationPwaTop />
-        <NavigationContainer
-          ref={navigationRef}
-          linking={linkingConfig}
-          onReady={() => {
-            const estHorsLigne = Platform.OS === 'web'
-              ? (typeof navigator !== 'undefined' && !navigator.onLine)
-              : false;
+    <CauzonErrorBoundary>
+      <SafeAreaProvider
+        style={[
+          { flex: 1, width: '100%', height: '100%' },
+          Platform.OS === 'web' && ({
+            // @ts-ignore
+            touchAction: 'auto',
+            WebkitOverflowScrolling: 'touch',
+            userSelect: 'none',
+            WebkitUserSelect: 'none',
+          } as any),
+        ]}
+      >
+        <FournisseurApp>
+          <BanniereInstallationPwaTop />
+          <NavigationContainer
+            ref={navigationRef}
+            linking={linkingConfig}
+            onReady={() => {
+              const estHorsLigne = Platform.OS === 'web'
+                ? (typeof navigator !== 'undefined' && !navigator.onLine)
+                : false;
 
-            if (estHorsLigne) {
-              console.log('⚡ [PWA Routage Initial] App hors-ligne -> Navigation directe vers Bibliothèque');
-              navigationRef.navigate('MainTabs', { screen: 'Bibliothèque' });
-            }
-          }}
-        >
-          <NavigateurApp />
-          <BarreDeStatutDynamique splashMounted={splashMounted} />
-        </NavigationContainer>
-        {/* Fade-out overlay géré par App.tsx (250 ms) — démonté après la fin du fondu */}
-        {splashMounted && (
-          <Animated.View
-            style={[
-              { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 9998 },
-              { opacity: splashOverlayOpacity },
-            ]}
-            pointerEvents="none"
+              if (estHorsLigne) {
+                console.log('⚡ [PWA Routage Initial] App hors-ligne -> Navigation directe vers Bibliothèque');
+                navigationRef.navigate('MainTabs', { screen: 'Bibliothèque' });
+              }
+            }}
           >
-            <SplashScreenCauzon
-              onAnimationFinish={handleAnimationFinish}
-              appReady={appReady}
-            />
-          </Animated.View>
-        )}
-        <SasDesktopGatekeeper />
-        <EcranLimiteAppareils />
-        <OverlayChargementAuth />
-      </FournisseurApp>
-    </SafeAreaProvider>
+            <NavigateurApp />
+            <BarreDeStatutDynamique splashMounted={splashMounted} />
+          </NavigationContainer>
+          {/* Fade-out overlay géré par App.tsx (250 ms) — démonté après la fin du fondu */}
+          {splashMounted && (
+            <Animated.View
+              style={[
+                { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 9998 },
+                { opacity: splashOverlayOpacity },
+              ]}
+              pointerEvents="none"
+            >
+              <SplashScreenCauzon
+                onAnimationFinish={handleAnimationFinish}
+                appReady={appReady}
+              />
+            </Animated.View>
+          )}
+          <SasDesktopGatekeeper />
+          <EcranLimiteAppareils />
+          <OverlayChargementAuth />
+          <ModaleMiseAJourApp
+            otaPrete={otaPrete}
+            apkInfo={apkUpdateInfo}
+            onIgnorer={() => {
+              setOtaPrete(false);
+              setApkUpdateInfo(null);
+            }}
+          />
+        </FournisseurApp>
+      </SafeAreaProvider>
+    </CauzonErrorBoundary>
   );
 }
 

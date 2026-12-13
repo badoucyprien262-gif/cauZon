@@ -345,15 +345,52 @@ if (fs.existsSync(htmlFile)) {
   html = html.replace('</head>', headInjections + '</head>');
   console.log('✅ Pack SEO, Open Graph, Schema.org (200 FCFA) et scripts PDF différés injectés.');
 
-  // Enregistrement du Service Worker PWA cauZon avec mise à jour automatique propre
+  // Enregistrement du Service Worker PWA cauZon + auto-nettoyage contrôlé si un ancien index.html/SW bloque le démarrage
+  // Note : ne touche JAMAIS à IndexedDB (`cauzon_pdf_storage_db`) ni au cache couvertures (`cauzon-public-covers-v2`).
   const swScript = `<script id="cauzon-sw-registration">` +
+    `(function(){` +
+    `var rootEl=document.getElementById('root');` +
+    `var bootOk=false;` +
+    `function checkMounted(){if(rootEl&&rootEl.childElementCount>0){bootOk=true;try{sessionStorage.removeItem('cauzon_sw_recovered');}catch(_){}}}` +
+    `if(rootEl&&typeof MutationObserver!=='undefined'){var mo=new MutationObserver(function(){checkMounted();if(bootOk){mo.disconnect();}});mo.observe(rootEl,{childList:true});}` +
+    `function recoverStaleShell(reason){` +
+    `checkMounted();` +
+    `if(bootOk||(typeof navigator!=='undefined'&&navigator.onLine===false))return;` +
+    `try{if(sessionStorage.getItem('cauzon_sw_recovered')==='1')return;sessionStorage.setItem('cauzon_sw_recovered','1');}catch(_){return;}` +
+    `console.warn('⚠️ [PWA Recovery] Auto-nettoyage des anciens caches shell :',reason);` +
+    `var jobs=[];` +
+    `if('serviceWorker' in navigator){jobs.push(navigator.serviceWorker.getRegistrations().then(function(regs){return Promise.all(regs.map(function(r){return r.unregister().catch(function(){});}));}).catch(function(){}));}` +
+    `if('caches' in window){jobs.push(caches.keys().then(function(keys){return Promise.all(keys.map(function(k){if(k!=='cauzon-public-covers-v2'){return caches.delete(k).catch(function(){});}return Promise.resolve();}));}).catch(function(){}));}` +
+    `Promise.all(jobs).finally(function(){window.location.reload();});` +
+    `}` +
+    `window.addEventListener('error',function(ev){` +
+    `checkMounted();` +
+    `if(!bootOk){var msg=(ev&&ev.message)||'boot_script_error';setTimeout(function(){recoverStaleShell(msg);},250);}` +
+    `});` +
+    `setTimeout(function(){checkMounted();if(!bootOk){recoverStaleShell('empty_root_timeout');}},7000);` +
     `if('serviceWorker' in navigator){` +
+    `var hadController=Boolean(navigator.serviceWorker.controller);` +
+    `var reloadedForSw=false;` +
+    `navigator.serviceWorker.addEventListener('controllerchange',function(){` +
+    `if(hadController&&!reloadedForSw){reloadedForSw=true;window.location.reload();}` +
+    `});` +
     `window.addEventListener('load',function(){` +
     `navigator.serviceWorker.register('/sw.js',{scope:'/',updateViaCache:'none'})` +
-    `.then(function(reg){reg.update().catch(function(){});})` +
+    `.then(function(reg){` +
+    `if(reg.waiting){reg.waiting.postMessage({type:'SKIP_WAITING'});}` +
+    `reg.addEventListener('updatefound',function(){` +
+    `var nw=reg.installing;` +
+    `if(!nw)return;` +
+    `nw.addEventListener('statechange',function(){` +
+    `if(nw.state==='installed'&&navigator.serviceWorker.controller){nw.postMessage({type:'SKIP_WAITING'});}` +
+    `});` +
+    `});` +
+    `reg.update().catch(function(){});` +
+    `})` +
     `.catch(function(err){console.warn('⚠️ [PWA] Échec enregistrement Service Worker:',err);});` +
     `});` +
     `}` +
+    `})();` +
     `</script>`;
 
   // Bouclier Anti-Fuite Web cauZon (Neutralisation de Ctrl+P et Ctrl+S)
