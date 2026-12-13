@@ -1,0 +1,295 @@
+import React from 'react';
+import {
+  StyleSheet,
+  Text,
+  View,
+  TouchableOpacity,
+  Image,
+  Platform,
+} from 'react-native';
+import { Ionicons } from './AppIcon';
+import { useApp } from '../store/ContexteApp';
+import type { ResultatExamenNeutre } from '../types/resultatsExamens';
+
+interface CarteResultatNeutreProps {
+  resultat: ResultatExamenNeutre;
+  onPress: () => void;
+}
+
+/**
+ * Carte neutre affichée suite à une recherche exacte `PREFIXE-ANNEE:MATRICULE`.
+ * Règle stricte : affiche UNIQUEMENT la photo candidat (ou silhouette/tête grisée)
+ * et l'identification de la session/clé — ne révèle jamais le nom, la réussite/échec ni les notes.
+ */
+export default function CarteResultatNeutre({ resultat, onPress }: CarteResultatNeutreProps) {
+  const { couleurs } = useApp();
+  const styles = getStyles(couleurs);
+
+  const badgeInfo = (() => {
+    switch (resultat.accessState) {
+      case 'gratuit':
+        return { label: 'Accès gratuit', icon: 'download-outline' as const, bg: '#10B981' };
+      case 'auteur_libre':
+        return { label: 'Votre publication', icon: 'book-outline' as const, bg: '#D97706' };
+      case 'debloque_pret':
+        return {
+          label: resultat.wasRedownloadReset ? 'Prêt à re-télécharger' : 'Débloqué · PDF prêt',
+          icon: 'cloud-download-outline' as const,
+          bg: '#10B981',
+        };
+      case 'verrouille_vip_dispo':
+        return { label: 'Inclus VIP · 1 crédit', icon: 'sparkles' as const, bg: '#6B1124' };
+      case 'verrouille_vip_epuise':
+        return { label: 'Crédits VIP épuisés · 200 F', icon: 'lock-closed' as const, bg: '#3B0B14' };
+      default:
+        return { label: 'Verrouillé · 200 FCFA', icon: 'lock-closed' as const, bg: '#1F2937' };
+    }
+  })();
+
+  const dateExp = (() => {
+    try {
+      return new Date(resultat.expiresAt).toLocaleDateString('fr-FR', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+      });
+    } catch {
+      return '';
+    }
+  })();
+
+  return (
+    <TouchableOpacity
+      style={[
+        styles.card,
+        Platform.OS === 'web' && ({ cursor: 'pointer' } as any),
+      ]}
+      activeOpacity={0.85}
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={`Consulter le résultat ${resultat.lookupKey}`}
+    >
+      {/* Zone photo neutre ou silhouette/tête grisée */}
+      <View style={styles.photoBox}>
+        {resultat.photoSignedUrl ? (
+          Platform.OS === 'web' ? (
+            React.createElement('img', {
+              src: resultat.photoSignedUrl,
+              alt: 'Photo candidat',
+              referrerPolicy: 'no-referrer',
+              draggable: false,
+              style: {
+                width: '100%',
+                height: '100%',
+                objectFit: 'cover',
+                display: 'block',
+              },
+            })
+          ) : (
+            <Image
+              source={{ uri: resultat.photoSignedUrl }}
+              style={styles.photoImg}
+              resizeMode="cover"
+            />
+          )
+        ) : (
+          <View style={styles.silhouetteWrap}>
+            <View style={styles.silhouetteHead} />
+            <View style={styles.silhouetteShoulders} />
+          </View>
+        )}
+
+        <View style={[styles.badgeEtat, { backgroundColor: badgeInfo.bg }]}>
+          <Ionicons name={badgeInfo.icon} size={11} color="#FFFFFF" />
+          <Text style={styles.badgeEtatTxt}>{badgeInfo.label}</Text>
+        </View>
+      </View>
+
+      {/* Identification neutre de la session & clé uniquement */}
+      <View style={styles.body}>
+        <View style={styles.topRow}>
+          <View style={styles.chipSession}>
+            <Ionicons name="school-outline" size={12} color={couleurs.primaire} />
+            <Text style={styles.chipSessionTxt}>{resultat.cleCampagne}</Text>
+          </View>
+          {dateExp ? <Text style={styles.expTxt}>Valable jusqu'au {dateExp}</Text> : null}
+        </View>
+
+        <Text style={styles.titre} numberOfLines={2}>
+          {resultat.titre}
+        </Text>
+
+        {resultat.etablissement ? (
+          <Text style={styles.etab} numberOfLines={1}>
+            {resultat.etablissement}
+          </Text>
+        ) : null}
+
+        <View style={styles.keyBox}>
+          <Ionicons name="key-outline" size={14} color={couleurs.primaire} />
+          <Text style={styles.keyTxt} numberOfLines={1}>
+            {resultat.lookupKey}
+          </Text>
+        </View>
+
+        <View style={styles.footerRow}>
+          <Text style={styles.hintTxt}>
+            {resultat.estGratuit || resultat.accessState === 'debloque_pret' || resultat.accessState === 'auteur_libre'
+              ? 'Touchez pour ouvrir et télécharger le PDF (1 page)'
+              : 'Résultat masqué · Touchez pour débloquer le PDF'}
+          </Text>
+          <View style={styles.arrowBtn}>
+            <Ionicons name="arrow-forward" size={14} color="#FAF6EB" />
+          </View>
+        </View>
+      </View>
+    </TouchableOpacity>
+  );
+}
+
+const getStyles = (c: any) =>
+  StyleSheet.create({
+    card: {
+      backgroundColor: c.fondCarte,
+      borderRadius: 20,
+      borderWidth: 1.5,
+      borderColor: c.bordureElevee || c.bordure,
+      overflow: 'hidden',
+      shadowColor: '#000',
+      shadowOffset: { width: 0, height: 6 },
+      shadowOpacity: c.estSombre ? 0.3 : 0.08,
+      shadowRadius: 14,
+      elevation: 4,
+      maxWidth: 420,
+      width: '100%',
+      alignSelf: 'center',
+    },
+    photoBox: {
+      height: 170,
+      backgroundColor: c.estSombre ? '#252528' : '#ECEAE6',
+      alignItems: 'center',
+      justifyContent: 'center',
+      position: 'relative',
+      overflow: 'hidden',
+    },
+    photoImg: {
+      width: '100%',
+      height: '100%',
+    },
+    silhouetteWrap: {
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    silhouetteHead: {
+      width: 52,
+      height: 52,
+      borderRadius: 26,
+      backgroundColor: c.estSombre ? '#52525B' : '#BDB9B4',
+      marginBottom: 8,
+    },
+    silhouetteShoulders: {
+      width: 96,
+      height: 44,
+      borderTopLeftRadius: 48,
+      borderTopRightRadius: 48,
+      backgroundColor: c.estSombre ? '#52525B' : '#BDB9B4',
+    },
+    badgeEtat: {
+      position: 'absolute',
+      bottom: 10,
+      right: 10,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 5,
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+      borderRadius: 999,
+    },
+    badgeEtatTxt: {
+      color: '#FFFFFF',
+      fontSize: 11,
+      fontWeight: '800',
+    },
+    body: {
+      padding: 16,
+      gap: 8,
+    },
+    topRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+    },
+    chipSession: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 5,
+      backgroundColor: c.estSombre ? 'rgba(249,168,184,0.12)' : 'rgba(107,17,36,0.08)',
+      paddingHorizontal: 9,
+      paddingVertical: 4,
+      borderRadius: 8,
+    },
+    chipSessionTxt: {
+      fontSize: 11,
+      fontWeight: '800',
+      color: c.primaire,
+    },
+    expTxt: {
+      fontSize: 10.5,
+      color: c.texteSecondaire,
+      fontWeight: '600',
+    },
+    titre: {
+      fontSize: 16,
+      fontWeight: '800',
+      color: c.texte,
+      lineHeight: 22,
+    },
+    etab: {
+      fontSize: 12.5,
+      color: c.texteSecondaire,
+      fontWeight: '600',
+    },
+    keyBox: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 7,
+      paddingHorizontal: 11,
+      paddingVertical: 8,
+      borderRadius: 10,
+      backgroundColor: c.fond,
+      borderWidth: 1,
+      borderColor: c.bordure,
+    },
+    keyTxt: {
+      fontSize: 13,
+      fontWeight: '800',
+      color: c.texte,
+      letterSpacing: 0.4,
+      flex: 1,
+    },
+    footerRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 10,
+      marginTop: 4,
+      paddingTop: 10,
+      borderTopWidth: 1,
+      borderTopColor: c.bordure,
+    },
+    hintTxt: {
+      flex: 1,
+      fontSize: 11.5,
+      color: c.texteSecondaire,
+      fontWeight: '600',
+    },
+    arrowBtn: {
+      width: 30,
+      height: 30,
+      borderRadius: 15,
+      backgroundColor: '#6B1124',
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+  });

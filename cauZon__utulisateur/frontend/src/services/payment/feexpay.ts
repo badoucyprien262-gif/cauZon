@@ -31,6 +31,7 @@ export type FeexPayOperateur =
 export const TARIFS_OFFICIELS_FCFA: Record<TypeOperationPaiement, number> = {
   achat_acte: 200,
   achat_lot: 200,
+  achat_resultat_examen: 200,
   abonnement_vip: 1000,
   extension_lambda: 1500,
   extension_posteur: 1500,
@@ -40,6 +41,7 @@ export interface InitPaiementParams {
   type_operation: TypeOperationPaiement;
   document_id?: string | null;
   document_ids?: string[] | null;
+  result_entry_id?: string | null;
   operateur?: FeexPayOperateur;
   /** Numéro Mobile Money transmis une seule fois, jamais enregistré */
   phone?: string;
@@ -147,6 +149,7 @@ export async function initierPaiementFeexPay(
         type_operation: params.type_operation,
         document_id: params.document_id ?? null,
         document_ids: params.document_ids ?? undefined,
+        result_entry_id: params.result_entry_id ?? undefined,
         operateur: params.operateur || 'WEB',
         phone: params.phone ? formatPhoneFeexPay(params.phone) : '',
         return_url: params.return_url || defaults.return_url,

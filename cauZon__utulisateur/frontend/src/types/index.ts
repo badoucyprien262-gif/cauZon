@@ -6,6 +6,7 @@ export type LibrarySourceType = 'purchase_200' | 'vip_acquisition' | 'personal_i
 export type TypeOperationPaiement =
   | 'achat_acte'
   | 'achat_lot'
+  | 'achat_resultat_examen'
   | 'abonnement_vip'
   | 'extension_lambda'
   | 'extension_posteur';

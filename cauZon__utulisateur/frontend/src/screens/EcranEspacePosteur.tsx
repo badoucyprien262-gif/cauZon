@@ -21,7 +21,13 @@ import { supabase } from '../lib/supabase';
 import TransitionPage from '../components/TransitionPage';
 import ModaleExtensionPosteur from '../components/ModaleExtensionPosteur';
 import ModalePublicationPosteur from '../components/ModalePublicationPosteur';
+import ModalePublicationResultats from '../components/ModalePublicationResultats';
 import ModaleRetraitPosteur from '../components/ModaleRetraitPosteur';
+import {
+  listerMesLotsResultatsPosteur,
+  supprimerLotResultatsPosteur,
+} from '../services/serviceResultatsExamens';
+import type { LotResultatPosteur } from '../types/resultatsExamens';
 import ModaleConfirmationCauzon from '../components/ModaleConfirmationCauzon';
 import ModaleConnexionRequise from '../components/ModaleConnexionRequise';
 import { televerserAvatarSecurise } from '../services/serviceAvatar';
@@ -83,11 +89,14 @@ export default function EcranEspacePosteur() {
   const [rafraichissement, setRafraichissement] = useState(false);
   const [modaleExtension, setModaleExtension] = useState(false);
   const [modalePublication, setModalePublication] = useState(false);
+  const [modaleResultats, setModaleResultats] = useState(false);
   const [modaleRetrait, setModaleRetrait] = useState(false);
   const [modaleConnexionVisible, setModaleConnexionVisible] = useState(false);
   const [uploadAvatarEnCours, setUploadAvatarEnCours] = useState(false);
   const [historiqueOuvert, setHistoriqueOuvert] = useState(false);
   const [docASupprimer, setDocASupprimer] = useState<PublicationPosteur | null>(null);
+  const [lotsResultats, setLotsResultats] = useState<LotResultatPosteur[]>([]);
+  const [lotResultatASupprimer, setLotResultatASupprimer] = useState<LotResultatPosteur | null>(null);
 
   const [pseudo, setPseudo] = useState('');
   const [bio, setBio] = useState('');
@@ -113,8 +122,12 @@ export default function EcranEspacePosteur() {
       }
       if (!silencieux) setChargement(true);
       try {
-        const data = await chargerEspacePosteur(userId);
+        const [data, mesLots] = await Promise.all([
+          chargerEspacePosteur(userId),
+          listerMesLotsResultatsPosteur(),
+        ]);
         setEspace(data);
+        setLotsResultats(mesLots);
         if (data.wallet?.avatar_url) {
           setAvatarPerso(data.wallet.avatar_url);
         }
@@ -242,6 +255,21 @@ export default function EcranEspacePosteur() {
       retirerDocumentDuCacheAccueil(target.id);
       charger(true);
     }
+  };
+
+  const confirmerSuppressionLotResultat = async () => {
+    if (!lotResultatASupprimer) return;
+    const cible = lotResultatASupprimer;
+    setLotResultatASupprimer(null);
+    setLotsResultats((prev) => prev.filter((l) => l.id !== cible.id));
+    const res = await supprimerLotResultatsPosteur(cible.id);
+    if (!res.success) {
+      afficherToast(res.message, 'Suppression impossible', 'erreur');
+      charger(true);
+      return;
+    }
+    afficherToast(res.message, 'Résultats retirés', 'succes');
+    charger(true);
   };
 
   const ouvrirMaPublication = useCallback(
@@ -789,6 +817,93 @@ export default function EcranEspacePosteur() {
             </View>
           )}
 
+          {/* 4B. MES RÉSULTATS D'EXAMENS TEMPORAIRES (VISIBLE UNIQUEMENT CHEZ LE POSTEUR · <= 45 JOURS) */}
+          <View style={styles.sectionTitreLigne}>
+            <Text style={styles.sectionTitre}>Résultats temporaires ({lotsResultats.length})</Text>
+            <TouchableOpacity
+              style={[styles.boutonPublierEntete, posteurBloque && { opacity: 0.45 }]}
+              onPress={() => {
+                if (posteurBloque) {
+                  afficherToast(
+                    motifBlocagePosteur || "Votre espace posteur est bloqué par l'administration.",
+                    'Publication bloquée',
+                    'erreur'
+                  );
+                  return;
+                }
+                setModaleResultats(true);
+              }}
+              activeOpacity={0.85}
+            >
+              <Ionicons name="school-outline" size={14} color="#FFFFFF" style={{ marginRight: 5 }} />
+              <Text style={styles.boutonPublierEnteteTxt}>{posteurBloque ? 'Bloqué' : 'Publier résultats'}</Text>
+            </TouchableOpacity>
+          </View>
+
+          {lotsResultats.length === 0 ? (
+            <View style={styles.carte}>
+              <Text style={{ fontSize: 12.5, color: couleurs.texteSecondaire, lineHeight: 18 }}>
+                Publiez un tableau Excel (.xlsx) ou CSV de résultats d'examens/contrôles (optionnel : .zip photos). Aucune apparition dans le fil public : vos candidats accèdent uniquement par recherche exacte <Text style={{ fontWeight: '800', color: couleurs.primaire }}>PREFIXE-ANNEE:MATRICULE</Text> pendant 45 jours maximum.
+              </Text>
+            </View>
+          ) : (
+            <View style={{ paddingHorizontal: 16, gap: 10, marginBottom: 14 }}>
+              {lotsResultats.map((lot) => (
+                <View key={lot.id} style={styles.carteResultatSuivi}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap', flex: 1 }}>
+                      <View style={styles.badgeCleResultat}>
+                        <Text style={styles.badgeCleResultatTxt}>{lot.cle_campagne_norm}:MATRICULE</Text>
+                      </View>
+                      <View
+                        style={[
+                          styles.badgeAccesResultat,
+                          { backgroundColor: lot.est_gratuit ? 'rgba(16,185,129,0.14)' : 'rgba(107,17,36,0.12)' },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.badgeAccesResultatTxt,
+                            { color: lot.est_gratuit ? '#059669' : couleurs.primaire },
+                          ]}
+                        >
+                          {lot.est_gratuit
+                            ? 'Gratuit'
+                            : `200 F · ${lot.nature_publication === 'commercial' ? '+50 F' : 'Bénévole'}`}
+                        </Text>
+                      </View>
+                    </View>
+                    <TouchableOpacity
+                      style={styles.btnSupprResultat}
+                      onPress={() => setLotResultatASupprimer(lot)}
+                      accessibilityLabel="Supprimer ce lot de résultats"
+                    >
+                      <Ionicons name="trash-outline" size={14} color="#FFFFFF" />
+                    </TouchableOpacity>
+                  </View>
+
+                  <Text style={styles.docTitre} numberOfLines={2}>
+                    {lot.titre}
+                  </Text>
+                  {lot.etablissement ? (
+                    <Text style={styles.docMeta} numberOfLines={1}>
+                      {lot.etablissement}
+                    </Text>
+                  ) : null}
+
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 }}>
+                    <Text style={styles.docMeta}>
+                      {lot.total_candidats} candidat{lot.total_candidats > 1 ? 's' : ''} · {lot.downloads_count} téléchargement{lot.downloads_count > 1 ? 's' : ''}
+                    </Text>
+                    <Text style={{ fontSize: 11, fontWeight: '800', color: couleurs.primaire }}>
+                      Expire dans {lot.jours_restants} j
+                    </Text>
+                  </View>
+                </View>
+              ))}
+            </View>
+          )}
+
           <ReglesPublication styles={styles} couleurs={couleurs} />
         </ScrollView>
 
@@ -804,6 +919,11 @@ export default function EcranEspacePosteur() {
           authorPseudo={nomAffiche}
           authorAvatarUrl={avatar}
           onDemanderExtension={() => setModaleExtension(true)}
+        />
+        <ModalePublicationResultats
+          visible={modaleResultats}
+          onClose={() => setModaleResultats(false)}
+          onSuccess={() => charger(true)}
         />
         <ModaleExtensionPosteur
           visible={modaleExtension}
@@ -828,6 +948,19 @@ export default function EcranEspacePosteur() {
           texteConfirmer="Retirer du catalogue"
           onAnnuler={() => setDocASupprimer(null)}
           onConfirmer={confirmerSuppressionDoc}
+          type="danger"
+        />
+        <ModaleConfirmationCauzon
+          visible={Boolean(lotResultatASupprimer)}
+          titre="Supprimer ces résultats temporaires ?"
+          message={
+            lotResultatASupprimer
+              ? `La publication "${lotResultatASupprimer.titre}" (${lotResultatASupprimer.cle_campagne_norm}) et ses photos associées seront définitivement supprimées avant la fin des ${lotResultatASupprimer.duree_jours} jours.`
+              : ''
+          }
+          texteConfirmer="Supprimer définitivement"
+          onAnnuler={() => setLotResultatASupprimer(null)}
+          onConfirmer={confirmerSuppressionLotResultat}
           type="danger"
         />
       </SafeAreaView>
@@ -948,4 +1081,10 @@ const getStyles = (c: any) =>
     docMeta: { flex: 1, fontSize: 10.5, color: c.texteSecondaire },
     badgeLireAuteur: { flexDirection: 'row', alignItems: 'center', gap: 3, paddingHorizontal: 7, paddingVertical: 3, borderRadius: 8, backgroundColor: c.estSombre ? 'rgba(255,255,255,0.08)' : 'rgba(127,1,31,0.08)' },
     badgeLireAuteurTxt: { fontSize: 10, fontWeight: '800', color: c.primaire },
+    carteResultatSuivi: { backgroundColor: c.fondCarte, borderRadius: 16, padding: 14, borderWidth: 1, borderColor: c.bordure, gap: 6 },
+    badgeCleResultat: { backgroundColor: c.estSombre ? 'rgba(249,168,184,0.14)' : 'rgba(107,17,36,0.09)', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8 },
+    badgeCleResultatTxt: { fontSize: 10.5, fontWeight: '800', color: c.primaire },
+    badgeAccesResultat: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8 },
+    badgeAccesResultatTxt: { fontSize: 10.5, fontWeight: '800' },
+    btnSupprResultat: { width: 28, height: 28, borderRadius: 14, backgroundColor: 'rgba(220,38,38,0.85)', alignItems: 'center', justifyContent: 'center' },
   });

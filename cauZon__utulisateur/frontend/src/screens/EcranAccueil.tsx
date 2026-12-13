@@ -39,6 +39,13 @@ import { Document } from '../types';
 import { RootStackParamList } from '../navigation/NavigateurApp';
 import { useApp } from '../store/ContexteApp';
 import CarteDocument from '../components/CarteDocument';
+import CarteResultatNeutre from '../components/CarteResultatNeutre';
+import ModaleConsultationResultat from '../components/ModaleConsultationResultat';
+import {
+  estRequeteCleResultatExamen,
+  rechercherResultatExamenExact,
+} from '../services/serviceResultatsExamens';
+import type { ResultatExamenNeutre } from '../types/resultatsExamens';
 import TransitionPage from '../components/TransitionPage';
 import { ANIMATIONS } from '../theme/animations';
 import SkeletonCarte from '../components/SkeletonCarte';
@@ -118,6 +125,51 @@ export default function EcranAccueil() {
   const [selectedDocIds, setSelectedDocIds] = useState<string[]>([]);
   const [partageLotEnCours, setPartageLotEnCours] = useState(false);
   const [acquisitionVipLotEnCours, setAcquisitionVipLotEnCours] = useState(false);
+
+  // Module isolé : recherche exacte de résultat d'examen temporaire (`PREFIXE-ANNEE:MATRICULE`)
+  const estModeRechercheResultat = useMemo(
+    () => estRequeteCleResultatExamen(searchQuery),
+    [searchQuery]
+  );
+  const [rechercheResultatEnCours, setRechercheResultatEnCours] = useState(false);
+  const [resultatExamenTrouve, setResultatExamenTrouve] = useState<ResultatExamenNeutre | null>(null);
+  const [resultatExamenMessageVide, setResultatExamenMessageVide] = useState<string | null>(null);
+  const [modaleResultatVisible, setModaleResultatVisible] = useState(false);
+
+  useEffect(() => {
+    if (!estModeRechercheResultat) {
+      setRechercheResultatEnCours(false);
+      setResultatExamenTrouve(null);
+      setResultatExamenMessageVide(null);
+      return;
+    }
+
+    let cancelled = false;
+    setRechercheResultatEnCours(true);
+    setResultatExamenMessageVide(null);
+
+    const timer = setTimeout(async () => {
+      const res = await rechercherResultatExamenExact(searchQuery);
+      if (cancelled) return;
+      setRechercheResultatEnCours(false);
+
+      if (res.found && res.resultat) {
+        setResultatExamenTrouve(res.resultat);
+        setResultatExamenMessageVide(null);
+      } else {
+        setResultatExamenTrouve(null);
+        setResultatExamenMessageVide(
+          res.error ||
+            `Aucun résultat actif trouvé pour "${res.normalizedKey || searchQuery.trim()}". Vérifiez la clé (PREFIXE-ANNEE:MATRICULE) ou la durée de validité.`
+        );
+      }
+    }, 350);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [searchQuery, estModeRechercheResultat]);
 
   // 🚀 Initialisation instantanée depuis le cache de préchargement
   const cacheInitial = getCacheAccueilInstantane();
@@ -1192,7 +1244,7 @@ export default function EcranAccueil() {
               <View style={styles.searchBar}>
                 <Ionicons name="search-outline" size={18} color={couleurs.texteSecondaire} />
                 <TextInput
-                  placeholder="Rechercher des cours, annales..."
+                  placeholder="Rechercher un cours ou PREFIXE-ANNEE:MATRICULE..."
                   placeholderTextColor={couleurs.texteSecondaire}
                   value={searchQuery}
                   onChangeText={setSearchQuery}
@@ -1448,83 +1500,115 @@ export default function EcranAccueil() {
           );
         })()}
 
-        {/* 4. Grille de Documents / Skeletons / Erreur */}
-        <View style={styles.gridHeader}>
-          <Text style={styles.sectionTitle}>Documents disponibles</Text>
-          <Text style={styles.resultCount}>
-            {loading ? '...' : `${filteredDocuments.length} document${filteredDocuments.length > 1 ? 's' : ''}`}
-          </Text>
-        </View>
+        {/* 4. Module Isolé Résultats (recherche exacte PREFIXE-ANNEE:MATRICULE) OU Grille Classique */}
+        {estModeRechercheResultat ? (
+          <View style={{ paddingHorizontal: 16, paddingBottom: 24, gap: 14 }}>
+            <View style={styles.gridHeader}>
+              <Text style={styles.sectionTitle}>Recherche exacte de résultat</Text>
+              <Text style={styles.resultCount}>
+                {rechercheResultatEnCours ? 'Vérification…' : resultatExamenTrouve ? '1 résultat' : '0 résultat'}
+              </Text>
+            </View>
 
-        {loading ? (
-          <View style={styles.gridContainer}>
-            <View style={styles.columnWrapper}>
-              <SkeletonCarte largeur={largeurCarte} />
-              <SkeletonCarte largeur={largeurCarte} />
-            </View>
-            <View style={styles.columnWrapper}>
-              <SkeletonCarte largeur={largeurCarte} />
-              <SkeletonCarte largeur={largeurCarte} />
-            </View>
-          </View>
-        ) : error ? (
-          <View style={styles.errorContainer}>
-            <Ionicons name="cloud-offline-outline" size={48} color="#E74C3C" />
-            <Text style={styles.errorText}>{error}</Text>
-            <TouchableOpacity style={styles.retryBtn} onPress={() => loadDocuments(true)}>
-              <Text style={styles.retryBtnText}>Réessayer</Text>
-            </TouchableOpacity>
-          </View>
-        ) : filteredDocuments.length === 0 ? (
-          <View style={styles.emptyContainer}>
-            <Ionicons name="document-text-outline" size={48} color={couleurs.texteSecondaire} />
-            <Text style={styles.emptyText}>Aucun document disponible pour le moment</Text>
-          </View>
-        ) : (
-          <View style={styles.gridContainer}>
-            {Platform.OS === 'web' ? (
-              Array.from({ length: Math.ceil(filteredDocuments.length / nombreColonnes) }).map((_, rowIndex) => {
-                const sliceStart = rowIndex * nombreColonnes;
-                const rowItems = filteredDocuments.slice(sliceStart, sliceStart + nombreColonnes);
-                return (
-                  <View key={`grid-row-${rowIndex}`} style={[styles.columnWrapper, { marginBottom: 16 }]}>
-                    {rowItems.map((item) => (
-                      <CarteDocument
-                        key={item.id}
-                        document={item}
-                        largeur={largeurCarte}
-                        modeSelection={modeSelection}
-                        estSelectionne={selectedDocIds.includes(item.id)}
-                        onToggleSelection={toggleSelectionDocument}
-                        onLongPressMenu={(doc) => setDocMenuAppuiLong(doc)}
-                        onPartagerDirect={partagerDocument}
-                        onPress={() =>
-                          navigation.navigate('DocumentViewer', {
-                            document: item,
-                            onUnlock: (id) => {
-                              debloquerDocument(id);
-                            },
-                          })
-                        }
-                        onUnlockPress={() => handleUnlock(item.id, item.prix)}
-                      />
-                    ))}
-                  </View>
-                );
-              })
-            ) : (
-              <FlatList
-                key={nombreColonnes}
-                data={filteredDocuments}
-                extraData={{ modeSelection, selectedDocIds }}
-                renderItem={renderDocumentCard}
-                keyExtractor={(item) => item.id}
-                numColumns={nombreColonnes}
-                scrollEnabled={false}
-                columnWrapperStyle={styles.columnWrapper}
+            {rechercheResultatEnCours ? (
+              <View style={styles.emptyContainer}>
+                <ActivityIndicator size="large" color={couleurs.primaire} />
+                <Text style={styles.emptyText}>Recherche sécurisée en cours…</Text>
+              </View>
+            ) : resultatExamenTrouve ? (
+              <CarteResultatNeutre
+                resultat={resultatExamenTrouve}
+                onPress={() => setModaleResultatVisible(true)}
               />
+            ) : (
+              <View style={styles.emptyContainer}>
+                <Ionicons name="search-outline" size={44} color={couleurs.texteSecondaire} />
+                <Text style={[styles.emptyText, { textAlign: 'center', paddingHorizontal: 16 }]}>
+                  {resultatExamenMessageVide || 'Aucun résultat actif trouvé pour cette clé.'}
+                </Text>
+              </View>
             )}
           </View>
+        ) : (
+          <>
+            <View style={styles.gridHeader}>
+              <Text style={styles.sectionTitle}>Documents disponibles</Text>
+              <Text style={styles.resultCount}>
+                {loading ? '...' : `${filteredDocuments.length} document${filteredDocuments.length > 1 ? 's' : ''}`}
+              </Text>
+            </View>
+
+            {loading ? (
+              <View style={styles.gridContainer}>
+                <View style={styles.columnWrapper}>
+                  <SkeletonCarte largeur={largeurCarte} />
+                  <SkeletonCarte largeur={largeurCarte} />
+                </View>
+                <View style={styles.columnWrapper}>
+                  <SkeletonCarte largeur={largeurCarte} />
+                  <SkeletonCarte largeur={largeurCarte} />
+                </View>
+              </View>
+            ) : error ? (
+              <View style={styles.errorContainer}>
+                <Ionicons name="cloud-offline-outline" size={48} color="#E74C3C" />
+                <Text style={styles.errorText}>{error}</Text>
+                <TouchableOpacity style={styles.retryBtn} onPress={() => loadDocuments(true)}>
+                  <Text style={styles.retryBtnText}>Réessayer</Text>
+                </TouchableOpacity>
+              </View>
+            ) : filteredDocuments.length === 0 ? (
+              <View style={styles.emptyContainer}>
+                <Ionicons name="document-text-outline" size={48} color={couleurs.texteSecondaire} />
+                <Text style={styles.emptyText}>Aucun document disponible pour le moment</Text>
+              </View>
+            ) : (
+              <View style={styles.gridContainer}>
+                {Platform.OS === 'web' ? (
+                  Array.from({ length: Math.ceil(filteredDocuments.length / nombreColonnes) }).map((_, rowIndex) => {
+                    const sliceStart = rowIndex * nombreColonnes;
+                    const rowItems = filteredDocuments.slice(sliceStart, sliceStart + nombreColonnes);
+                    return (
+                      <View key={`grid-row-${rowIndex}`} style={[styles.columnWrapper, { marginBottom: 16 }]}>
+                        {rowItems.map((item) => (
+                          <CarteDocument
+                            key={item.id}
+                            document={item}
+                            largeur={largeurCarte}
+                            modeSelection={modeSelection}
+                            estSelectionne={selectedDocIds.includes(item.id)}
+                            onToggleSelection={toggleSelectionDocument}
+                            onLongPressMenu={(doc) => setDocMenuAppuiLong(doc)}
+                            onPartagerDirect={partagerDocument}
+                            onPress={() =>
+                              navigation.navigate('DocumentViewer', {
+                                document: item,
+                                onUnlock: (id) => {
+                                  debloquerDocument(id);
+                                },
+                              })
+                            }
+                            onUnlockPress={() => handleUnlock(item.id, item.prix)}
+                          />
+                        ))}
+                      </View>
+                    );
+                  })
+                ) : (
+                  <FlatList
+                    key={nombreColonnes}
+                    data={filteredDocuments}
+                    extraData={{ modeSelection, selectedDocIds }}
+                    renderItem={renderDocumentCard}
+                    keyExtractor={(item) => item.id}
+                    numColumns={nombreColonnes}
+                    scrollEnabled={false}
+                    columnWrapperStyle={styles.columnWrapper}
+                  />
+                )}
+              </View>
+            )}
+          </>
         )}
 
         {/* ─── Pied de Page (Footer) Accessible & Conforme Google Play ───── */}
@@ -2029,6 +2113,18 @@ export default function EcranAccueil() {
           onOuvrirExtensionStockage={() => setStorageModalVisible(true)}
         />
       )}
+
+      {/* Modale isolée de consultation & téléchargement PDF d'une page (résultats d'examens temporaires) */}
+      <ModaleConsultationResultat
+        visible={modaleResultatVisible}
+        resultatNeutre={resultatExamenTrouve}
+        onClose={() => setModaleResultatVisible(false)}
+        onTelechargementTermine={() => {
+          setModaleResultatVisible(false);
+          setResultatExamenTrouve(null);
+          setSearchQuery('');
+        }}
+      />
       </View>
     </TransitionPage>
   );

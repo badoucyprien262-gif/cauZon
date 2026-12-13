@@ -1,0 +1,357 @@
+// ==============================================================================
+// 🎓 cauZon — Service API du Module Isolé Résultats d'Examens / Contrôles
+// Fichier : src/services/serviceResultatsExamens.ts
+//
+// - Zéro interaction avec `public.documents` ou `public.user_library_items`
+// - Normalisation stricte `PREFIXE-ANNEE:MATRICULE`
+// - Recherche neutre (1 seul résultat max), acquisition VIP, déblocage & confirmation
+// - Création de lot posteur + upload photos par paquets + suivi & suppression
+// ==============================================================================
+
+import { supabase } from '../lib/supabase';
+import type { NaturePublication } from '../types';
+import type {
+  LigneResultatImportee,
+  LotResultatPosteur,
+  ResultatExamenDebloque,
+  ResultatExamenNeutre,
+} from '../types/resultatsExamens';
+
+const EXAM_MANAGER_URL = `${process.env.EXPO_PUBLIC_SUPABASE_URL}/functions/v1/exam-results-manager`;
+const SUPABASE_ANON_KEY = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '';
+
+/**
+ * Normalise un segment de clé (préfixe ou matricule) identiquement à la fonction SQL.
+ */
+export function normaliserSegmentCle(val: string): string {
+  return String(val || '')
+    .trim()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9._/-]+/g, '');
+}
+
+/**
+ * Détecte si une saisie de la barre de recherche correspond au format
+ * exact `PREFIXE-ANNEE:MATRICULE` (tolérant espaces/accents/casse).
+ */
+export function estRequeteCleResultatExamen(query: string): boolean {
+  const raw = String(query || '').trim();
+  const colonIdx = raw.indexOf(':');
+  if (colonIdx <= 1 || colonIdx >= raw.length - 1) return false;
+  const left = raw.slice(0, colonIdx).trim();
+  const right = raw.slice(colonIdx + 1).trim();
+  const match = left.match(/^(.+)-\s*(\d{4})$/);
+  if (!match) return false;
+  const prefixNorm = normaliserSegmentCle(match[1]);
+  const matNorm = normaliserSegmentCle(right);
+  return prefixNorm.length >= 2 && matNorm.length >= 1;
+}
+
+export function construireCleCampagneNormalisee(prefixe: string, annee: number | string): string {
+  const p = normaliserSegmentCle(prefixe);
+  const y = String(annee || '').replace(/[^\d]/g, '').slice(0, 4);
+  if (!p || y.length !== 4) return '';
+  return `${p}-${y}`;
+}
+
+async function appelerExamManager(payload: Record<string, any>, requireAuth = true): Promise<any> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    apikey: SUPABASE_ANON_KEY,
+  };
+  const { data: sessionData } = await supabase.auth.getSession();
+  const token = sessionData?.session?.access_token;
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  } else if (requireAuth) {
+    return { success: false, code: 'UNAUTHENTICATED', message: 'Connectez-vous pour poursuivre.' };
+  }
+
+  try {
+    const res = await fetch(EXAM_MANAGER_URL, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    });
+    const parsed = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return {
+        success: false,
+        code: parsed?.code || `HTTP_${res.status}`,
+        message: parsed?.message || 'Erreur serveur lors de l’opération.',
+      };
+    }
+    return parsed;
+  } catch (err: any) {
+    return {
+      success: false,
+      code: 'NETWORK_ERROR',
+      message: 'Connexion insuffisante pour joindre le serveur. Vérifiez votre réseau et réessayez.',
+    };
+  }
+}
+
+export async function signerPhotoCandidat(entryId: string): Promise<string | null> {
+  if (!entryId) return null;
+  const res = await appelerExamManager({ action: 'sign_photo', entry_id: entryId }, false);
+  return res?.success && typeof res.signedUrl === 'string' ? res.signedUrl : null;
+}
+
+/**
+ * Recherche exacte `PREFIXE-ANNEE:MATRICULE` :
+ * retourne au maximum 1 carte neutre (photo/silhouette + session/clé, zéro fuite de notes).
+ */
+export async function rechercherResultatExamenExact(
+  query: string
+): Promise<{
+  found: boolean;
+  invalidFormat?: boolean;
+  normalizedKey?: string;
+  resultat?: ResultatExamenNeutre | null;
+  error?: string;
+}> {
+  try {
+    const { data, error } = await supabase.rpc('rechercher_resultat_examen', {
+      p_query: String(query || '').trim(),
+    });
+    if (error) {
+      return { found: false, error: error.message };
+    }
+    if (!data?.found) {
+      return {
+        found: false,
+        invalidFormat: Boolean(data?.invalid_format),
+        normalizedKey: data?.normalized_key,
+        resultat: null,
+      };
+    }
+
+    let photoSignedUrl: string | null = null;
+    if (data.has_photo && data.entry_id) {
+      photoSignedUrl = await signerPhotoCandidat(data.entry_id);
+    }
+
+    const resultat: ResultatExamenNeutre = {
+      entryId: data.entry_id,
+      batchId: data.batch_id,
+      authorId: data.author_id,
+      titre: data.titre,
+      etablissement: data.etablissement || null,
+      cleCampagne: data.cle_campagne,
+      lookupKey: data.lookup_key,
+      estGratuit: Boolean(data.est_gratuit),
+      prixFcfa: Number(data.prix_fcfa || 0),
+      expiresAt: data.expires_at,
+      hasPhoto: Boolean(data.has_photo),
+      photoR2Key: data.photo_r2_key || null,
+      photoSignedUrl,
+      accessState: data.access_state || 'verrouille_achat',
+      vipCreditsRestants: Number(data.vip_credits_restants || 0),
+      wasRedownloadReset: Boolean(data.was_redownload_reset),
+    };
+
+    return { found: true, resultat };
+  } catch (err: any) {
+    return {
+      found: false,
+      error: err?.message || 'Impossible de vérifier ce code pour le moment.',
+    };
+  }
+}
+
+export async function acquerirResultatExamenVip(entryId: string): Promise<{
+  success: boolean;
+  code?: string;
+  acquisitionsRestantes?: number;
+  message: string;
+}> {
+  const { data, error } = await supabase.rpc('acquerir_resultat_examen_vip', {
+    p_entry_id: entryId,
+  });
+  if (error) {
+    return {
+      success: false,
+      code: 'RPC_ERROR',
+      message: error.message || "Impossible d'acquérir ce résultat pour le moment.",
+    };
+  }
+  return {
+    success: Boolean(data?.success),
+    code: data?.code,
+    acquisitionsRestantes:
+      typeof data?.acquisitions_restantes === 'number' ? data.acquisitions_restantes : undefined,
+    message: data?.message || (data?.success ? 'Résultat débloqué.' : 'Acquisition refusée.'),
+  };
+}
+
+export async function obtenirResultatExamenDebloque(entryId: string): Promise<{
+  success: boolean;
+  code?: string;
+  message?: string;
+  resultat?: ResultatExamenDebloque | null;
+}> {
+  const { data, error } = await supabase.rpc('obtenir_resultat_examen_debloque', {
+    p_entry_id: entryId,
+  });
+  if (error) {
+    return { success: false, message: error.message };
+  }
+  if (!data?.success) {
+    return { success: false, code: data?.code, message: data?.message || 'Accès non autorisé.' };
+  }
+
+  let photoSignedUrl: string | null = null;
+  if (data.photo_r2_key && data.entry_id) {
+    photoSignedUrl = await signerPhotoCandidat(data.entry_id);
+  }
+
+  return {
+    success: true,
+    resultat: {
+      entryId: data.entry_id,
+      batchId: data.batch_id,
+      titre: data.titre,
+      etablissement: data.etablissement || null,
+      cleCampagne: data.cle_campagne,
+      matricule: data.matricule,
+      lookupKey: data.lookup_key,
+      nomPrenoms: data.nom_prenoms,
+      moyenne: data.moyenne || null,
+      statut: data.statut || null,
+      hasMatieresNotes: Boolean(data.has_matieres_notes),
+      matieresNotes: Array.isArray(data.matieres_notes) ? data.matieres_notes : [],
+      photoR2Key: data.photo_r2_key || null,
+      photoSignedUrl,
+      estGratuit: Boolean(data.est_gratuit),
+      expiresAt: data.expires_at,
+    },
+  };
+}
+
+export async function confirmerTelechargementResultat(entryId: string): Promise<boolean> {
+  try {
+    const { data, error } = await supabase.rpc('confirmer_telechargement_resultat', {
+      p_entry_id: entryId,
+    });
+    return !error && Boolean(data?.success);
+  } catch (_) {
+    return false;
+  }
+}
+
+export async function verifierDisponibiliteCleCampagne(
+  prefixe: string,
+  annee: number
+): Promise<{ available: boolean; cle?: string; message?: string }> {
+  const res = await appelerExamManager({
+    action: 'check_prefix',
+    prefixe,
+    annee,
+  });
+  return {
+    available: Boolean(res?.available),
+    cle: res?.cle_campagne_norm,
+    message: res?.message,
+  };
+}
+
+export async function publierLotResultatsPosteur(params: {
+  titre: string;
+  etablissement?: string;
+  prefixe: string;
+  annee: number;
+  dureeJours: number;
+  estGratuit: boolean;
+  naturePublication: NaturePublication;
+  hasMatieresNotes: boolean;
+  lignes: LigneResultatImportee[];
+  onProgress?: (pct: number, libelle: string) => void;
+}): Promise<{
+  success: boolean;
+  batchId?: string;
+  cleCampagne?: string;
+  expiresAt?: string;
+  message: string;
+}> {
+  params.onProgress?.(12, 'Enregistrement sécurisé des résultats…');
+
+  const createRes = await appelerExamManager({
+    action: 'create_batch',
+    titre: params.titre.trim(),
+    etablissement: params.etablissement?.trim() || null,
+    prefixe: params.prefixe.trim(),
+    annee: params.annee,
+    duree_jours: Math.min(45, Math.max(1, Math.floor(params.dureeJours))),
+    est_gratuit: params.estGratuit,
+    nature_publication: params.naturePublication,
+    has_matieres_notes: params.hasMatieresNotes,
+    entries: params.lignes.map((l) => ({
+      matriculeRaw: l.matriculeRaw,
+      nomPrenoms: l.nomPrenoms,
+      moyenne: l.moyenne || null,
+      statut: l.statut || null,
+      matieresNotes: params.hasMatieresNotes ? l.matieresNotes || [] : null,
+    })),
+  });
+
+  if (!createRes?.success || !createRes.batch_id) {
+    return {
+      success: false,
+      message: createRes?.message || 'Impossible de publier ce lot de résultats.',
+    };
+  }
+
+  const batchId: string = createRes.batch_id;
+  const lignesAvecPhoto = params.lignes.filter((l) => l.photoMatched && l.photoBase64);
+
+  if (lignesAvecPhoto.length > 0) {
+    const CHUNK = 8;
+    for (let i = 0; i < lignesAvecPhoto.length; i += CHUNK) {
+      const slice = lignesAvecPhoto.slice(i, i + CHUNK);
+      const pct = Math.min(96, 30 + Math.round(((i + slice.length) / lignesAvecPhoto.length) * 66));
+      params.onProgress?.(
+        pct,
+        `Dépôt sécurisé des photos (${Math.min(i + slice.length, lignesAvecPhoto.length)}/${lignesAvecPhoto.length})…`
+      );
+      await appelerExamManager({
+        action: 'upload_photos_chunk',
+        batch_id: batchId,
+        photos: slice.map((p) => ({
+          matricule_norm: p.matriculeNorm,
+          base64: p.photoBase64,
+        })),
+      });
+    }
+  }
+
+  params.onProgress?.(100, 'Publication des résultats terminée !');
+  return {
+    success: true,
+    batchId,
+    cleCampagne: createRes.cle_campagne_norm,
+    expiresAt: createRes.expires_at,
+    message: `Résultats publiés (${createRes.total_candidats} candidats · clé ${createRes.cle_campagne_norm}:MATRICULE).`,
+  };
+}
+
+export async function listerMesLotsResultatsPosteur(): Promise<LotResultatPosteur[]> {
+  try {
+    const { data, error } = await supabase.rpc('lister_mes_lots_resultats');
+    if (error || !data?.success || !Array.isArray(data.lots)) return [];
+    return data.lots as LotResultatPosteur[];
+  } catch (_) {
+    return [];
+  }
+}
+
+export async function supprimerLotResultatsPosteur(
+  batchId: string
+): Promise<{ success: boolean; message: string }> {
+  const res = await appelerExamManager({ action: 'delete_batch', batch_id: batchId });
+  return {
+    success: Boolean(res?.success),
+    message: res?.message || (res?.success ? 'Publication supprimée.' : 'Échec de suppression.'),
+  };
+}

@@ -127,6 +127,7 @@ serve(async (req: Request) => {
       type_operation: string;
       document_id: string | null;
       document_ids?: string[] | null;
+      result_entry_id?: string | null;
       expected_amount: number;
       idempotency_key: string;
       statut: string;
@@ -135,7 +136,7 @@ serve(async (req: Request) => {
     if (customId) {
       const { data } = await supabaseAdmin
         .from("payment_intents")
-        .select("id, user_id, type_operation, document_id, document_ids, expected_amount, idempotency_key, statut")
+        .select("id, user_id, type_operation, document_id, document_ids, result_entry_id, expected_amount, idempotency_key, statut")
         .eq("idempotency_key", customId)
         .maybeSingle();
       intent = data;
@@ -143,7 +144,7 @@ serve(async (req: Request) => {
     if (!intent) {
       const { data } = await supabaseAdmin
         .from("payment_intents")
-        .select("id, user_id, type_operation, document_id, document_ids, expected_amount, idempotency_key, statut")
+        .select("id, user_id, type_operation, document_id, document_ids, result_entry_id, expected_amount, idempotency_key, statut")
         .eq("feexpay_reference", reference)
         .maybeSingle();
       intent = data;
@@ -218,6 +219,7 @@ serve(async (req: Request) => {
         intent_id: intent.id,
         remote_status: remoteStatus,
         ...(intent.document_ids ? { document_ids: intent.document_ids } : {}),
+        ...(intent.result_entry_id ? { result_entry_id: intent.result_entry_id } : {}),
       },
     });
 
@@ -229,15 +231,15 @@ serve(async (req: Request) => {
     // 6. Push ciblé aux posteurs commerciaux uniquement (+50 F)
     if (!rpcRes.already_processed) {
       if (
-        rpcRes.type_operation === "achat_acte" &&
+        (rpcRes.type_operation === "achat_acte" || rpcRes.type_operation === "achat_resultat_examen") &&
         rpcRes.posteur_id &&
         Number(rpcRes.part_posteur) > 0
       ) {
         await notifierPosteur(
           rpcRes.posteur_id,
-          rpcRes.document_titre || "votre document",
+          rpcRes.document_titre || "votre publication",
           Number(rpcRes.part_posteur),
-          rpcRes.document_id
+          rpcRes.document_id || rpcRes.result_entry_id || ""
         );
       } else if (
         rpcRes.type_operation === "achat_lot" &&

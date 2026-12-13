@@ -1,0 +1,127 @@
+// ==============================================================================
+// 🎓 cauZon — Types du Module Isolé Résultats d'Examens / Contrôles Temporaires
+// Fichier : src/types/resultatsExamens.ts
+// ==============================================================================
+
+import type { NaturePublication } from './index';
+
+export interface MatiereNoteItem {
+  matiere: string;
+  note: string;
+}
+
+export interface LigneResultatImportee {
+  ligneSource: number;
+  matriculeRaw: string;
+  matriculeNorm: string;
+  nomPrenoms: string;
+  moyenne?: string | null;
+  statut?: string | null;
+  matieresNotes?: MatiereNoteItem[] | null;
+  photoNomFichier?: string | null;
+  photoMatched?: boolean;
+  photoBase64?: string | null;
+  photoMimeType?: 'image/jpeg' | 'image/png' | 'image/webp' | null;
+}
+
+export interface ErreurImportResultat {
+  ligne: number;
+  message: string;
+}
+
+export interface ResultatAnalyseFichierImport {
+  ok: boolean;
+  nomFichier: string;
+  format: 'xlsx' | 'csv';
+  lignesValides: LigneResultatImportee[];
+  erreurs: ErreurImportResultat[];
+  entetesDetectes: string[];
+  colonnesDetectees: {
+    matricule: boolean;
+    nomPrenoms: boolean;
+    moyenne: boolean;
+    statut: boolean;
+    photo: boolean;
+    matieres: boolean;
+    notes: boolean;
+  };
+  photosAssocieesCount: number;
+  messageErreurGlobal?: string;
+}
+
+export type EtatAccesResultat =
+  | 'gratuit'
+  | 'auteur_libre'
+  | 'debloque_pret'
+  | 'verrouille_vip_dispo'
+  | 'verrouille_vip_epuise'
+  | 'verrouille_achat';
+
+/**
+ * Carte neutre retournée par `rechercher_resultat_examen` :
+ * ne révèle JAMAIS le nom, la moyenne, le statut ni les notes avant déblocage.
+ */
+export interface ResultatExamenNeutre {
+  entryId: string;
+  batchId: string;
+  authorId: string;
+  titre: string;
+  etablissement?: string | null;
+  cleCampagne: string;
+  lookupKey: string;
+  estGratuit: boolean;
+  prixFcfa: number;
+  expiresAt: string;
+  hasPhoto: boolean;
+  photoR2Key?: string | null;
+  photoSignedUrl?: string | null;
+  accessState: EtatAccesResultat;
+  vipCreditsRestants: number;
+  wasRedownloadReset?: boolean;
+}
+
+/**
+ * Données complètes renvoyées uniquement après autorisation serveur
+ * pour l'affichage et la génération du PDF d'une page.
+ */
+export interface ResultatExamenDebloque {
+  entryId: string;
+  batchId: string;
+  titre: string;
+  etablissement?: string | null;
+  cleCampagne: string;
+  matricule: string;
+  lookupKey: string;
+  nomPrenoms: string;
+  moyenne?: string | null;
+  statut?: string | null;
+  hasMatieresNotes: boolean;
+  matieresNotes: MatiereNoteItem[];
+  photoR2Key?: string | null;
+  photoSignedUrl?: string | null;
+  estGratuit: boolean;
+  expiresAt: string;
+}
+
+/**
+ * Carte de suivi affichée uniquement dans l'Espace Posteur pendant <= 45 jours.
+ */
+export interface LotResultatPosteur {
+  id: string;
+  titre: string;
+  etablissement?: string | null;
+  prefixe_raw: string;
+  prefixe_norm: string;
+  annee: number;
+  cle_campagne_norm: string;
+  est_gratuit: boolean;
+  prix_fcfa: number;
+  nature_publication: NaturePublication;
+  duree_jours: number;
+  expires_at: string;
+  has_matieres_notes: boolean;
+  total_candidats: number;
+  downloads_count: number;
+  created_at: string;
+  jours_restants: number;
+}

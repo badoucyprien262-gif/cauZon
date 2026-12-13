@@ -43,6 +43,7 @@ type PaymentMode = "virtual_test" | "sandbox" | "live";
 type TypeOperation =
   | "achat_acte"
   | "achat_lot"
+  | "achat_resultat_examen"
   | "abonnement_vip"
   | "extension_lambda"
   | "extension_posteur";
@@ -50,6 +51,7 @@ type TypeOperation =
 const TARIFS_OFFICIELS: Record<TypeOperation, number> = {
   achat_acte: 200,
   achat_lot: 200,
+  achat_resultat_examen: 200,
   abonnement_vip: 1000,
   extension_lambda: 1500,
   extension_posteur: 1500,
@@ -191,7 +193,7 @@ serve(async (req: Request) => {
 
         const { data: intent, error: findErr } = await supabaseAdmin
           .from("payment_intents")
-          .select("id, user_id, type_operation, document_id, document_ids, expected_amount, idempotency_key, operateur, statut, metadata")
+          .select("id, user_id, type_operation, document_id, document_ids, result_entry_id, expected_amount, idempotency_key, operateur, statut, metadata")
           .eq("id", intentId)
           .maybeSingle();
 
@@ -308,6 +310,7 @@ serve(async (req: Request) => {
             mode: "virtual_test",
             simulated: true,
             ...(intent.document_ids ? { document_ids: intent.document_ids } : {}),
+            ...(intent.result_entry_id ? { result_entry_id: intent.result_entry_id } : {}),
           },
         });
 
@@ -324,12 +327,16 @@ serve(async (req: Request) => {
 
         // Notifications push posteurs sur ventes commerciales (+50 FCFA)
         if (!rpcRes.already_processed) {
-          if (rpcRes.type_operation === "achat_acte" && rpcRes.posteur_id && Number(rpcRes.part_posteur) > 0) {
+          if (
+            (rpcRes.type_operation === "achat_acte" || rpcRes.type_operation === "achat_resultat_examen") &&
+            rpcRes.posteur_id &&
+            Number(rpcRes.part_posteur) > 0
+          ) {
             await notifierPosteur(
               rpcRes.posteur_id,
-              rpcRes.document_titre || "votre document",
+              rpcRes.document_titre || "votre publication",
               Number(rpcRes.part_posteur),
-              rpcRes.document_id
+              rpcRes.document_id || rpcRes.result_entry_id || ""
             );
           } else if (rpcRes.type_operation === "achat_lot" && Array.isArray(rpcRes.poster_notifications)) {
             for (const notif of rpcRes.poster_notifications) {
@@ -498,6 +505,7 @@ serve(async (req: Request) => {
     // =========================================================================
     const typeOperation = String(body.type_operation || "") as TypeOperation;
     let documentId = body.document_id ? String(body.document_id).trim() : null;
+    let resultEntryId = body.result_entry_id ? String(body.result_entry_id).trim() : null;
     const rawDocumentIds: string[] = Array.isArray(body.document_ids)
       ? Array.from(new Set(body.document_ids.map((id: unknown) => String(id || "").trim()).filter(Boolean)))
       : [];
@@ -706,6 +714,42 @@ serve(async (req: Request) => {
         );
       }
       description = "Extension Espace Posteur cauZon (+400 Mo)";
+    } else if (typeOperation === "achat_resultat_examen") {
+      if (!resultEntryId) {
+        return json({ success: false, code: "MISSING_RESULT_ENTRY", message: "Résultat d'examen introuvable." }, 400);
+      }
+      documentId = null;
+
+      const { data: entryRow } = await supabaseAdmin
+        .from("exam_result_entries")
+        .select("id, batch_id, exam_result_batches!inner(id, titre, author_id, est_gratuit, prix_fcfa, status, expires_at)")
+        .eq("id", resultEntryId)
+        .maybeSingle();
+
+      const batchRow = (entryRow as any)?.exam_result_batches;
+      if (!entryRow || !batchRow || batchRow.status !== "active" || new Date(batchRow.expires_at).getTime() <= Date.now()) {
+        return json({ success: false, code: "RESULT_EXPIRED", message: "Ce résultat temporaire a expiré ou n'est plus disponible." }, 404);
+      }
+      if (batchRow.est_gratuit) {
+        return json({ success: false, code: "RESULT_FREE", message: "Ce résultat est gratuit : aucun paiement requis." }, 409);
+      }
+      if (batchRow.author_id && batchRow.author_id === user.id) {
+        return json({ success: false, code: "SELF_PURCHASE_FORBIDDEN", message: "Vous êtes l'auteur de cette publication : l'accès est déjà libre." }, 403);
+      }
+
+      const { data: existingAccess } = await supabaseAdmin
+        .from("exam_result_accesses")
+        .select("id")
+        .eq("user_id", user.id)
+        .eq("entry_id", resultEntryId)
+        .maybeSingle();
+
+      if (existingAccess) {
+        return json({ success: false, code: "ALREADY_OWNED", message: "Ce résultat est déjà débloqué pour votre compte." }, 409);
+      }
+
+      expectedAmount = 200;
+      description = `Résultat examen cauZon : ${batchRow.titre}`;
     }
 
     // 5. Création de l'intention de paiement
@@ -719,6 +763,7 @@ serve(async (req: Request) => {
         type_operation: typeOperation,
         document_id: documentId,
         document_ids: validLotIds,
+        result_entry_id: resultEntryId,
         expected_amount: expectedAmount,
         idempotency_key: idempotencyKey,
         operateur,
@@ -727,6 +772,7 @@ serve(async (req: Request) => {
           description,
           mode: paymentMode,
           ...(validLotIds ? { document_ids: validLotIds, count: validLotIds.length } : {}),
+          ...(resultEntryId ? { result_entry_id: resultEntryId } : {}),
         },
       })
       .select("id, idempotency_key, expected_amount")

@@ -1,0 +1,608 @@
+// ==============================================================================
+// 🎓 cauZon — EDGE FUNCTION : exam-results-manager
+// Module isolé de publication temporaire de résultats d'examens / contrôles
+//
+// Actions :
+//   - check_prefix        : vérifie la disponibilité de PREFIXE-ANNEE (actifs)
+//   - create_batch        : crée un lot (<= 45 jours) + insère les entrées validées
+//   - upload_photos_chunk : valide (magic bytes JPEG/PNG/WebP <= 2 Mo) et dépose sur R2 privé
+//   - sign_photo          : signe une URL courte (5 min) pour une photo candidat active
+//   - delete_batch        : supprime un lot du posteur + purge ses photos R2
+//   - purge_expired       : purge les lots expirés en base + supprime les photos R2 associées
+// ==============================================================================
+
+import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.0";
+
+const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
+const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
+const R2_ACCOUNT_ID = (Deno.env.get("R2_ACCOUNT_ID") || "").trim();
+const R2_ENDPOINT_RAW = (Deno.env.get("R2_ENDPOINT") || (R2_ACCOUNT_ID ? `https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com` : "")).trim();
+const R2_ACCESS_KEY_ID = (Deno.env.get("R2_ACCESS_KEY_ID") || "").trim();
+const R2_SECRET_ACCESS_KEY = (Deno.env.get("R2_SECRET_ACCESS_KEY") || "").trim();
+const R2_BUCKET_NAME = (Deno.env.get("R2_BUCKET_NAME") || "cauzon-docs").trim();
+const CRON_PURGE_SECRET = (Deno.env.get("CRON_PURGE_SECRET") || "").trim();
+
+function normalizeOrigin(raw: string): string {
+  if (!raw) return "";
+  try {
+    return new URL(raw).origin;
+  } catch (_) {
+    return raw.replace(/\/+$/, "");
+  }
+}
+
+const R2_ENDPOINT = normalizeOrigin(R2_ENDPOINT_RAW);
+const MAX_PHOTO_BYTES = 2 * 1024 * 1024; // 2 Mo max / photo candidat
+const MAX_BATCH_ENTRIES = 10000;
+
+const supabaseAdmin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
+
+const CORS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-cron-secret",
+};
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { ...CORS, "Content-Type": "application/json" },
+  });
+
+function normaliserSegment(val: string): string {
+  return String(val || "")
+    .trim()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toUpperCase()
+    .replace(/[^A-Z0-9._/-]+/g, "");
+}
+
+function encodeR2Path(bucket: string, key: string): string {
+  const segments = key.split("/").filter(Boolean).map((s) => encodeURIComponent(s));
+  return `/${encodeURIComponent(bucket)}/${segments.join("/")}`;
+}
+
+function toHex(buf: ArrayBuffer | Uint8Array): string {
+  const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function sha256Hex(data: Uint8Array | string): Promise<string> {
+  const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
+  const hash = await crypto.subtle.digest("SHA-256", bytes);
+  return toHex(hash);
+}
+
+async function hmacSha256(key: Uint8Array | string, data: string): Promise<Uint8Array> {
+  const rawKey = typeof key === "string" ? new TextEncoder().encode(key) : key;
+  const cryptoKey = await crypto.subtle.importKey("raw", rawKey, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", cryptoKey, new TextEncoder().encode(data));
+  return new Uint8Array(sig);
+}
+
+async function deriveSigningKey(secretKey: string, dateStamp: string): Promise<Uint8Array> {
+  const kDate = await hmacSha256(`AWS4${secretKey}`, dateStamp);
+  const kRegion = await hmacSha256(kDate, "auto");
+  const kService = await hmacSha256(kRegion, "s3");
+  return await hmacSha256(kService, "aws4_request");
+}
+
+function amzDates(): { amzDate: string; dateStamp: string } {
+  const now = new Date();
+  const iso = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
+  return { amzDate: iso, dateStamp: iso.slice(0, 8) };
+}
+
+async function createPresignedR2Url(
+  method: "GET" | "PUT" | "DELETE",
+  key: string,
+  expiresSeconds = 300
+): Promise<string> {
+  if (!R2_ENDPOINT || !R2_ACCESS_KEY_ID || !R2_SECRET_ACCESS_KEY) {
+    throw new Error("Configuration Cloudflare R2 incomplète.");
+  }
+  const urlObj = new URL(R2_ENDPOINT);
+  const host = urlObj.host;
+  const canonicalUri = encodeR2Path(R2_BUCKET_NAME, key);
+  const { amzDate, dateStamp } = amzDates();
+  const credentialScope = `${dateStamp}/auto/s3/aws4_request`;
+
+  const queryParams = new URLSearchParams({
+    "X-Amz-Algorithm": "AWS4-HMAC-SHA256",
+    "X-Amz-Credential": `${R2_ACCESS_KEY_ID}/${credentialScope}`,
+    "X-Amz-Date": amzDate,
+    "X-Amz-Expires": String(expiresSeconds),
+    "X-Amz-SignedHeaders": "host",
+  });
+  queryParams.sort();
+  const canonicalQuery = queryParams.toString();
+
+  const canonicalRequest = [
+    method,
+    canonicalUri,
+    canonicalQuery,
+    `host:${host}\n`,
+    "host",
+    "UNSIGNED-PAYLOAD",
+  ].join("\n");
+
+  const stringToSign = [
+    "AWS4-HMAC-SHA256",
+    amzDate,
+    credentialScope,
+    await sha256Hex(canonicalRequest),
+  ].join("\n");
+
+  const signingKey = await deriveSigningKey(R2_SECRET_ACCESS_KEY, dateStamp);
+  const signature = toHex(await hmacSha256(signingKey, stringToSign));
+
+  return `${R2_ENDPOINT}${canonicalUri}?${canonicalQuery}&X-Amz-Signature=${signature}`;
+}
+
+async function putObjectR2(key: string, bytes: Uint8Array, contentType: string): Promise<boolean> {
+  const putUrl = await createPresignedR2Url("PUT", key, 180);
+  const res = await fetch(putUrl, {
+    method: "PUT",
+    headers: { "Content-Type": contentType },
+    body: bytes,
+  });
+  return res.ok;
+}
+
+async function deleteObjectsR2(keys: string[]): Promise<number> {
+  if (!keys.length || !R2_ENDPOINT || !R2_ACCESS_KEY_ID || !R2_SECRET_ACCESS_KEY) return 0;
+  let deleted = 0;
+  for (const key of keys) {
+    if (!key || !key.startsWith("exam-results/")) continue;
+    try {
+      const delUrl = await createPresignedR2Url("DELETE", key, 120);
+      const res = await fetch(delUrl, { method: "DELETE" });
+      if (res.ok || res.status === 404) deleted += 1;
+    } catch (_) {}
+  }
+  return deleted;
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const clean = b64.includes(",") ? b64.split(",")[1] : b64;
+  const bin = atob(clean.replace(/\s+/g, ""));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function detectImageTypeByMagicBytes(bytes: Uint8Array): { ext: string; mime: string } | null {
+  if (bytes.byteLength < 12 || bytes.byteLength > MAX_PHOTO_BYTES) return null;
+  // JPEG : FF D8 FF
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return { ext: "jpg", mime: "image/jpeg" };
+  }
+  // PNG : 89 50 4E 47 0D 0A 1A 0A
+  if (
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return { ext: "png", mime: "image/png" };
+  }
+  // WebP : RIFF....WEBP
+  if (
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return { ext: "webp", mime: "image/webp" };
+  }
+  return null;
+}
+
+async function requireAuthenticatedPoster(req: Request) {
+  const authHeader = req.headers.get("Authorization") || "";
+  const token = authHeader.replace(/^Bearer\s+/i, "").trim();
+  if (!token) {
+    return { error: json({ success: false, code: "UNAUTHENTICATED", message: "Connexion requise." }, 401) };
+  }
+  const { data: userData, error: authErr } = await supabaseAdmin.auth.getUser(token);
+  if (authErr || !userData?.user) {
+    return { error: json({ success: false, code: "INVALID_SESSION", message: "Session expirée. Reconnectez-vous." }, 401) };
+  }
+  const user = userData.user;
+
+  const [{ data: profile }, { data: wallet }] = await Promise.all([
+    supabaseAdmin.from("profiles").select("is_banned, banned_until").eq("id", user.id).maybeSingle(),
+    supabaseAdmin
+      .from("posteurs_wallets")
+      .select("est_posteur_actif, est_bloque, motif_blocage")
+      .eq("user_id", user.id)
+      .maybeSingle(),
+  ]);
+
+  if (profile?.is_banned && (!profile.banned_until || new Date(profile.banned_until).getTime() > Date.now())) {
+    return { error: json({ success: false, code: "ACCOUNT_BANNED", message: "Votre compte est actuellement suspendu." }, 403) };
+  }
+  if (!wallet?.est_posteur_actif) {
+    return { error: json({ success: false, code: "POSTER_INACTIVE", message: "Activez d'abord votre Espace Posteur." }, 403) };
+  }
+  if (wallet.est_bloque) {
+    return {
+      error: json(
+        {
+          success: false,
+          code: "POSTER_LOCKED",
+          message: wallet.motif_blocage || "Votre espace posteur est temporairement bloqué par l'administration.",
+        },
+        403
+      ),
+    };
+  }
+
+  return { user };
+}
+
+serve(async (req: Request) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
+  if (req.method !== "POST") return json({ success: false, message: "Méthode non autorisée." }, 405);
+
+  try {
+    const body = await req.json().catch(() => ({}));
+    const action = String(body.action || "").trim().toLowerCase();
+
+    // ── 1. Signature courte d'une photo candidat (5 min) ────────────────────
+    if (action === "sign_photo") {
+      const entryId = String(body.entry_id || "").trim();
+      if (!entryId) return json({ success: false, message: "Entrée manquante." }, 400);
+
+      const { data: entry } = await supabaseAdmin
+        .from("exam_result_entries")
+        .select("id, photo_r2_key, exam_result_batches!inner(status, expires_at)")
+        .eq("id", entryId)
+        .maybeSingle();
+
+      const batchInfo = (entry as any)?.exam_result_batches;
+      if (
+        !entry ||
+        !entry.photo_r2_key ||
+        !batchInfo ||
+        batchInfo.status !== "active" ||
+        new Date(batchInfo.expires_at).getTime() <= Date.now()
+      ) {
+        return json({ success: false, signedUrl: null }, 200);
+      }
+
+      const signedUrl = await createPresignedR2Url("GET", entry.photo_r2_key, 300);
+      return json({ success: true, signedUrl });
+    }
+
+    // ── 2. Purge automatique des lots expirés (DB + R2) ─────────────────────
+    if (action === "purge_expired") {
+      const cronHeader = req.headers.get("x-cron-secret") || "";
+      const authHeader = req.headers.get("Authorization") || "";
+      const isServiceRole = authHeader === `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`;
+      const isValidCron = Boolean(CRON_PURGE_SECRET && cronHeader === CRON_PURGE_SECRET);
+      if (!isServiceRole && !isValidCron) {
+        return json({ success: false, message: "Accès non autorisé." }, 403);
+      }
+
+      const { data: purgeRes, error: purgeErr } = await supabaseAdmin.rpc("purger_resultats_examens_expires");
+      if (purgeErr) {
+        return json({ success: false, message: purgeErr.message }, 500);
+      }
+      const photoKeys: string[] = Array.isArray(purgeRes?.photo_keys) ? purgeRes.photo_keys : [];
+      const deletedR2 = await deleteObjectsR2(photoKeys);
+      return json({
+        success: true,
+        deleted_batches: purgeRes?.deleted_batches || 0,
+        deleted_photos_r2: deletedR2,
+      });
+    }
+
+    // ── 3. Actions réservées aux posteurs authentifiés ──────────────────────
+    const auth = await requireAuthenticatedPoster(req);
+    if (auth.error) return auth.error;
+    const user = auth.user!;
+
+    // 3a. Vérification disponibilité préfixe + année
+    if (action === "check_prefix") {
+      const prefixeNorm = normaliserSegment(String(body.prefixe || ""));
+      const annee = Number(body.annee);
+      if (prefixeNorm.length < 2 || prefixeNorm.length > 24 || !Number.isInteger(annee) || annee < 2000 || annee > 2100) {
+        return json({ success: false, available: false, message: "Préfixe (2-24 caractères) ou année invalide." }, 400);
+      }
+      const cle = `${prefixeNorm}-${annee}`;
+      const { data: existing } = await supabaseAdmin
+        .from("exam_result_batches")
+        .select("id, expires_at")
+        .eq("cle_campagne_norm", cle)
+        .eq("status", "active")
+        .gt("expires_at", new Date().toISOString())
+        .maybeSingle();
+
+      return json({
+        success: true,
+        available: !existing,
+        cle_campagne_norm: cle,
+        message: existing ? `La clé "${cle}" est déjà utilisée par une publication active.` : `Clé "${cle}" disponible.`,
+      });
+    }
+
+    // 3b. Création d'un lot de résultats temporaires (<= 45 jours)
+    if (action === "create_batch") {
+      // Purge opportuniste des lots expirés pour libérer immédiatement les anciennes clés
+      try {
+        const { data: purgeRes } = await supabaseAdmin.rpc("purger_resultats_examens_expires");
+        if (Array.isArray(purgeRes?.photo_keys) && purgeRes.photo_keys.length > 0) {
+          await deleteObjectsR2(purgeRes.photo_keys);
+        }
+      } catch (_) {}
+
+      const titre = String(body.titre || "").trim();
+      const etablissement = body.etablissement ? String(body.etablissement).trim().slice(0, 140) : null;
+      const prefixeRaw = String(body.prefixe || "").trim();
+      const prefixeNorm = normaliserSegment(prefixeRaw);
+      const annee = Number(body.annee);
+      const dureeJours = Math.floor(Number(body.duree_jours || 30));
+      const estGratuit = Boolean(body.est_gratuit);
+      const naturePublication = String(body.nature_publication || "commercial").trim() === "benevole" ? "benevole" : "commercial";
+      const hasMatieresNotes = Boolean(body.has_matieres_notes);
+      const rawEntries: any[] = Array.isArray(body.entries) ? body.entries : [];
+
+      if (titre.length < 3 || titre.length > 160) {
+        return json({ success: false, message: "Le titre de l'examen doit contenir entre 3 et 160 caractères." }, 400);
+      }
+      if (prefixeNorm.length < 2 || prefixeNorm.length > 24) {
+        return json({ success: false, message: "Le préfixe doit contenir entre 2 et 24 caractères alphanumériques." }, 400);
+      }
+      if (!Number.isInteger(annee) || annee < 2000 || annee > 2100) {
+        return json({ success: false, message: "L'année doit être un nombre valide à 4 chiffres (ex. 2026)." }, 400);
+      }
+      if (!Number.isInteger(dureeJours) || dureeJours < 1 || dureeJours > 45) {
+        return json({ success: false, message: "La durée de validité doit être comprise entre 1 et 45 jours maximum." }, 400);
+      }
+      if (rawEntries.length === 0 || rawEntries.length > MAX_BATCH_ENTRIES) {
+        return json({ success: false, message: `Le fichier doit contenir entre 1 et ${MAX_BATCH_ENTRIES} candidats valides.` }, 400);
+      }
+
+      const cleCampagneNorm = `${prefixeNorm}-${annee}`;
+
+      // Vérifier l'unicité de la clé campagne active
+      const { data: conflict } = await supabaseAdmin
+        .from("exam_result_batches")
+        .select("id")
+        .eq("cle_campagne_norm", cleCampagneNorm)
+        .eq("status", "active")
+        .gt("expires_at", new Date().toISOString())
+        .maybeSingle();
+
+      if (conflict) {
+        return json(
+          {
+            success: false,
+            code: "PREFIX_ALREADY_USED",
+            message: `La clé "${cleCampagneNorm}" est déjà utilisée par une publication active. Choisissez un préfixe plus précis (ex. ${prefixeNorm}_S1).`,
+          },
+          409
+        );
+      }
+
+      // Valider et dédupliquer toutes les lignes candidats
+      const seenMatricules = new Set<string>();
+      const preparedEntries: Array<{
+        matricule_raw: string;
+        matricule_norm: string;
+        lookup_key_norm: string;
+        nom_prenoms: string;
+        moyenne: string | null;
+        statut: string | null;
+        matieres_notes: Array<{ matiere: string; note: string }> | null;
+      }> = [];
+
+      for (let i = 0; i < rawEntries.length; i++) {
+        const item = rawEntries[i] || {};
+        const matriculeRaw = String(item.matriculeRaw || item.matricule || "").trim();
+        const matriculeNorm = normaliserSegment(matriculeRaw);
+        const nomPrenoms = String(item.nomPrenoms || item.nom_prenoms || "").trim();
+
+        if (!matriculeNorm || nomPrenoms.length < 2) {
+          return json(
+            { success: false, message: `Ligne ${i + 1} invalide : MATRICULE et NOM_PRENOMS sont obligatoires.` },
+            400
+          );
+        }
+        if (seenMatricules.has(matriculeNorm)) {
+          return json(
+            { success: false, message: `Matricule en doublon détecté dans le fichier : "${matriculeRaw}".` },
+            400
+          );
+        }
+        seenMatricules.add(matriculeNorm);
+
+        let matieresNotes: Array<{ matiere: string; note: string }> | null = null;
+        if (hasMatieresNotes) {
+          const arr = Array.isArray(item.matieresNotes) ? item.matieresNotes : [];
+          const cleanArr = arr
+            .map((mn: any) => ({
+              matiere: String(mn?.matiere || "").trim().slice(0, 80),
+              note: String(mn?.note ?? "").trim().slice(0, 32),
+            }))
+            .filter((mn: { matiere: string; note: string }) => mn.matiere.length > 0 && mn.note.length > 0);
+
+          if (cleanArr.length === 0) {
+            return json(
+              {
+                success: false,
+                message: `Ligne "${matriculeRaw}" : les Matières et Notes sont mutuellement obligatoires lorsque le détail des notes est activé.`,
+              },
+              400
+            );
+          }
+          matieresNotes = cleanArr;
+        }
+
+        preparedEntries.push({
+          matricule_raw: matriculeRaw.slice(0, 60),
+          matricule_norm: matriculeNorm,
+          lookup_key_norm: `${cleCampagneNorm}:${matriculeNorm}`,
+          nom_prenoms: nomPrenoms.slice(0, 140),
+          moyenne: item.moyenne ? String(item.moyenne).trim().slice(0, 40) : null,
+          statut: item.statut ? String(item.statut).trim().slice(0, 60) : null,
+          matieres_notes: matieresNotes,
+        });
+      }
+
+      const now = new Date();
+      const expiresAt = new Date(now.getTime() + dureeJours * 24 * 60 * 60 * 1000);
+
+      const { data: batch, error: batchErr } = await supabaseAdmin
+        .from("exam_result_batches")
+        .insert({
+          author_id: user.id,
+          titre,
+          etablissement,
+          prefixe_raw: prefixeRaw.slice(0, 30),
+          prefixe_norm: prefixeNorm,
+          annee,
+          cle_campagne_norm: cleCampagneNorm,
+          est_gratuit: estGratuit,
+          prix_fcfa: estGratuit ? 0 : 200,
+          nature_publication: naturePublication,
+          duree_jours: dureeJours,
+          expires_at: expiresAt.toISOString(),
+          has_matieres_notes: hasMatieresNotes,
+          total_candidats: preparedEntries.length,
+          status: "active",
+        })
+        .select("id, cle_campagne_norm, expires_at")
+        .single();
+
+      if (batchErr || !batch) {
+        console.error("[exam-results-manager] create_batch err:", batchErr?.message);
+        return json({ success: false, message: batchErr?.message || "Impossible de créer la publication de résultats." }, 500);
+      }
+
+      // Insertion par paquets de 250 lignes
+      const CHUNK = 250;
+      for (let offset = 0; offset < preparedEntries.length; offset += CHUNK) {
+        const slice = preparedEntries.slice(offset, offset + CHUNK).map((row) => ({
+          batch_id: batch.id,
+          ...row,
+        }));
+        const { error: insErr } = await supabaseAdmin.from("exam_result_entries").insert(slice);
+        if (insErr) {
+          // Rollback propre du lot en cas d'erreur
+          await supabaseAdmin.from("exam_result_batches").delete().eq("id", batch.id);
+          return json({ success: false, message: `Erreur d'import des candidats : ${insErr.message}` }, 500);
+        }
+      }
+
+      return json({
+        success: true,
+        batch_id: batch.id,
+        cle_campagne_norm: batch.cle_campagne_norm,
+        expires_at: batch.expires_at,
+        total_candidats: preparedEntries.length,
+      });
+    }
+
+    // 3c. Envoi par lots des photos candidats associées (.zip) vers R2 privé
+    if (action === "upload_photos_chunk") {
+      const batchId = String(body.batch_id || "").trim();
+      const photos: Array<{ matricule_norm: string; base64: string }> = Array.isArray(body.photos) ? body.photos : [];
+      if (!batchId || photos.length === 0) {
+        return json({ success: false, message: "Paramètres d'upload photos invalides." }, 400);
+      }
+
+      const { data: batch } = await supabaseAdmin
+        .from("exam_result_batches")
+        .select("id, author_id")
+        .eq("id", batchId)
+        .maybeSingle();
+
+      if (!batch || batch.author_id !== user.id) {
+        return json({ success: false, message: "Lot non autorisé." }, 403);
+      }
+
+      let uploaded = 0;
+      let skipped = 0;
+      for (const p of photos.slice(0, 15)) {
+        try {
+          const matNorm = normaliserSegment(String(p.matricule_norm || ""));
+          if (!matNorm || !p.base64) {
+            skipped += 1;
+            continue;
+          }
+          const bytes = base64ToBytes(String(p.base64));
+          const detected = detectImageTypeByMagicBytes(bytes);
+          if (!detected) {
+            skipped += 1;
+            continue;
+          }
+          const key = `exam-results/${batchId}/${crypto.randomUUID()}.${detected.ext}`;
+          const ok = await putObjectR2(key, bytes, detected.mime);
+          if (!ok) {
+            skipped += 1;
+            continue;
+          }
+          await supabaseAdmin
+            .from("exam_result_entries")
+            .update({ photo_r2_key: key })
+            .eq("batch_id", batchId)
+            .eq("matricule_norm", matNorm);
+          uploaded += 1;
+        } catch (_) {
+          skipped += 1;
+        }
+      }
+
+      return json({ success: true, uploaded, skipped });
+    }
+
+    // 3d. Suppression anticipée d'un lot + nettoyage R2
+    if (action === "delete_batch") {
+      const batchId = String(body.batch_id || "").trim();
+      if (!batchId) return json({ success: false, message: "Lot manquant." }, 400);
+
+      const { data: batch } = await supabaseAdmin
+        .from("exam_result_batches")
+        .select("id, author_id")
+        .eq("id", batchId)
+        .maybeSingle();
+
+      if (!batch || batch.author_id !== user.id) {
+        return json({ success: false, message: "Publication introuvable ou non autorisée." }, 403);
+      }
+
+      const { data: entries } = await supabaseAdmin
+        .from("exam_result_entries")
+        .select("photo_r2_key")
+        .eq("batch_id", batchId)
+        .not("photo_r2_key", "is", null);
+
+      const photoKeys = (entries || []).map((e: any) => String(e.photo_r2_key || "")).filter(Boolean);
+      const { error: delErr } = await supabaseAdmin.from("exam_result_batches").delete().eq("id", batchId).eq("author_id", user.id);
+      if (delErr) {
+        return json({ success: false, message: delErr.message }, 500);
+      }
+
+      await deleteObjectsR2(photoKeys);
+      return json({ success: true, message: "Publication de résultats supprimée." });
+    }
+
+    return json({ success: false, message: "Action non reconnue." }, 400);
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : "Erreur interne serveur.";
+    console.error("💥 [exam-results-manager] :", message);
+    return json({ success: false, message }, 500);
+  }
+});

@@ -46,6 +46,13 @@ interface PurchaseModalProps {
   onOuvrirExtensionStockage?: () => void;
   /** Optionnel : mode achat groupé (N x 200 FCFA) */
   documentsLot?: LotDocumentAchat[];
+  /** Optionnel : mode achat d'un résultat d'examen temporaire (200 FCFA, hors bibliothèque) */
+  resultatExamen?: {
+    entryId: string;
+    titre: string;
+    prix: number;
+    authorId?: string | null;
+  };
 }
 
 const OPERATEURS: { id: FeexPayOperateur; label: string; emoji: string; couleur: string }[] = [
@@ -66,6 +73,7 @@ export default function ModaleAchat({
   forcerAchatPermanent = false,
   onOuvrirExtensionStockage,
   documentsLot,
+  resultatExamen,
 }: PurchaseModalProps) {
   const {
     couleurs,
@@ -192,8 +200,8 @@ export default function ModaleAchat({
     });
     if (!eligible) return;
 
-    // Pré-vérification rapide anti-achat sur document supprimé (hors conversion VIP→Permanent protégée par l'immunité)
-    if (selectedOption === 'single' && !forcerAchatPermanent) {
+    // Pré-vérification rapide anti-achat sur document supprimé (hors résultat examen & conversion VIP→Permanent)
+    if (selectedOption === 'single' && !forcerAchatPermanent && !resultatExamen) {
       try {
         if (!isLotMode && documentId) {
           const { data: docCheck, error: checkErr } = await supabase
@@ -245,6 +253,8 @@ export default function ModaleAchat({
     const typeOp =
       selectedOption === 'vip'
         ? 'abonnement_vip'
+        : resultatExamen
+        ? 'achat_resultat_examen'
         : isLotMode
         ? 'achat_lot'
         : 'achat_acte';
@@ -253,6 +263,7 @@ export default function ModaleAchat({
       type_operation: typeOp,
       document_id: typeOp === 'achat_acte' ? documentId : null,
       document_ids: typeOp === 'achat_lot' ? documentsLot!.map((d) => d.id) : null,
+      result_entry_id: typeOp === 'achat_resultat_examen' ? resultatExamen?.entryId ?? null : null,
       operateur,
       phone: telephone,
     });
@@ -268,6 +279,11 @@ export default function ModaleAchat({
             'Connexion insuffisante pour finaliser le paiement. Vérifiez votre réseau et réessayez.'
         );
         setEtape('erreur_reseau');
+        return;
+      }
+      if (initRes.code === 'RESULT_EXPIRED') {
+        afficherToast(initRes.message || "Ce résultat temporaire a expiré et n'est plus disponible.", 'Expiré', 'erreur');
+        fermerProprement();
         return;
       }
       if (initRes.code === 'DOCUMENT_UNAVAILABLE' || initRes.code === 'DOCUMENT_NOT_FOUND') {
