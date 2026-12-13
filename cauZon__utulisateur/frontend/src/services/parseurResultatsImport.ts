@@ -1,13 +1,22 @@
 // ==============================================================================
-// 📊 cauZon — Parseur Import Résultats (.xlsx prioritaire / .csv + .zip photos)
+// 📊 cauZon — Parseur Intelligent d'Import Résultats (.xlsx / .csv + .zip + .txt)
 // Fichier : src/services/parseurResultatsImport.ts
 //
-// Règles métier strictes :
-//   - Lecture par en-têtes quel que soit l'ordre des colonnes
-//   - MATRICULE et NOM_PRENOMS obligatoires sur chaque ligne
-//   - MOYENNE, STATUT, PHOTO optionnels (repli silhouette grisée si photo absente)
-//   - MATIERES et NOTES optionnels de base, mais MUTUELLEMENT OBLIGATOIRES dès
-//     que l'un des deux est activé ou présent
+// Règles métier :
+//   - Détection automatique de la feuille principale dans un classeur multi-feuilles
+//     (tolère Résultats, Matières, Photos, etc. sans planter)
+//   - Normalisation fine des en-têtes (accents, casse, espaces), ordre libre
+//   - MATRICULE et NOM_PRENOMS obligatoires
+//   - Option "Détails des matières et notes" :
+//       * ACTIVÉE    : détecte les colonnes matières/notes sur la feuille principale
+//                      (colonnes par matière OU paire MATIERES/NOTES) puis feuilles annexes,
+//                      valide la règle mutuelle obligatoire + valeurs numériques propres ;
+//                      ne demande un fichier complémentaire que si rien n'est détecté.
+//       * DÉSACTIVÉE : ignore proprement les colonnes matières/notes/moyenne présentes
+//                      sans jamais bloquer le posteur.
+//   - Photos (.zip) : association auto par matricule (sous-dossiers tolérés) +
+//     fichier .txt optionnel (`MATRICULE = NOM_FICHIER` ou `MATRICULE:NOM_FICHIER`)
+//     + repli silhouette grisée par défaut.
 // ==============================================================================
 
 import { Platform } from 'react-native';
@@ -75,6 +84,21 @@ async function lireFichierEnBytes(fileUri: string): Promise<Uint8Array> {
   return base64ToUint8Array(b64);
 }
 
+async function lireFichierTexteUtf8(fileUri: string): Promise<string> {
+  if (Platform.OS === 'web') {
+    const res = await fetch(fileUri);
+    return await res.text();
+  }
+  try {
+    return await FileSystem.readAsStringAsync(fileUri, {
+      encoding: FileSystem.EncodingType.UTF8,
+    });
+  } catch (_) {
+    const bytes = await lireFichierEnBytes(fileUri);
+    return new TextDecoder('utf-8').decode(bytes);
+  }
+}
+
 function detecterMimeImage(bytes: Uint8Array): 'image/jpeg' | 'image/png' | 'image/webp' | null {
   if (bytes.byteLength < 12 || bytes.byteLength > MAX_PHOTO_BYTES) return null;
   if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
@@ -110,6 +134,7 @@ const ALIAS_MATRICULE = new Set([
   'id_candidat',
   'numero_table',
   'num_table',
+  'n_table',
   'code',
 ]);
 
@@ -118,19 +143,81 @@ const ALIAS_NOM_PRENOMS = new Set([
   'nom_et_prenoms',
   'nom_prenom',
   'noms_et_prenoms',
+  'noms_prenoms',
   'nom_complet',
   'candidat',
   'etudiant',
   'eleve',
 ]);
 
-const ALIAS_NOM = new Set(['nom', 'noms', 'nom_famille']);
+const ALIAS_NOM = new Set(['nom', 'noms', 'nom_famille', 'nom_de_famille']);
 const ALIAS_PRENOMS = new Set(['prenoms', 'prenom']);
-const ALIAS_MOYENNE = new Set(['moyenne', 'moy', 'moyenne_generale', 'note_generale', 'score', 'total']);
-const ALIAS_STATUT = new Set(['statut', 'decision', 'mention', 'resultat', 'admission', 'observation']);
-const ALIAS_PHOTO = new Set(['photo', 'fichier_photo', 'photo_file', 'image', 'portrait']);
-const ALIAS_MATIERES = new Set(['matieres', 'matiere', 'epreuves', 'epreuve', 'disciplines', 'ue']);
+const ALIAS_MOYENNE = new Set([
+  'moyenne',
+  'moy',
+  'moyenne_generale',
+  'moy_generale',
+  'moyenne_finale',
+  'note_generale',
+  'score',
+  'total',
+  'total_points',
+]);
+const ALIAS_STATUT = new Set([
+  'statut',
+  'decision',
+  'decision_jury',
+  'mention',
+  'resultat',
+  'admission',
+  'resultat_final',
+  'admis',
+]);
+const ALIAS_PHOTO = new Set(['photo', 'fichier_photo', 'photo_file', 'image', 'portrait', 'nom_photo']);
+const ALIAS_MATIERES = new Set(['matieres', 'matiere', 'epreuves', 'epreuve', 'disciplines', 'discipline', 'ue']);
 const ALIAS_NOTES = new Set(['notes', 'note', 'points', 'notes_matieres']);
+
+// Colonnes administratives non considérées comme des matières
+const COLONNES_ADMIN_NON_MATIERES = new Set([
+  'n',
+  'no',
+  'num',
+  'numero',
+  'ordre',
+  'rang',
+  'classement',
+  'classe',
+  'filiere',
+  'niveau',
+  'serie',
+  'option',
+  'groupe',
+  'sexe',
+  'genre',
+  'date_naissance',
+  'date_de_naissance',
+  'lieu_naissance',
+  'lieu_de_naissance',
+  'etablissement',
+  'ecole',
+  'centre',
+  'centre_examen',
+  'telephone',
+  'tel',
+  'contact',
+  'email',
+  'mail',
+  'observation',
+  'observations',
+  'remarque',
+  'remarques',
+  'commentaire',
+  'appreciation',
+  'annee',
+  'session',
+  'semestre',
+  'trimestre',
+]);
 
 function decouperListeCellule(val: string): string[] {
   const clean = String(val || '').trim();
@@ -143,13 +230,417 @@ function decouperListeCellule(val: string): string[] {
 }
 
 /**
- * Analyse un fichier `.xlsx` (prioritaire) ou `.csv` par ses en-têtes,
- * quel que soit l'ordre des colonnes.
+ * Valide et normalise une note numérique propre (ex. "14", "14,5", "14.5/20", "82 / 100").
+ * Retourne null si la valeur n'est pas numérique propre.
+ */
+function normaliserNoteNumerique(raw: unknown): string | null {
+  const clean = String(raw ?? '')
+    .trim()
+    .replace(/\u00A0|\u202F/g, ' ')
+    .replace(/\s+/g, ' ');
+  if (!clean) return null;
+
+  const match = clean.match(/^(\d{1,3}(?:[.,]\d{1,2})?)(?:\s*\/\s*(\d{1,3}(?:[.,]\d{1,2})?))?$/);
+  if (!match) return null;
+
+  const numVal = Number(match[1].replace(',', '.'));
+  if (!Number.isFinite(numVal) || numVal < 0) return null;
+
+  if (match[2]) {
+    const denVal = Number(match[2].replace(',', '.'));
+    if (!Number.isFinite(denVal) || denVal <= 0 || numVal > denVal) return null;
+    const numFmt = match[1].replace('.', ',');
+    const denFmt = match[2].replace('.', ',');
+    return `${numFmt}/${denFmt}`;
+  }
+
+  return match[1].replace('.', ',');
+}
+
+interface FeuilleDetectee {
+  sheetName: string;
+  matrix: any[][];
+  headerRowIdx: number;
+  headerRow: string[];
+  normalizedHeaders: string[];
+  idxMatricule: number;
+  idxNomPrenoms: number;
+  idxNom: number;
+  idxPrenoms: number;
+  idxMoyenne: number;
+  idxStatut: number;
+  idxPhoto: number;
+  idxMatieres: number;
+  idxNotes: number;
+}
+
+function analyserEntetesLigne(row: any[]) {
+  const headerRow = (row || []).map((c) => String(c ?? '').trim());
+  const normalizedHeaders = headerRow.map(normaliserEntete);
+
+  let idxMatricule = -1;
+  let idxNomPrenoms = -1;
+  let idxNom = -1;
+  let idxPrenoms = -1;
+  let idxMoyenne = -1;
+  let idxStatut = -1;
+  let idxPhoto = -1;
+  let idxMatieres = -1;
+  let idxNotes = -1;
+
+  normalizedHeaders.forEach((h, idx) => {
+    if (!h) return;
+    if (idxMatricule === -1 && ALIAS_MATRICULE.has(h)) idxMatricule = idx;
+    else if (idxNomPrenoms === -1 && ALIAS_NOM_PRENOMS.has(h)) idxNomPrenoms = idx;
+    else if (idxNom === -1 && ALIAS_NOM.has(h)) idxNom = idx;
+    else if (idxPrenoms === -1 && ALIAS_PRENOMS.has(h)) idxPrenoms = idx;
+    else if (idxMoyenne === -1 && ALIAS_MOYENNE.has(h)) idxMoyenne = idx;
+    else if (idxStatut === -1 && ALIAS_STATUT.has(h)) idxStatut = idx;
+    else if (idxPhoto === -1 && ALIAS_PHOTO.has(h)) idxPhoto = idx;
+    else if (idxMatieres === -1 && ALIAS_MATIERES.has(h)) idxMatieres = idx;
+    else if (idxNotes === -1 && ALIAS_NOTES.has(h)) idxNotes = idx;
+  });
+
+  const hasNomPrenoms = idxNomPrenoms !== -1 || (idxNom !== -1 && idxPrenoms !== -1);
+  return {
+    headerRow,
+    normalizedHeaders,
+    idxMatricule,
+    idxNomPrenoms,
+    idxNom,
+    idxPrenoms,
+    idxMoyenne,
+    idxStatut,
+    idxPhoto,
+    idxMatieres,
+    idxNotes,
+    hasNomPrenoms,
+  };
+}
+
+function scoreNomFeuillePrincipale(name: string): number {
+  const norm = normaliserEntete(name);
+  if (/(resultat|candidat|etudiant|eleve|deliberation|admis)/.test(norm)) return 10;
+  if (/(note|matiere|photo|config|aide|instruction)/.test(norm)) return 1;
+  return 5;
+}
+
+function detecterFeuillePrincipale(XLSX: any, workbook: any): FeuilleDetectee | null {
+  const candidates: Array<{ score: number; order: number; feuille: FeuilleDetectee }> = [];
+
+  (workbook.SheetNames || []).forEach((sheetName: string, sheetOrder: number) => {
+    const sheet = workbook.Sheets[sheetName];
+    if (!sheet) return;
+    const matrix: any[][] = XLSX.utils.sheet_to_json(sheet, {
+      header: 1,
+      defval: '',
+      blankrows: false,
+    });
+    if (!matrix || matrix.length < 2) return;
+
+    const maxScan = Math.min(5, matrix.length - 1);
+    for (let hIdx = 0; hIdx < maxScan; hIdx++) {
+      const info = analyserEntetesLigne(matrix[hIdx]);
+      if (info.idxMatricule !== -1 && info.hasNomPrenoms) {
+        candidates.push({
+          score: scoreNomFeuillePrincipale(sheetName),
+          order: sheetOrder,
+          feuille: {
+            sheetName,
+            matrix,
+            headerRowIdx: hIdx,
+            headerRow: info.headerRow,
+            normalizedHeaders: info.normalizedHeaders,
+            idxMatricule: info.idxMatricule,
+            idxNomPrenoms: info.idxNomPrenoms,
+            idxNom: info.idxNom,
+            idxPrenoms: info.idxPrenoms,
+            idxMoyenne: info.idxMoyenne,
+            idxStatut: info.idxStatut,
+            idxPhoto: info.idxPhoto,
+            idxMatieres: info.idxMatieres,
+            idxNotes: info.idxNotes,
+          },
+        });
+        break;
+      }
+    }
+  });
+
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => b.score - a.score || a.order - b.order);
+  return candidates[0].feuille;
+}
+
+function detecterColonnesMatieresDirectes(
+  feuille: FeuilleDetectee
+): {
+  subjectCols: Array<{ idx: number; label: string }>;
+  orphanNumericCols: number[];
+} {
+  const reserved = new Set<number>(
+    [
+      feuille.idxMatricule,
+      feuille.idxNomPrenoms,
+      feuille.idxNom,
+      feuille.idxPrenoms,
+      feuille.idxMoyenne,
+      feuille.idxStatut,
+      feuille.idxPhoto,
+      feuille.idxMatieres,
+      feuille.idxNotes,
+    ].filter((i) => i >= 0)
+  );
+
+  const maxCols = Math.max(
+    feuille.headerRow.length,
+    ...feuille.matrix.slice(feuille.headerRowIdx + 1, feuille.headerRowIdx + 25).map((r) => (r || []).length)
+  );
+
+  const subjectCols: Array<{ idx: number; label: string }> = [];
+  const orphanNumericCols: number[] = [];
+
+  for (let col = 0; col < maxCols; col++) {
+    if (reserved.has(col)) continue;
+    const rawHeader = String(feuille.headerRow[col] || '').trim();
+    const normHeader = feuille.normalizedHeaders[col] || '';
+
+    if (normHeader && COLONNES_ADMIN_NON_MATIERES.has(normHeader)) continue;
+
+    // Échantillonner les valeurs de cette colonne sur les lignes candidats
+    let nonEmpty = 0;
+    let numericLike = 0;
+    for (let r = feuille.headerRowIdx + 1; r < feuille.matrix.length; r++) {
+      const val = String((feuille.matrix[r] || [])[col] ?? '').trim();
+      if (!val) continue;
+      nonEmpty += 1;
+      if (normaliserNoteNumerique(val) !== null) {
+        numericLike += 1;
+      }
+    }
+
+    if (nonEmpty === 0) continue;
+
+    if (!rawHeader && numericLike > 0) {
+      orphanNumericCols.push(col + 1);
+      continue;
+    }
+
+    // Colonne de matière détectée si en-tête présent et majorité (>= 50 %) ou présence de notes numériques
+    if (rawHeader && numericLike > 0 && numericLike / nonEmpty >= 0.5) {
+      subjectCols.push({ idx: col, label: rawHeader });
+    }
+  }
+
+  return { subjectCols, orphanNumericCols };
+}
+
+/**
+ * Extrait les éventuelles correspondances photos d'une feuille annexe ("Photos").
+ */
+function extrairePhotosFeuillesAnnexes(
+  XLSX: any,
+  workbook: any,
+  excludeSheetName: string
+): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const sheetName of workbook.SheetNames || []) {
+    if (sheetName === excludeSheetName) continue;
+    const sheet = workbook.Sheets[sheetName];
+    if (!sheet) continue;
+    const matrix: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '', blankrows: false });
+    if (!matrix || matrix.length < 2) continue;
+
+    const info = analyserEntetesLigne(matrix[0]);
+    if (info.idxMatricule !== -1 && info.idxPhoto !== -1) {
+      for (let r = 1; r < matrix.length; r++) {
+        const row = matrix[r] || [];
+        const mat = normaliserSegmentCle(String(row[info.idxMatricule] ?? ''));
+        const photo = String(row[info.idxPhoto] ?? '').trim();
+        if (mat && photo) map.set(mat, photo);
+      }
+    }
+  }
+  return map;
+}
+
+/**
+ * Extrait les matières & notes depuis une feuille annexe (ou un fichier complémentaire)
+ * en format long (`MATRICULE | MATIERE | NOTE`) ou format large (`MATRICULE | Maths | Physique ...`).
+ */
+function extraireMatieresNotesDepuisMatrice(matrix: any[][]): {
+  byMatricule: Map<string, MatiereNoteItem[]>;
+  subjectNames: string[];
+  erreurs: ErreurImportResultat[];
+} {
+  const byMatricule = new Map<string, MatiereNoteItem[]>();
+  const subjectSet = new Set<string>();
+  const erreurs: ErreurImportResultat[] = [];
+
+  if (!matrix || matrix.length < 2) {
+    return { byMatricule, subjectNames: [], erreurs };
+  }
+
+  let headerIdx = -1;
+  let info: ReturnType<typeof analyserEntetesLigne> | null = null;
+  for (let h = 0; h < Math.min(5, matrix.length - 1); h++) {
+    const parsed = analyserEntetesLigne(matrix[h]);
+    if (parsed.idxMatricule !== -1) {
+      headerIdx = h;
+      info = parsed;
+      break;
+    }
+  }
+  if (headerIdx === -1 || !info) {
+    return { byMatricule, subjectNames: [], erreurs };
+  }
+
+  // Cas 1 : format long (`MATRICULE | MATIERE | NOTE`)
+  if (info.idxMatieres !== -1 && info.idxNotes !== -1) {
+    for (let r = headerIdx + 1; r < matrix.length; r++) {
+      const row = matrix[r] || [];
+      if (row.every((c) => String(c ?? '').trim() === '')) continue;
+
+      const matRaw = String(row[info.idxMatricule] ?? '').trim();
+      const matNorm = normaliserSegmentCle(matRaw);
+      if (!matNorm) continue;
+
+      const rawMats = decouperListeCellule(String(row[info.idxMatieres] ?? ''));
+      const rawNotes = decouperListeCellule(String(row[info.idxNotes] ?? ''));
+
+      if (rawMats.length === 0 || rawNotes.length === 0 || rawMats.length !== rawNotes.length) {
+        erreurs.push({
+          ligne: r + 1,
+          message: `Candidat ${matRaw} : chaque matière doit avoir une note numérique correspondante.`,
+        });
+        continue;
+      }
+
+      const list = byMatricule.get(matNorm) || [];
+      for (let i = 0; i < rawMats.length; i++) {
+        const noteOk = normaliserNoteNumerique(rawNotes[i]);
+        if (!noteOk) {
+          erreurs.push({
+            ligne: r + 1,
+            message: `Candidat ${matRaw} · ${rawMats[i]} : la note "${rawNotes[i]}" n'est pas une valeur numérique valide.`,
+          });
+          continue;
+        }
+        list.push({ matiere: rawMats[i], note: noteOk });
+        subjectSet.add(rawMats[i]);
+      }
+      byMatricule.set(matNorm, list);
+    }
+    return { byMatricule, subjectNames: Array.from(subjectSet), erreurs };
+  }
+
+  // Cas 2 : format large (`MATRICULE | Maths | Physique | ...`)
+  const fakeFeuille: FeuilleDetectee = {
+    sheetName: '',
+    matrix,
+    headerRowIdx: headerIdx,
+    headerRow: info.headerRow,
+    normalizedHeaders: info.normalizedHeaders,
+    idxMatricule: info.idxMatricule,
+    idxNomPrenoms: info.idxNomPrenoms,
+    idxNom: info.idxNom,
+    idxPrenoms: info.idxPrenoms,
+    idxMoyenne: info.idxMoyenne,
+    idxStatut: info.idxStatut,
+    idxPhoto: info.idxPhoto,
+    idxMatieres: info.idxMatieres,
+    idxNotes: info.idxNotes,
+  };
+  const { subjectCols, orphanNumericCols } = detecterColonnesMatieresDirectes(fakeFeuille);
+  if (orphanNumericCols.length > 0) {
+    erreurs.push({
+      ligne: headerIdx + 1,
+      message: `Colonne(s) de notes sans nom de matière en en-tête (colonne ${orphanNumericCols.join(', ')}).`,
+    });
+  }
+  if (subjectCols.length === 0) {
+    return { byMatricule, subjectNames: [], erreurs };
+  }
+
+  subjectCols.forEach((sc) => subjectSet.add(sc.label));
+
+  for (let r = headerIdx + 1; r < matrix.length; r++) {
+    const row = matrix[r] || [];
+    if (row.every((c) => String(c ?? '').trim() === '')) continue;
+
+    const matRaw = String(row[info.idxMatricule] ?? '').trim();
+    const matNorm = normaliserSegmentCle(matRaw);
+    if (!matNorm) continue;
+
+    const items: MatiereNoteItem[] = [];
+    for (const sc of subjectCols) {
+      const rawVal = String(row[sc.idx] ?? '').trim();
+      if (!rawVal) {
+        erreurs.push({
+          ligne: r + 1,
+          message: `Candidat ${matRaw} : note manquante pour la matière "${sc.label}".`,
+        });
+        continue;
+      }
+      const noteOk = normaliserNoteNumerique(rawVal);
+      if (!noteOk) {
+        erreurs.push({
+          ligne: r + 1,
+          message: `Candidat ${matRaw} · ${sc.label} : la valeur "${rawVal}" n'est pas une note numérique valide.`,
+        });
+        continue;
+      }
+      items.push({ matiere: sc.label, note: noteOk });
+    }
+    if (items.length > 0) {
+      byMatricule.set(matNorm, items);
+    }
+  }
+
+  return { byMatricule, subjectNames: Array.from(subjectSet), erreurs };
+}
+
+function resultatEchecBase(
+  nomFichier: string,
+  format: 'xlsx' | 'csv',
+  messageErreurGlobal: string
+): ResultatAnalyseFichierImport {
+  return {
+    ok: false,
+    nomFichier,
+    format,
+    lignesValides: [],
+    erreurs: [],
+    entetesDetectes: [],
+    colonnesDetectees: {
+      matricule: false,
+      nomPrenoms: false,
+      moyenne: false,
+      statut: false,
+      photo: false,
+      matieres: false,
+      notes: false,
+    },
+    matieresDetecteesCount: 0,
+    matieresDetecteesNoms: [],
+    sourceMatieresNotes: 'aucune',
+    besoinComplementMatieresNotes: false,
+    colonnesIgnoreesModeSimple: false,
+    photosAssocieesCount: 0,
+    messageErreurGlobal,
+  };
+}
+
+/**
+ * Analyse intelligente du fichier principal des candidats (.xlsx prioritaire ou .csv),
+ * avec prise en charge multi-feuilles et fichier complémentaire optionnel pour Matières & Notes.
  */
 export async function analyserFichierResultats(params: {
   fileUri: string;
   fileName: string;
   activerMatieresNotes: boolean;
+  complementMatieresUri?: string | null;
+  complementMatieresName?: string | null;
 }): Promise<ResultatAnalyseFichierImport> {
   const lower = (params.fileName || '').toLowerCase();
   const format: 'xlsx' | 'csv' = lower.endsWith('.csv') ? 'csv' : 'xlsx';
@@ -162,244 +653,448 @@ export async function analyserFichierResultats(params: {
         ? XLSX.read(new TextDecoder('utf-8').decode(bytes), { type: 'string', raw: false })
         : XLSX.read(bytes, { type: 'array', raw: false });
 
-    const firstSheetName = workbook.SheetNames[0];
-    if (!firstSheetName) {
-      return {
-        ok: false,
-        nomFichier: params.fileName,
+    if (!workbook?.SheetNames?.length) {
+      return resultatEchecBase(
+        params.fileName,
         format,
-        lignesValides: [],
-        erreurs: [],
-        entetesDetectes: [],
-        colonnesDetectees: {
-          matricule: false,
-          nomPrenoms: false,
-          moyenne: false,
-          statut: false,
-          photo: false,
-          matieres: false,
-          notes: false,
-        },
-        photosAssocieesCount: 0,
-        messageErreurGlobal: 'Aucune feuille exploitable trouvée dans ce fichier.',
-      };
+        'Aucune feuille exploitable trouvée dans ce fichier.'
+      );
     }
 
-    const sheet = workbook.Sheets[firstSheetName];
-    const matrix: any[][] = XLSX.utils.sheet_to_json(sheet, {
-      header: 1,
-      defval: '',
-      blankrows: false,
-    });
-
-    if (!matrix || matrix.length < 2) {
-      return {
-        ok: false,
-        nomFichier: params.fileName,
+    const feuille = detecterFeuillePrincipale(XLSX, workbook);
+    if (!feuille) {
+      return resultatEchecBase(
+        params.fileName,
         format,
-        lignesValides: [],
-        erreurs: [],
-        entetesDetectes: [],
-        colonnesDetectees: {
-          matricule: false,
-          nomPrenoms: false,
-          moyenne: false,
-          statut: false,
-          photo: false,
-          matieres: false,
-          notes: false,
-        },
-        photosAssocieesCount: 0,
-        messageErreurGlobal: 'Le fichier doit contenir une ligne d’en-têtes et au moins un candidat.',
-      };
+        'Impossible de trouver les colonnes obligatoires MATRICULE et NOM_PRENOMS (ou NOM ET PRENOMS) dans ce fichier.'
+      );
     }
 
-    const headerRow = matrix[0].map((c) => String(c ?? '').trim());
-    const normalizedHeaders = headerRow.map(normaliserEntete);
+    const photosAnnexes = extrairePhotosFeuillesAnnexes(XLSX, workbook, feuille.sheetName);
+    const { subjectCols: mainSubjectCols, orphanNumericCols } = detecterColonnesMatieresDirectes(feuille);
+    const hasPairedCols = feuille.idxMatieres !== -1 || feuille.idxNotes !== -1;
+    const hasBothPairedCols = feuille.idxMatieres !== -1 && feuille.idxNotes !== -1;
 
-    let idxMatricule = -1;
-    let idxNomPrenoms = -1;
-    let idxNom = -1;
-    let idxPrenoms = -1;
-    let idxMoyenne = -1;
-    let idxStatut = -1;
-    let idxPhoto = -1;
-    let idxMatieres = -1;
-    let idxNotes = -1;
+    // Recherche d'une éventuelle feuille annexe de matières/notes si besoin
+    let annexMatieresData: ReturnType<typeof extraireMatieresNotesDepuisMatrice> | null = null;
+    if (params.activerMatieresNotes && mainSubjectCols.length === 0 && !hasBothPairedCols) {
+      for (const sName of workbook.SheetNames) {
+        if (sName === feuille.sheetName) continue;
+        const sh = workbook.Sheets[sName];
+        if (!sh) continue;
+        const m: any[][] = XLSX.utils.sheet_to_json(sh, { header: 1, defval: '', blankrows: false });
+        const extracted = extraireMatieresNotesDepuisMatrice(m);
+        if (extracted.byMatricule.size > 0 || extracted.subjectNames.length > 0) {
+          annexMatieresData = extracted;
+          break;
+        }
+      }
+    }
 
-    normalizedHeaders.forEach((h, idx) => {
-      if (idxMatricule === -1 && ALIAS_MATRICULE.has(h)) idxMatricule = idx;
-      else if (idxNomPrenoms === -1 && ALIAS_NOM_PRENOMS.has(h)) idxNomPrenoms = idx;
-      else if (idxNom === -1 && ALIAS_NOM.has(h)) idxNom = idx;
-      else if (idxPrenoms === -1 && ALIAS_PRENOMS.has(h)) idxPrenoms = idx;
-      else if (idxMoyenne === -1 && ALIAS_MOYENNE.has(h)) idxMoyenne = idx;
-      else if (idxStatut === -1 && ALIAS_STATUT.has(h)) idxStatut = idx;
-      else if (idxPhoto === -1 && ALIAS_PHOTO.has(h)) idxPhoto = idx;
-      else if (idxMatieres === -1 && ALIAS_MATIERES.has(h)) idxMatieres = idx;
-      else if (idxNotes === -1 && ALIAS_NOTES.has(h)) idxNotes = idx;
-    });
-
-    const hasNomPrenomsCol = idxNomPrenoms !== -1 || (idxNom !== -1 && idxPrenoms !== -1);
-    const hasMatieresCol = idxMatieres !== -1;
-    const hasNotesCol = idxNotes !== -1;
+    // Fichier complémentaire dédié (utilisé uniquement si activé et fourni)
+    let complementData: ReturnType<typeof extraireMatieresNotesDepuisMatrice> | null = null;
+    if (
+      params.activerMatieresNotes &&
+      mainSubjectCols.length === 0 &&
+      !hasBothPairedCols &&
+      !annexMatieresData &&
+      params.complementMatieresUri
+    ) {
+      const compBytes = await lireFichierEnBytes(params.complementMatieresUri);
+      const isCompCsv = (params.complementMatieresName || '').toLowerCase().endsWith('.csv');
+      const compWb = isCompCsv
+        ? XLSX.read(new TextDecoder('utf-8').decode(compBytes), { type: 'string', raw: false })
+        : XLSX.read(compBytes, { type: 'array', raw: false });
+      for (const sName of compWb.SheetNames || []) {
+        const sh = compWb.Sheets[sName];
+        if (!sh) continue;
+        const m: any[][] = XLSX.utils.sheet_to_json(sh, { header: 1, defval: '', blankrows: false });
+        const extracted = extraireMatieresNotesDepuisMatrice(m);
+        if (extracted.byMatricule.size > 0 || extracted.subjectNames.length > 0 || extracted.erreurs.length > 0) {
+          complementData = extracted;
+          break;
+        }
+      }
+    }
 
     const colonnesDetectees = {
-      matricule: idxMatricule !== -1,
-      nomPrenoms: hasNomPrenomsCol,
-      moyenne: idxMoyenne !== -1,
-      statut: idxStatut !== -1,
-      photo: idxPhoto !== -1,
-      matieres: hasMatieresCol,
-      notes: hasNotesCol,
+      matricule: true,
+      nomPrenoms: true,
+      moyenne: feuille.idxMoyenne !== -1,
+      statut: feuille.idxStatut !== -1,
+      photo: feuille.idxPhoto !== -1 || photosAnnexes.size > 0,
+      matieres:
+        mainSubjectCols.length > 0 ||
+        feuille.idxMatieres !== -1 ||
+        Boolean(annexMatieresData?.subjectNames.length) ||
+        Boolean(complementData?.subjectNames.length),
+      notes:
+        mainSubjectCols.length > 0 ||
+        feuille.idxNotes !== -1 ||
+        Boolean(annexMatieresData?.byMatricule.size) ||
+        Boolean(complementData?.byMatricule.size),
     };
 
-    if (!colonnesDetectees.matricule || !colonnesDetectees.nomPrenoms) {
+    const aDesColonnesNotesPresentes =
+      mainSubjectCols.length > 0 || hasPairedCols || feuille.idxMoyenne !== -1;
+
+    // ── MODE SIMPLE (Option "Détails des matières et notes" DÉSACTIVÉE) ───────
+    // Ne rejette JAMAIS le fichier pour des colonnes de notes/matières/moyenne : on les ignore proprement.
+    if (!params.activerMatieresNotes) {
+      const lignesValides: LigneResultatImportee[] = [];
+      const erreurs: ErreurImportResultat[] = [];
+      const seenMatricules = new Set<string>();
+
+      for (let r = feuille.headerRowIdx + 1; r < feuille.matrix.length; r++) {
+        const row = feuille.matrix[r] || [];
+        if (row.every((c) => String(c ?? '').trim() === '')) continue;
+
+        const ligneNumero = r + 1;
+        const matriculeRaw = String(row[feuille.idxMatricule] ?? '').trim();
+        const matriculeNorm = normaliserSegmentCle(matriculeRaw);
+        const nomPrenoms =
+          feuille.idxNomPrenoms !== -1
+            ? String(row[feuille.idxNomPrenoms] ?? '').trim()
+            : `${String(row[feuille.idxNom] ?? '').trim()} ${String(row[feuille.idxPrenoms] ?? '').trim()}`.trim();
+
+        if (!matriculeNorm) {
+          erreurs.push({ ligne: ligneNumero, message: 'Matricule manquant ou invalide.' });
+          continue;
+        }
+        if (nomPrenoms.length < 2) {
+          erreurs.push({ ligne: ligneNumero, message: `Candidat ${matriculeRaw} : Nom et prénoms manquants.` });
+          continue;
+        }
+        if (seenMatricules.has(matriculeNorm)) {
+          erreurs.push({ ligne: ligneNumero, message: `Matricule en double : "${matriculeRaw}".` });
+          continue;
+        }
+
+        seenMatricules.add(matriculeNorm);
+        const photoFromCol = feuille.idxPhoto !== -1 ? String(row[feuille.idxPhoto] ?? '').trim() || null : null;
+
+        lignesValides.push({
+          ligneSource: ligneNumero,
+          matriculeRaw,
+          matriculeNorm,
+          nomPrenoms,
+          // Option Matières & Notes désactivée : colonnes moyenne/notes/matières ignorées proprement
+          moyenne: null,
+          statut: feuille.idxStatut !== -1 ? String(row[feuille.idxStatut] ?? '').trim() || null : null,
+          matieresNotes: null,
+          photoNomFichier: photoFromCol || photosAnnexes.get(matriculeNorm) || null,
+          photoMatched: false,
+          photoBase64: null,
+          photoMimeType: null,
+        });
+      }
+
       return {
-        ok: false,
+        ok: lignesValides.length > 0 && erreurs.length === 0,
         nomFichier: params.fileName,
         format,
-        lignesValides: [],
-        erreurs: [],
-        entetesDetectes: headerRow.filter(Boolean),
+        feuillePrincipale: feuille.sheetName,
+        lignesValides,
+        erreurs,
+        entetesDetectes: feuille.headerRow.filter(Boolean),
         colonnesDetectees,
+        matieresDetecteesCount: 0,
+        matieresDetecteesNoms: [],
+        sourceMatieresNotes: 'aucune',
+        besoinComplementMatieresNotes: false,
+        colonnesIgnoreesModeSimple: aDesColonnesNotesPresentes,
         photosAssocieesCount: 0,
         messageErreurGlobal:
-          'Colonnes obligatoires manquantes : assurez-vous d’avoir les en-têtes MATRICULE et NOM_PRENOMS (quel que soit leur ordre).',
+          lignesValides.length === 0
+            ? 'Aucun candidat valide trouvé dans ce fichier.'
+            : erreurs.length > 0
+            ? `${erreurs.length} ligne(s) à corriger dans le fichier des candidats.`
+            : undefined,
       };
     }
 
-    // Règle métier : Matières et Notes optionnels de base, mais mutuellement obligatoires dès que l'un est activé ou détecté
-    const exigerMatieresNotes = params.activerMatieresNotes || hasMatieresCol || hasNotesCol;
-    if (exigerMatieresNotes && (!hasMatieresCol || !hasNotesCol)) {
+    // ── MODE COMPLET (Option "Détails des matières et notes" ACTIVÉE) ─────────
+    const erreurs: ErreurImportResultat[] = [];
+
+    if (orphanNumericCols.length > 0) {
+      erreurs.push({
+        ligne: feuille.headerRowIdx + 1,
+        message: `Une colonne de notes n'a pas de nom de matière en en-tête (colonne ${orphanNumericCols.join(', ')}).`,
+      });
+    }
+
+    if (hasPairedCols && !hasBothPairedCols && mainSubjectCols.length === 0 && !annexMatieresData && !complementData) {
       return {
         ok: false,
         nomFichier: params.fileName,
         format,
+        feuillePrincipale: feuille.sheetName,
         lignesValides: [],
-        erreurs: [],
-        entetesDetectes: headerRow.filter(Boolean),
+        erreurs,
+        entetesDetectes: feuille.headerRow.filter(Boolean),
         colonnesDetectees,
+        matieresDetecteesCount: 0,
+        matieresDetecteesNoms: [],
+        sourceMatieresNotes: 'aucune',
+        besoinComplementMatieresNotes: false,
+        colonnesIgnoreesModeSimple: false,
         photosAssocieesCount: 0,
         messageErreurGlobal:
-          'Règle Matières & Notes : les colonnes MATIERES et NOTES sont mutuellement obligatoires dès que l’une des deux est activée ou présente dans le fichier.',
+          'Règle Matières & Notes : les colonnes MATIERES et NOTES doivent être présentes ensemble (chaque matière doit avoir sa note).',
+      };
+    }
+
+    let sourceMatieresNotes: ResultatAnalyseFichierImport['sourceMatieresNotes'] = 'aucune';
+    let matieresDetecteesNoms: string[] = [];
+
+    if (mainSubjectCols.length > 0) {
+      sourceMatieresNotes = 'feuille_principale';
+      matieresDetecteesNoms = mainSubjectCols.map((c) => c.label);
+    } else if (hasBothPairedCols) {
+      sourceMatieresNotes = 'feuille_principale';
+    } else if (annexMatieresData && annexMatieresData.byMatricule.size > 0) {
+      sourceMatieresNotes = 'feuille_annexe';
+      matieresDetecteesNoms = annexMatieresData.subjectNames;
+      erreurs.push(...annexMatieresData.erreurs);
+    } else if (complementData && (complementData.byMatricule.size > 0 || complementData.erreurs.length > 0)) {
+      sourceMatieresNotes = 'fichier_complementaire';
+      matieresDetecteesNoms = complementData.subjectNames;
+      erreurs.push(...complementData.erreurs);
+    }
+
+    // Si aucune donnée de matières/notes n'est trouvée dans le classeur principal (ni dans un complément fourni)
+    if (sourceMatieresNotes === 'aucune') {
+      return {
+        ok: false,
+        nomFichier: params.fileName,
+        format,
+        feuillePrincipale: feuille.sheetName,
+        lignesValides: [],
+        erreurs,
+        entetesDetectes: feuille.headerRow.filter(Boolean),
+        colonnesDetectees,
+        matieresDetecteesCount: 0,
+        matieresDetecteesNoms: [],
+        sourceMatieresNotes: 'aucune',
+        besoinComplementMatieresNotes: true,
+        colonnesIgnoreesModeSimple: false,
+        photosAssocieesCount: 0,
+        messageErreurGlobal:
+          'Aucune colonne de matières et notes n’a été trouvée dans votre fichier principal. Ajoutez un fichier complémentaire des matières et notes ci-dessous, ou désactivez l’option.',
       };
     }
 
     const lignesValides: LigneResultatImportee[] = [];
-    const erreurs: ErreurImportResultat[] = [];
     const seenMatricules = new Set<string>();
+    const pairedSubjectsSet = new Set<string>();
 
-    for (let r = 1; r < matrix.length; r++) {
-      const row = matrix[r] || [];
+    for (let r = feuille.headerRowIdx + 1; r < feuille.matrix.length; r++) {
+      const row = feuille.matrix[r] || [];
+      if (row.every((c) => String(c ?? '').trim() === '')) continue;
+
       const ligneNumero = r + 1;
-
-      const allEmpty = row.every((c) => String(c ?? '').trim() === '');
-      if (allEmpty) continue;
-
-      const matriculeRaw = String(row[idxMatricule] ?? '').trim();
+      const matriculeRaw = String(row[feuille.idxMatricule] ?? '').trim();
       const matriculeNorm = normaliserSegmentCle(matriculeRaw);
       const nomPrenoms =
-        idxNomPrenoms !== -1
-          ? String(row[idxNomPrenoms] ?? '').trim()
-          : `${String(row[idxNom] ?? '').trim()} ${String(row[idxPrenoms] ?? '').trim()}`.trim();
+        feuille.idxNomPrenoms !== -1
+          ? String(row[feuille.idxNomPrenoms] ?? '').trim()
+          : `${String(row[feuille.idxNom] ?? '').trim()} ${String(row[feuille.idxPrenoms] ?? '').trim()}`.trim();
 
       if (!matriculeNorm) {
-        erreurs.push({ ligne: ligneNumero, message: 'MATRICULE manquant ou invalide.' });
+        erreurs.push({ ligne: ligneNumero, message: 'Matricule manquant ou invalide.' });
         continue;
       }
       if (nomPrenoms.length < 2) {
-        erreurs.push({ ligne: ligneNumero, message: `Matricule ${matriculeRaw} : NOM_PRENOMS manquant.` });
+        erreurs.push({ ligne: ligneNumero, message: `Candidat ${matriculeRaw} : Nom et prénoms manquants.` });
         continue;
       }
       if (seenMatricules.has(matriculeNorm)) {
-        erreurs.push({ ligne: ligneNumero, message: `Matricule en doublon : "${matriculeRaw}".` });
+        erreurs.push({ ligne: ligneNumero, message: `Matricule en double : "${matriculeRaw}".` });
         continue;
       }
 
-      let matieresNotes: MatiereNoteItem[] | null = null;
-      if (exigerMatieresNotes) {
-        const rawMats = decouperListeCellule(String(row[idxMatieres] ?? ''));
-        const rawNotes = decouperListeCellule(String(row[idxNotes] ?? ''));
-        if (rawMats.length === 0 || rawNotes.length === 0) {
+      // Extraction & validation stricte des matières & notes numériques
+      let matieresNotes: MatiereNoteItem[] = [];
+      let ligneEnErreur = false;
+
+      if (mainSubjectCols.length > 0) {
+        for (const sc of mainSubjectCols) {
+          const rawVal = String(row[sc.idx] ?? '').trim();
+          if (!rawVal) {
+            erreurs.push({
+              ligne: ligneNumero,
+              message: `Candidat ${matriculeRaw} : note manquante pour "${sc.label}".`,
+            });
+            ligneEnErreur = true;
+            continue;
+          }
+          const noteOk = normaliserNoteNumerique(rawVal);
+          if (!noteOk) {
+            erreurs.push({
+              ligne: ligneNumero,
+              message: `Candidat ${matriculeRaw} · ${sc.label} : "${rawVal}" n'est pas une note numérique valide.`,
+            });
+            ligneEnErreur = true;
+            continue;
+          }
+          matieresNotes.push({ matiere: sc.label, note: noteOk });
+        }
+      } else if (hasBothPairedCols) {
+        const rawMats = decouperListeCellule(String(row[feuille.idxMatieres] ?? ''));
+        const rawNotes = decouperListeCellule(String(row[feuille.idxNotes] ?? ''));
+        if (rawMats.length === 0 || rawNotes.length === 0 || rawMats.length !== rawNotes.length) {
           erreurs.push({
             ligne: ligneNumero,
-            message: `Matricule ${matriculeRaw} : MATIERES et NOTES doivent toutes les deux être renseignées.`,
+            message: `Candidat ${matriculeRaw} : chaque matière doit avoir sa note (${rawMats.length} matière(s) pour ${rawNotes.length} note(s)).`,
           });
-          continue;
+          ligneEnErreur = true;
+        } else {
+          for (let i = 0; i < rawMats.length; i++) {
+            const noteOk = normaliserNoteNumerique(rawNotes[i]);
+            if (!noteOk) {
+              erreurs.push({
+                ligne: ligneNumero,
+                message: `Candidat ${matriculeRaw} · ${rawMats[i]} : "${rawNotes[i]}" n'est pas une note numérique valide.`,
+              });
+              ligneEnErreur = true;
+              continue;
+            }
+            matieresNotes.push({ matiere: rawMats[i], note: noteOk });
+            pairedSubjectsSet.add(rawMats[i]);
+          }
         }
-        if (rawMats.length !== rawNotes.length) {
+      } else {
+        const extMap = annexMatieresData?.byMatricule || complementData?.byMatricule;
+        const foundItems = extMap?.get(matriculeNorm) || [];
+        if (foundItems.length === 0) {
           erreurs.push({
             ligne: ligneNumero,
-            message: `Matricule ${matriculeRaw} : nombre de matières (${rawMats.length}) différent du nombre de notes (${rawNotes.length}). Séparez par ";".`,
+            message: `Candidat ${matriculeRaw} : aucune matière/note associée trouvée.`,
           });
-          continue;
+          ligneEnErreur = true;
+        } else {
+          matieresNotes = foundItems;
         }
-        matieresNotes = rawMats.map((mat, i) => ({ matiere: mat, note: rawNotes[i] }));
+      }
+
+      if (ligneEnErreur) continue;
+
+      // Moyenne optionnelle (si présente, validée proprement)
+      let moyenneVal: string | null = null;
+      if (feuille.idxMoyenne !== -1) {
+        const rawMoy = String(row[feuille.idxMoyenne] ?? '').trim();
+        if (rawMoy) {
+          const moyOk = normaliserNoteNumerique(rawMoy);
+          if (!moyOk) {
+            erreurs.push({
+              ligne: ligneNumero,
+              message: `Candidat ${matriculeRaw} : moyenne "${rawMoy}" non numérique.`,
+            });
+            continue;
+          }
+          moyenneVal = moyOk;
+        }
       }
 
       seenMatricules.add(matriculeNorm);
+      const photoFromCol = feuille.idxPhoto !== -1 ? String(row[feuille.idxPhoto] ?? '').trim() || null : null;
 
       lignesValides.push({
         ligneSource: ligneNumero,
         matriculeRaw,
         matriculeNorm,
         nomPrenoms,
-        moyenne: idxMoyenne !== -1 ? String(row[idxMoyenne] ?? '').trim() || null : null,
-        statut: idxStatut !== -1 ? String(row[idxStatut] ?? '').trim() || null : null,
+        moyenne: moyenneVal,
+        statut: feuille.idxStatut !== -1 ? String(row[feuille.idxStatut] ?? '').trim() || null : null,
         matieresNotes,
-        photoNomFichier: idxPhoto !== -1 ? String(row[idxPhoto] ?? '').trim() || null : null,
+        photoNomFichier: photoFromCol || photosAnnexes.get(matriculeNorm) || null,
         photoMatched: false,
         photoBase64: null,
         photoMimeType: null,
       });
     }
 
+    if (matieresDetecteesNoms.length === 0 && pairedSubjectsSet.size > 0) {
+      matieresDetecteesNoms = Array.from(pairedSubjectsSet);
+    }
+
     return {
       ok: lignesValides.length > 0 && erreurs.length === 0,
       nomFichier: params.fileName,
       format,
+      feuillePrincipale: feuille.sheetName,
       lignesValides,
       erreurs,
-      entetesDetectes: headerRow.filter(Boolean),
+      entetesDetectes: feuille.headerRow.filter(Boolean),
       colonnesDetectees,
+      matieresDetecteesCount: matieresDetecteesNoms.length,
+      matieresDetecteesNoms,
+      sourceMatieresNotes,
+      besoinComplementMatieresNotes: false,
+      colonnesIgnoreesModeSimple: false,
       photosAssocieesCount: 0,
       messageErreurGlobal:
         lignesValides.length === 0
-          ? 'Aucune ligne candidat valide trouvée.'
+          ? 'Aucun candidat valide trouvé dans ce fichier.'
           : erreurs.length > 0
-          ? `${erreurs.length} ligne(s) invalide(s) détectée(s). Corrigez votre fichier puis réessayez.`
+          ? `${erreurs.length} ligne(s) contiennent une note manquante ou non numérique.`
           : undefined,
     };
   } catch (err: any) {
-    return {
-      ok: false,
-      nomFichier: params.fileName,
+    return resultatEchecBase(
+      params.fileName,
       format,
-      lignesValides: [],
-      erreurs: [],
-      entetesDetectes: [],
-      colonnesDetectees: {
-        matricule: false,
-        nomPrenoms: false,
-        moyenne: false,
-        statut: false,
-        photo: false,
-        matieres: false,
-        notes: false,
-      },
-      photosAssocieesCount: 0,
-      messageErreurGlobal: err?.message || 'Impossible de lire ce fichier Excel/CSV.',
-    };
+      err?.message || 'Impossible de lire ce fichier Excel ou CSV.'
+    );
   }
 }
 
 /**
- * Extrait un `.zip` optionnel de photos et associe automatiquement chaque image
- * (JPEG/PNG/WebP <= 2 Mo) par la colonne PHOTO ou par le MATRICULE normalisé.
+ * Lit un fichier `.txt` optionnel de correspondance photos au format :
+ *   MATRICULE = NOM_FICHIER   ou   MATRICULE:NOM_FICHIER
+ */
+export async function parserCorrespondancePhotosTxt(
+  txtUri: string
+): Promise<{ map: Map<string, string>; totalEntrees: number }> {
+  const map = new Map<string, string>();
+  try {
+    const content = await lireFichierTexteUtf8(txtUri);
+    const lines = content.split(/\r?\n/);
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#') || line.startsWith('//')) continue;
+
+      const eqIdx = line.indexOf('=');
+      const colIdx = line.indexOf(':');
+      let splitIdx = -1;
+      if (eqIdx > 0 && colIdx > 0) splitIdx = Math.min(eqIdx, colIdx);
+      else if (eqIdx > 0) splitIdx = eqIdx;
+      else if (colIdx > 0) splitIdx = colIdx;
+
+      if (splitIdx <= 0) continue;
+      const matNorm = normaliserSegmentCle(line.slice(0, splitIdx));
+      const fileTarget = line.slice(splitIdx + 1).trim();
+      if (matNorm && fileTarget) {
+        map.set(matNorm, fileTarget);
+      }
+    }
+  } catch (_) {}
+
+  return { map, totalEntrees: map.size };
+}
+
+/**
+ * Extrait un `.zip` optionnel de photos (.jpg, .jpeg, .png, .webp, sous-dossiers tolérés)
+ * et associe automatiquement chaque photo :
+ *   1. Correspondance explicite `.txt` (si fourni),
+ *   2. Colonne PHOTO / onglet Photos (si présent),
+ *   3. Nom du fichier sans extension == matricule normalisé,
+ *   4. Sinon silhouette grisée par défaut.
  */
 export async function associerZipPhotosAuxLignes(
   zipUri: string,
-  lignes: LigneResultatImportee[]
+  lignes: LigneResultatImportee[],
+  correspondancesTxt?: Map<string, string> | null
 ): Promise<{
   lignesMisesAJour: LigneResultatImportee[];
   photosAssocieesCount: number;
@@ -411,7 +1106,7 @@ export async function associerZipPhotosAuxLignes(
   const zip = await JSZip.loadAsync(bytes);
 
   const byExactName = new Map<string, { base64: string; mime: 'image/jpeg' | 'image/png' | 'image/webp' }>();
-  const byNormMatricule = new Map<string, { base64: string; mime: 'image/jpeg' | 'image/png' | 'image/webp' }>();
+  const byNormBase = new Map<string, { base64: string; mime: 'image/jpeg' | 'image/png' | 'image/webp' }>();
   let photosIgnoreesCount = 0;
 
   const entries: any[] = Object.values(zip.files || {});
@@ -432,7 +1127,7 @@ export async function associerZipPhotosAuxLignes(
       const normMat = normaliserSegmentCle(baseNoExt);
 
       if (exactKey) byExactName.set(exactKey, { base64: b64, mime });
-      if (normMat) byNormMatricule.set(normMat, { base64: b64, mime });
+      if (normMat) byNormBase.set(normMat, { base64: b64, mime });
     } catch (_) {
       photosIgnoreesCount += 1;
     }
@@ -442,13 +1137,24 @@ export async function associerZipPhotosAuxLignes(
   const lignesMisesAJour = lignes.map((ligne) => {
     let found: { base64: string; mime: 'image/jpeg' | 'image/png' | 'image/webp' } | undefined;
 
-    if (ligne.photoNomFichier) {
+    // 1. Priorité au fichier .txt de correspondance optionnel
+    const cibleTxt = correspondancesTxt?.get(ligne.matriculeNorm);
+    if (cibleTxt) {
+      found =
+        byExactName.get(normaliserNomFichier(cibleTxt)) ||
+        byNormBase.get(normaliserSegmentCle(extraireBaseSansExt(cibleTxt)));
+    }
+
+    // 2. Sinon colonne PHOTO / feuille annexe Photos
+    if (!found && ligne.photoNomFichier) {
       found =
         byExactName.get(normaliserNomFichier(ligne.photoNomFichier)) ||
-        byNormMatricule.get(normaliserSegmentCle(extraireBaseSansExt(ligne.photoNomFichier)));
+        byNormBase.get(normaliserSegmentCle(extraireBaseSansExt(ligne.photoNomFichier)));
     }
+
+    // 3. Sinon correspondance automatique nom de fichier == MATRICULE normalisé
     if (!found) {
-      found = byNormMatricule.get(ligne.matriculeNorm);
+      found = byNormBase.get(ligne.matriculeNorm);
     }
 
     if (found) {

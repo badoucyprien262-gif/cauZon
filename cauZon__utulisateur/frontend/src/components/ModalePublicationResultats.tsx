@@ -17,6 +17,7 @@ import type { NaturePublication } from '../types';
 import {
   analyserFichierResultats,
   associerZipPhotosAuxLignes,
+  parserCorrespondancePhotosTxt,
 } from '../services/parseurResultatsImport';
 import {
   construireCleCampagneNormalisee,
@@ -37,11 +38,11 @@ interface ModalePublicationResultatsProps {
 const DUREES_RAPIDES = [7, 15, 30, 45];
 
 /**
- * Assistant en 2 étapes dédié aux publications temporaires de résultats d'examens/contrôles :
- * - Étape 1 : Import `.xlsx` (prioritaire) ou `.csv` + `.zip` photos optionnel,
- *             lecture par en-têtes (ordre libre), MATRICULE & NOM_PRENOMS obligatoires,
- *             Matières & Notes optionnels mais mutuellement obligatoires si activés.
- * - Étape 2 : Choix libre Préfixe + Année (`PREFIXE-ANNEE:MATRICULE`), durée <= 45 jours,
+ * Assistant en 2 étapes orienté utilisateur non technique pour les résultats temporaires :
+ * - Étape 1 : Fichier des candidats (.xlsx ou .csv), option "Détails des matières et notes"
+ *             (avec complément uniquement si aucune matière/note n'est détectée dans le fichier),
+ *             Archive des photos (.zip) et Fichier de correspondance photos (.txt) optionnel.
+ * - Étape 2 : Résumé lisible, clé libre `PREFIXE-ANNEE:MATRICULE`, durée 1–45 jours,
  *             accès Gratuit (0 F) ou Payant (200 F · Commercial +50 F / Bénévole 0 F).
  */
 export default function ModalePublicationResultats({
@@ -54,16 +55,19 @@ export default function ModalePublicationResultats({
 
   const [etape, setEtape] = useState<1 | 2>(1);
 
-  // Étape 1 : Import fichiers
-  const [fichierTableur, setFichierTableur] = useState<{ uri: string; name: string } | null>(null);
+  // Étape 1 : Fichiers & options
+  const [fichierCandidats, setFichierCandidats] = useState<{ uri: string; name: string } | null>(null);
+  const [fichierComplementMatieres, setFichierComplementMatieres] = useState<{ uri: string; name: string } | null>(null);
   const [fichierZip, setFichierZip] = useState<{ uri: string; name: string } | null>(null);
+  const [fichierTxtPhotos, setFichierTxtPhotos] = useState<{ uri: string; name: string; count: number } | null>(null);
   const [activerMatieresNotes, setActiverMatieresNotes] = useState(false);
+
   const [analyseEnCours, setAnalyseEnCours] = useState(false);
   const [analyse, setAnalyse] = useState<ResultatAnalyseFichierImport | null>(null);
   const [lignesFinales, setLignesFinales] = useState<LigneResultatImportee[]>([]);
   const [photosAssociees, setPhotosAssociees] = useState(0);
 
-  // Étape 2 : Paramètres finaux
+  // Étape 2 : Configuration finale
   const [titre, setTitre] = useState('');
   const [etablissement, setEtablissement] = useState('');
   const [prefixe, setPrefixe] = useState('');
@@ -83,8 +87,10 @@ export default function ModalePublicationResultats({
   useEffect(() => {
     if (!visible) {
       setEtape(1);
-      setFichierTableur(null);
+      setFichierCandidats(null);
+      setFichierComplementMatieres(null);
       setFichierZip(null);
+      setFichierTxtPhotos(null);
       setActiverMatieresNotes(false);
       setAnalyse(null);
       setLignesFinales([]);
@@ -105,24 +111,33 @@ export default function ModalePublicationResultats({
   }, [visible]);
 
   const executerAnalyse = async (
-    tableur: { uri: string; name: string },
-    zip: { uri: string; name: string } | null,
+    candidatsFile: { uri: string; name: string },
+    zipFile: { uri: string; name: string } | null,
+    txtFile: { uri: string; name: string; count: number } | null,
+    complementFile: { uri: string; name: string } | null,
     avecMatieresNotes: boolean
   ) => {
     setAnalyseEnCours(true);
     try {
       const res = await analyserFichierResultats({
-        fileUri: tableur.uri,
-        fileName: tableur.name,
+        fileUri: candidatsFile.uri,
+        fileName: candidatsFile.name,
         activerMatieresNotes: avecMatieresNotes,
+        complementMatieresUri: complementFile?.uri || null,
+        complementMatieresName: complementFile?.name || null,
       });
       setAnalyse(res);
 
       let lignes = res.lignesValides;
       let matched = 0;
 
-      if (res.ok && zip) {
-        const zipRes = await associerZipPhotosAuxLignes(zip.uri, lignes);
+      if (res.ok && zipFile) {
+        let mapTxt: Map<string, string> | null = null;
+        if (txtFile) {
+          const parsedTxt = await parserCorrespondancePhotosTxt(txtFile.uri);
+          mapTxt = parsedTxt.map;
+        }
+        const zipRes = await associerZipPhotosAuxLignes(zipFile.uri, lignes, mapTxt);
         lignes = zipRes.lignesMisesAJour;
         matched = zipRes.photosAssocieesCount;
       }
@@ -134,7 +149,7 @@ export default function ModalePublicationResultats({
     }
   };
 
-  const choisirFichierTableur = async () => {
+  const choisirFichierCandidats = async () => {
     try {
       const pick = await DocumentPicker.getDocumentAsync({
         type: [
@@ -148,20 +163,50 @@ export default function ModalePublicationResultats({
       });
       if (pick.canceled || !pick.assets?.length) return;
       const asset = pick.assets[0];
-      const name = asset.name || 'resultats.xlsx';
+      const name = asset.name || 'candidats.xlsx';
       if (!/\.(xlsx|xls|csv)$/i.test(name)) {
-        afficherToast('Choisissez un fichier .xlsx (recommandé) ou .csv.', 'Format non pris en charge', 'erreur');
+        afficherToast('Choisissez un fichier Excel (.xlsx) ou CSV (.csv).', 'Format non reconnu', 'erreur');
         return;
       }
       const next = { uri: asset.uri, name };
-      setFichierTableur(next);
-      await executerAnalyse(next, fichierZip, activerMatieresNotes);
+      setFichierCandidats(next);
+      setFichierComplementMatieres(null);
+      await executerAnalyse(next, fichierZip, fichierTxtPhotos, null, activerMatieresNotes);
     } catch (err: any) {
-      afficherToast(err?.message || 'Sélection du fichier impossible.', 'Erreur', 'erreur');
+      afficherToast(err?.message || 'Impossible de sélectionner ce fichier.', 'Erreur', 'erreur');
     }
   };
 
-  const choisirFichierZip = async () => {
+  const choisirFichierComplementMatieres = async () => {
+    try {
+      const pick = await DocumentPicker.getDocumentAsync({
+        type: [
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          'application/vnd.ms-excel',
+          'text/csv',
+          'text/comma-separated-values',
+          '*/*',
+        ],
+        copyToCacheDirectory: true,
+      });
+      if (pick.canceled || !pick.assets?.length) return;
+      const asset = pick.assets[0];
+      const name = asset.name || 'matieres_notes.xlsx';
+      if (!/\.(xlsx|xls|csv)$/i.test(name)) {
+        afficherToast('Choisissez un fichier Excel (.xlsx) ou CSV (.csv).', 'Format non reconnu', 'erreur');
+        return;
+      }
+      const nextComp = { uri: asset.uri, name };
+      setFichierComplementMatieres(nextComp);
+      if (fichierCandidats) {
+        await executerAnalyse(fichierCandidats, fichierZip, fichierTxtPhotos, nextComp, activerMatieresNotes);
+      }
+    } catch (err: any) {
+      afficherToast(err?.message || 'Impossible de lire ce fichier complémentaire.', 'Erreur', 'erreur');
+    }
+  };
+
+  const choisirArchivePhotosZip = async () => {
     try {
       const pick = await DocumentPicker.getDocumentAsync({
         type: ['application/zip', 'application/x-zip-compressed', '*/*'],
@@ -171,23 +216,61 @@ export default function ModalePublicationResultats({
       const asset = pick.assets[0];
       const name = asset.name || 'photos.zip';
       if (!/\.zip$/i.test(name)) {
-        afficherToast('Veuillez sélectionner une archive .zip contenant les photos.', 'Format invalide', 'erreur');
+        afficherToast('Veuillez choisir une archive compressée au format .zip.', 'Format invalide', 'erreur');
         return;
       }
       const nextZip = { uri: asset.uri, name };
       setFichierZip(nextZip);
-      if (fichierTableur) {
-        await executerAnalyse(fichierTableur, nextZip, activerMatieresNotes);
+      if (fichierCandidats) {
+        await executerAnalyse(
+          fichierCandidats,
+          nextZip,
+          fichierTxtPhotos,
+          fichierComplementMatieres,
+          activerMatieresNotes
+        );
       }
     } catch (err: any) {
-      afficherToast(err?.message || 'Impossible de lire cette archive ZIP.', 'Erreur', 'erreur');
+      afficherToast(err?.message || 'Impossible de lire cette archive .zip.', 'Erreur', 'erreur');
+    }
+  };
+
+  const choisirFichierCorrespondanceTxt = async () => {
+    try {
+      const pick = await DocumentPicker.getDocumentAsync({
+        type: ['text/plain', '*/*'],
+        copyToCacheDirectory: true,
+      });
+      if (pick.canceled || !pick.assets?.length) return;
+      const asset = pick.assets[0];
+      const name = asset.name || 'correspondance.txt';
+      if (!/\.txt$/i.test(name)) {
+        afficherToast('Veuillez choisir un fichier texte (.txt).', 'Format invalide', 'erreur');
+        return;
+      }
+      const parsed = await parserCorrespondancePhotosTxt(asset.uri);
+      const nextTxt = { uri: asset.uri, name, count: parsed.totalEntrees };
+      setFichierTxtPhotos(nextTxt);
+      if (fichierCandidats) {
+        await executerAnalyse(
+          fichierCandidats,
+          fichierZip,
+          nextTxt,
+          fichierComplementMatieres,
+          activerMatieresNotes
+        );
+      }
+    } catch (err: any) {
+      afficherToast(err?.message || 'Impossible de lire ce fichier .txt.', 'Erreur', 'erreur');
     }
   };
 
   const handleToggleMatieresNotes = async (val: boolean) => {
     setActiverMatieresNotes(val);
-    if (fichierTableur) {
-      await executerAnalyse(fichierTableur, fichierZip, val);
+    const nextComp = val ? fichierComplementMatieres : null;
+    if (!val) setFichierComplementMatieres(null);
+    if (fichierCandidats) {
+      await executerAnalyse(fichierCandidats, fichierZip, fichierTxtPhotos, nextComp, val);
     }
   };
 
@@ -198,7 +281,7 @@ export default function ModalePublicationResultats({
     [prefixe, anneeNum]
   );
 
-  // Vérification automatique de disponibilité de PREFIXE-ANNEE à l'étape 2
+  // Vérification de disponibilité de PREFIXE-ANNEE à l'étape 2
   useEffect(() => {
     if (etape !== 2 || !cleApercu || anneeNum < 2000 || anneeNum > 2100) {
       setCleDisponible(null);
@@ -222,6 +305,28 @@ export default function ModalePublicationResultats({
     };
   }, [etape, cleApercu, prefixe, anneeNum]);
 
+  const candidatsSansPhoto = Math.max(0, lignesFinales.length - photosAssociees);
+
+  const libelleEtatMatieresNotes = useMemo(() => {
+    if (!activerMatieresNotes) {
+      return analyse?.colonnesIgnoreesModeSimple
+        ? 'Désactivée (colonnes de notes/moyenne ignorées)'
+        : 'Désactivée (publication simple)';
+    }
+    if (analyse && analyse.matieresDetecteesCount > 0) {
+      const sourceTxt =
+        analyse.sourceMatieresNotes === 'feuille_annexe'
+          ? 'onglet annexe'
+          : analyse.sourceMatieresNotes === 'fichier_complementaire'
+          ? 'fichier complémentaire'
+          : 'feuille principale';
+      return `Activée · ${analyse.matieresDetecteesCount} matière(s) (${sourceTxt})${
+        analyse.colonnesDetectees.moyenne ? ' + Moyenne' : ''
+      }`;
+    }
+    return 'Activée · en attente de matières et notes';
+  }, [activerMatieresNotes, analyse]);
+
   const peutPasserEtape2 = Boolean(analyse?.ok && lignesFinales.length > 0 && !analyseEnCours);
   const peutPublier = Boolean(
     peutPasserEtape2 &&
@@ -242,9 +347,8 @@ export default function ModalePublicationResultats({
     setProgressionPct(5);
     setProgressionLibelle('Préparation de la publication temporaire…');
 
-    const hasMatieresNotesFinal = Boolean(
-      activerMatieresNotes || (analyse.colonnesDetectees.matieres && analyse.colonnesDetectees.notes)
-    );
+    // Strictement piloté par l'interrupteur choisi par le posteur
+    const hasMatieresNotesFinal = Boolean(activerMatieresNotes);
 
     const res = await publierLotResultatsPosteur({
       titre,
@@ -281,10 +385,10 @@ export default function ModalePublicationResultats({
           <View style={styles.header}>
             <View style={{ flex: 1 }}>
               <Text style={styles.headerStep}>
-                Résultats temporaires · Étape {etape} / 2
+                Publication de résultats · Étape {etape} / 2
               </Text>
               <Text style={styles.headerTitle}>
-                {etape === 1 ? 'Importer le tableau & les photos' : 'Clé de recherche, durée & accès'}
+                {etape === 1 ? 'Choisir vos fichiers' : 'Réglages & mise en ligne'}
               </Text>
             </View>
             {!publicationEnCours && (
@@ -297,36 +401,42 @@ export default function ModalePublicationResultats({
           <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
             {etape === 1 ? (
               <View style={styles.sectionStack}>
-                {/* Rappel des colonnes */}
+                {/* Guide simple non technique */}
                 <View style={styles.infoBox}>
-                  <Text style={styles.infoBoxTitle}>Format reconnu par en-têtes (ordre libre)</Text>
+                  <Text style={styles.infoBoxTitle}>Comment préparer votre fichier Excel</Text>
                   <Text style={styles.infoBoxTxt}>
-                    • Obligatoires : <Text style={styles.bold}>MATRICULE</Text> et <Text style={styles.bold}>NOM_PRENOMS</Text>
-                    {'\n'}• Optionnels : <Text style={styles.bold}>MOYENNE</Text>, <Text style={styles.bold}>STATUT</Text>, <Text style={styles.bold}>PHOTO</Text>
-                    {'\n'}• Optionnels (mutuellement obligatoires si activés) : <Text style={styles.bold}>MATIERES</Text> et <Text style={styles.bold}>NOTES</Text> (séparées par « ; »)
+                    • Colonnes indispensables : <Text style={styles.bold}>MATRICULE</Text> et{' '}
+                    <Text style={styles.bold}>NOM ET PRENOMS</Text> (l'ordre n'a pas d'importance).
+                    {'\n'}• Colonnes facultatives : <Text style={styles.bold}>STATUT / DECISION</Text>,{' '}
+                    <Text style={styles.bold}>MOYENNE</Text> et les colonnes de matières (ex. Maths, Français…).
+                    {'\n'}• Si votre classeur Excel contient plusieurs onglets (ex. Résultats, Matières, Photos), cauZon repère automatiquement la bonne feuille.
                   </Text>
                 </View>
 
-                {/* Bouton fichier .xlsx / .csv */}
-                <TouchableOpacity style={styles.pickerBtn} onPress={choisirFichierTableur} activeOpacity={0.85}>
+                {/* 1. Fichier des candidats (.xlsx ou .csv) */}
+                <TouchableOpacity style={styles.pickerBtn} onPress={choisirFichierCandidats} activeOpacity={0.85}>
                   <Ionicons name="document-text-outline" size={24} color={couleurs.primaire} />
                   <View style={{ flex: 1 }}>
                     <Text style={styles.pickerTitle}>
-                      {fichierTableur ? fichierTableur.name : 'Sélectionner le fichier (.xlsx prioritaire ou .csv)'}
+                      {fichierCandidats ? fichierCandidats.name : 'Fichier des candidats (.xlsx ou .csv)'}
                     </Text>
                     <Text style={styles.pickerSub}>
-                      {fichierTableur ? 'Touchez pour changer de fichier' : 'Excel (.xlsx) recommandé ou CSV UTF-8'}
+                      {fichierCandidats
+                        ? `Fichier sélectionné${analyse?.feuillePrincipale ? ` · Onglet « ${analyse.feuillePrincipale} »` : ''} — Touchez pour changer`
+                        : 'Sélectionnez votre liste Excel (.xlsx conseillé) ou .csv'}
                     </Text>
                   </View>
                   <Ionicons name="cloud-upload-outline" size={20} color={couleurs.primaire} />
                 </TouchableOpacity>
 
-                {/* Option Matières & Notes (mutuellement obligatoires si activé) */}
+                {/* 2. Option Détails des matières et notes */}
                 <View style={styles.toggleRow}>
                   <View style={{ flex: 1, paddingRight: 10 }}>
-                    <Text style={styles.toggleTitle}>Inclure le détail Matières &amp; Notes</Text>
+                    <Text style={styles.toggleTitle}>Détails des matières et notes</Text>
                     <Text style={styles.toggleSub}>
-                      Optionnel par défaut. Dès l’activation, les deux colonnes MATIERES et NOTES deviennent obligatoires ensemble.
+                      {activerMatieresNotes
+                        ? 'Activée : cauZon lit les notes par matière sur votre fichier (chaque matière doit avoir une note numérique).'
+                        : 'Désactivée : seules l’identité et la décision sont publiées ; d’éventuelles colonnes de notes ou moyenne sont ignorées sans bloquer.'}
                     </Text>
                   </View>
                   <Switch
@@ -337,22 +447,70 @@ export default function ModalePublicationResultats({
                   />
                 </View>
 
-                {/* Option archive .zip photos */}
-                <TouchableOpacity style={styles.pickerBtnSecondary} onPress={choisirFichierZip} activeOpacity={0.85}>
+                {/* Complément Matières & Notes : affiché UNIQUEMENT si activé et absent du fichier principal */}
+                {activerMatieresNotes && (analyse?.besoinComplementMatieresNotes || fichierComplementMatieres) && (
+                  <TouchableOpacity
+                    style={styles.pickerBtn}
+                    onPress={choisirFichierComplementMatieres}
+                    activeOpacity={0.85}
+                  >
+                    <Ionicons name="list-outline" size={22} color={couleurs.primaire} />
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.pickerTitle}>
+                        {fichierComplementMatieres
+                          ? fichierComplementMatieres.name
+                          : 'Ajouter un fichier des matières et notes (.xlsx ou .csv)'}
+                      </Text>
+                      <Text style={styles.pickerSub}>
+                        Aucune note par matière n’a été trouvée sur le fichier principal. Sélectionnez le tableau des notes ou désactivez l’option ci-dessus.
+                      </Text>
+                    </View>
+                    {fichierComplementMatieres ? (
+                      <TouchableOpacity
+                        onPress={() => {
+                          setFichierComplementMatieres(null);
+                          if (fichierCandidats) {
+                            void executerAnalyse(
+                              fichierCandidats,
+                              fichierZip,
+                              fichierTxtPhotos,
+                              null,
+                              activerMatieresNotes
+                            );
+                          }
+                        }}
+                      >
+                        <Ionicons name="close-circle" size={20} color="#DC2626" />
+                      </TouchableOpacity>
+                    ) : null}
+                  </TouchableOpacity>
+                )}
+
+                {/* 3. Archive des photos (.zip) — optionnel */}
+                <TouchableOpacity style={styles.pickerBtnSecondary} onPress={choisirArchivePhotosZip} activeOpacity={0.85}>
                   <Ionicons name="images-outline" size={22} color={couleurs.primaire} />
                   <View style={{ flex: 1 }}>
                     <Text style={styles.pickerTitle}>
-                      {fichierZip ? fichierZip.name : 'Ajouter un fichier .zip de photos (optionnel)'}
+                      {fichierZip ? fichierZip.name : 'Archive des photos (.zip) — optionnel'}
                     </Text>
                     <Text style={styles.pickerSub}>
-                      Nommez les photos par MATRICULE (ex. CI001.jpg) ou via la colonne PHOTO. Sinon, silhouette grisée automatique.
+                      Les images nommées par matricule (ex. CI001.jpg, même dans des sous-dossiers) sont associées automatiquement. Sinon, silhouette grisée.
                     </Text>
                   </View>
                   {fichierZip ? (
                     <TouchableOpacity
                       onPress={() => {
                         setFichierZip(null);
-                        if (fichierTableur) void executerAnalyse(fichierTableur, null, activerMatieresNotes);
+                        setFichierTxtPhotos(null);
+                        if (fichierCandidats) {
+                          void executerAnalyse(
+                            fichierCandidats,
+                            null,
+                            null,
+                            fichierComplementMatieres,
+                            activerMatieresNotes
+                          );
+                        }
                       }}
                     >
                       <Ionicons name="close-circle" size={20} color="#DC2626" />
@@ -360,13 +518,53 @@ export default function ModalePublicationResultats({
                   ) : null}
                 </TouchableOpacity>
 
+                {/* 4. Fichier de correspondance photos (.txt) — optionnel */}
+                {fichierZip && (
+                  <TouchableOpacity
+                    style={styles.pickerBtnSecondary}
+                    onPress={choisirFichierCorrespondanceTxt}
+                    activeOpacity={0.85}
+                  >
+                    <Ionicons name="link-outline" size={20} color={couleurs.primaire} />
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.pickerTitle}>
+                        {fichierTxtPhotos
+                          ? `${fichierTxtPhotos.name} (${fichierTxtPhotos.count} lien${fichierTxtPhotos.count > 1 ? 's' : ''})`
+                          : 'Fichier de correspondance photos (.txt) — optionnel'}
+                      </Text>
+                      <Text style={styles.pickerSub}>
+                        Utile uniquement si vos photos ne portent pas le matricule (1 ligne par candidat : MATRICULE = photo.jpg).
+                      </Text>
+                    </View>
+                    {fichierTxtPhotos ? (
+                      <TouchableOpacity
+                        onPress={() => {
+                          setFichierTxtPhotos(null);
+                          if (fichierCandidats) {
+                            void executerAnalyse(
+                              fichierCandidats,
+                              fichierZip,
+                              null,
+                              fichierComplementMatieres,
+                              activerMatieresNotes
+                            );
+                          }
+                        }}
+                      >
+                        <Ionicons name="close-circle" size={20} color="#DC2626" />
+                      </TouchableOpacity>
+                    ) : null}
+                  </TouchableOpacity>
+                )}
+
                 {analyseEnCours && (
                   <View style={styles.loadingRow}>
                     <ActivityIndicator size="small" color={couleurs.primaire} />
-                    <Text style={styles.loadingTxt}>Analyse des en-têtes et vérification des candidats…</Text>
+                    <Text style={styles.loadingTxt}>Lecture et vérification de vos fichiers…</Text>
                   </View>
                 )}
 
+                {/* Résumé clair avant passage à l'étape 2 */}
                 {analyse && !analyseEnCours && (
                   <View style={[styles.reportBox, !analyse.ok && styles.reportBoxErr]}>
                     <View style={styles.reportHead}>
@@ -377,8 +575,8 @@ export default function ModalePublicationResultats({
                       />
                       <Text style={[styles.reportTitle, !analyse.ok && { color: '#DC2626' }]}>
                         {analyse.ok
-                          ? `${lignesFinales.length} candidat(s) prêts à publier`
-                          : 'Correction requise avant publication'}
+                          ? 'Fichier prêt pour la publication'
+                          : 'Action requise avant de continuer'}
                       </Text>
                     </View>
 
@@ -387,15 +585,24 @@ export default function ModalePublicationResultats({
                     ) : null}
 
                     {analyse.ok && (
-                      <Text style={styles.reportSub}>
-                        Photos associées : {photosAssociees} · Silhouettes grisées :{' '}
-                        {Math.max(0, lignesFinales.length - photosAssociees)}
-                        {analyse.colonnesDetectees.moyenne ? ' · Moyenne ✓' : ''}
-                        {analyse.colonnesDetectees.statut ? ' · Statut ✓' : ''}
-                        {analyse.colonnesDetectees.matieres && analyse.colonnesDetectees.notes
-                          ? ' · Matières & Notes ✓'
-                          : ''}
-                      </Text>
+                      <View style={styles.summaryList}>
+                        <Text style={styles.summaryLine}>
+                          • Candidats prêts : <Text style={styles.bold}>{lignesFinales.length}</Text>
+                          {analyse.feuillePrincipale ? ` (onglet « ${analyse.feuillePrincipale} »)` : ''}
+                        </Text>
+                        <Text style={styles.summaryLine}>
+                          • Photos associées : <Text style={styles.bold}>{photosAssociees}</Text> · Sans photo (silhouette grisée) :{' '}
+                          <Text style={styles.bold}>{candidatsSansPhoto}</Text>
+                        </Text>
+                        <Text style={styles.summaryLine}>
+                          • Détails des matières et notes : <Text style={styles.bold}>{libelleEtatMatieresNotes}</Text>
+                        </Text>
+                        {analyse.colonnesDetectees.statut && (
+                          <Text style={styles.summaryLine}>
+                            • Décision / Statut : <Text style={styles.bold}>Inclus</Text>
+                          </Text>
+                        )}
+                      </View>
                     )}
 
                     {analyse.erreurs.slice(0, 6).map((err, idx) => (
@@ -411,15 +618,28 @@ export default function ModalePublicationResultats({
                   disabled={!peutPasserEtape2}
                   onPress={() => setEtape(2)}
                 >
-                  <Text style={styles.btnPrimaryTxt}>Continuer vers la configuration finale</Text>
+                  <Text style={styles.btnPrimaryTxt}>Continuer vers les réglages finaux</Text>
                   <Ionicons name="arrow-forward" size={16} color="#FAF6EB" />
                 </TouchableOpacity>
               </View>
             ) : (
               <View style={styles.sectionStack}>
+                {/* Rappel du résumé avant publication */}
+                <View style={styles.recapFinalBox}>
+                  <Text style={styles.recapFinalTitle}>Résumé de votre publication</Text>
+                  <Text style={styles.summaryLine}>
+                    • <Text style={styles.bold}>{lignesFinales.length}</Text> candidat(s) ·{' '}
+                    <Text style={styles.bold}>{photosAssociees}</Text> photo(s) ·{' '}
+                    <Text style={styles.bold}>{candidatsSansPhoto}</Text> silhouette(s) grisée(s)
+                  </Text>
+                  <Text style={styles.summaryLine}>
+                    • Détails des matières et notes : <Text style={styles.bold}>{libelleEtatMatieresNotes}</Text>
+                  </Text>
+                </View>
+
                 {/* Titre & Établissement */}
                 <View style={styles.fieldGroup}>
-                  <Text style={styles.label}>Intitulé de l'examen / contrôle *</Text>
+                  <Text style={styles.label}>Intitulé de l'examen ou du contrôle *</Text>
                   <TextInput
                     style={styles.input}
                     value={titre}
@@ -431,7 +651,7 @@ export default function ModalePublicationResultats({
                 </View>
 
                 <View style={styles.fieldGroup}>
-                  <Text style={styles.label}>Établissement / Faculté (optionnel)</Text>
+                  <Text style={styles.label}>Établissement / École (optionnel)</Text>
                   <TextInput
                     style={styles.input}
                     value={etablissement}
@@ -445,7 +665,7 @@ export default function ModalePublicationResultats({
                 {/* Préfixe + Année libres */}
                 <View style={styles.twoCols}>
                   <View style={{ flex: 1.4 }}>
-                    <Text style={styles.label}>Préfixe libre *</Text>
+                    <Text style={styles.label}>Préfixe de recherche *</Text>
                     <TextInput
                       style={styles.input}
                       value={prefixe}
@@ -472,7 +692,7 @@ export default function ModalePublicationResultats({
 
                 {/* Aperçu de la clé exacte */}
                 <View style={styles.keyPreviewBox}>
-                  <Text style={styles.keyPreviewLabel}>Format exact de recherche pour vos candidats :</Text>
+                  <Text style={styles.keyPreviewLabel}>Code exact que vos candidats saisiront dans la recherche :</Text>
                   <Text style={styles.keyPreviewValue}>
                     {cleApercu ? `${cleApercu}:MATRICULE` : 'PREFIXE-ANNEE:MATRICULE'}
                   </Text>
@@ -487,7 +707,7 @@ export default function ModalePublicationResultats({
 
                 {/* Durée de validité (1 à 45 jours max) */}
                 <View style={styles.fieldGroup}>
-                  <Text style={styles.label}>Durée d'affichage avant purge automatique (45 jours max) *</Text>
+                  <Text style={styles.label}>Durée de disponibilité avant suppression automatique (45 jours max) *</Text>
                   <View style={styles.pillsRow}>
                     {DUREES_RAPIDES.map((d) => {
                       const active = Number(dureeJoursTxt) === d;
@@ -517,7 +737,7 @@ export default function ModalePublicationResultats({
 
                 {/* Gratuit vs Payant (200 FCFA) */}
                 <View style={styles.fieldGroup}>
-                  <Text style={styles.label}>Modèle d'accès des candidats *</Text>
+                  <Text style={styles.label}>Accès pour les candidats *</Text>
                   <View style={styles.twoCols}>
                     <TouchableOpacity
                       style={[styles.choiceCard, estGratuit && styles.choiceCardActive]}
@@ -525,7 +745,7 @@ export default function ModalePublicationResultats({
                       disabled={publicationEnCours}
                     >
                       <Text style={[styles.choiceTitle, estGratuit && styles.choiceTitleActive]}>Gratuit (0 FCFA)</Text>
-                      <Text style={styles.choiceSub}>Accès direct + téléchargement PDF</Text>
+                      <Text style={styles.choiceSub}>Ouverture directe + PDF</Text>
                     </TouchableOpacity>
 
                     <TouchableOpacity
@@ -542,7 +762,7 @@ export default function ModalePublicationResultats({
                 {/* Mode posteur Commercial (+50 F) vs Bénévole (0 F) si payant */}
                 {!estGratuit && (
                   <View style={styles.fieldGroup}>
-                    <Text style={styles.label}>Rémunération posteur (règle cauZon)</Text>
+                    <Text style={styles.label}>Rémunération posteur</Text>
                     <View style={styles.twoCols}>
                       <TouchableOpacity
                         style={[styles.choiceCard, naturePublication === 'commercial' && styles.choiceCardActive]}
@@ -767,7 +987,7 @@ const getStyles = (c: any) =>
       padding: 13,
       borderWidth: 1,
       borderColor: '#10B981',
-      gap: 6,
+      gap: 7,
     },
     reportBoxErr: {
       borderColor: '#DC2626',
@@ -782,9 +1002,29 @@ const getStyles = (c: any) =>
       fontWeight: '800',
       color: '#10B981',
     },
-    reportSub: {
+    summaryList: {
+      gap: 4,
+      paddingTop: 2,
+    },
+    summaryLine: {
       fontSize: 12,
       color: c.texteSecondaire,
+      lineHeight: 17,
+    },
+    recapFinalBox: {
+      backgroundColor: c.fondCarte,
+      borderRadius: 14,
+      padding: 13,
+      borderWidth: 1,
+      borderColor: c.bordure,
+      borderLeftWidth: 3.5,
+      borderLeftColor: '#6B1124',
+      gap: 5,
+    },
+    recapFinalTitle: {
+      fontSize: 12.5,
+      fontWeight: '800',
+      color: c.primaire,
     },
     reportErrTxt: {
       fontSize: 12,

@@ -33,6 +33,7 @@ export interface ResultatAnalyseFichierImport {
   ok: boolean;
   nomFichier: string;
   format: 'xlsx' | 'csv';
+  feuillePrincipale?: string;
   lignesValides: LigneResultatImportee[];
   erreurs: ErreurImportResultat[];
   entetesDetectes: string[];
@@ -45,6 +46,11 @@ export interface ResultatAnalyseFichierImport {
     matieres: boolean;
     notes: boolean;
   };
+  matieresDetecteesCount: number;
+  matieresDetecteesNoms: string[];
+  sourceMatieresNotes: 'feuille_principale' | 'feuille_annexe' | 'fichier_complementaire' | 'aucune';
+  besoinComplementMatieresNotes: boolean;
+  colonnesIgnoreesModeSimple: boolean;
   photosAssocieesCount: number;
   messageErreurGlobal?: string;
 }
