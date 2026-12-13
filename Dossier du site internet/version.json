@@ -1,9 +1,9 @@
 {
   "android": {
-    "latestVersion": "1.0.0",
-    "latestVersionCode": 1,
+    "latestVersion": "1.0.1",
+    "latestVersionCode": 2,
     "minSupportedVersionCode": 1,
     "apkUrl": "https://github.com/badoucyprien262-gif/cauZon/releases/download/cauZon_APK_Testeurs/cauzon-latest.apk",
-    "releaseNotes": "Module Résultats d'examens temporaires, cache persistant des couvertures et mises à jour automatiques."
+    "releaseNotes": "Module Résultats d'examens (programmation d'activation, règles de statut automatiques, connexion Google obligatoire), cache couvertures et mises à jour OTA fiabilisées."
   }
 }

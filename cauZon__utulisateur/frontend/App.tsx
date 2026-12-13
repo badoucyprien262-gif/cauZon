@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { StatusBar } from 'expo-status-bar';
-import { Platform, BackHandler, ToastAndroid, Animated, Easing, View, Text, TouchableOpacity } from 'react-native';
+import { Platform, BackHandler, ToastAndroid, Animated, Easing, View, Text, TouchableOpacity, AppState } from 'react-native';
 import * as ExpoSplashScreen from 'expo-splash-screen';
 
 // Empêche Expo de cacher automatiquement le splash natif avant que
@@ -168,10 +168,17 @@ export default function App() {
   const splashOverlayOpacity = useRef(new Animated.Value(1)).current;
 
   // 🔄 Vérification silencieuse OTA (EAS Update) + version APK (cauzon.ci/version.json) sur mobile natif
+  // Exécutée au démarrage puis au retour en premier plan (throttlée toutes les 5 min)
+  const derniereVerifMajRef = useRef<number>(0);
+
   useEffect(() => {
     if (Platform.OS === 'web') return;
     let cancelled = false;
-    const timer = setTimeout(async () => {
+
+    const verifierMisesAJour = async (forcer = false) => {
+      const now = Date.now();
+      if (!forcer && now - derniereVerifMajRef.current < 5 * 60 * 1000) return;
+      derniereVerifMajRef.current = now;
       try {
         const [apkInfo, otaRes] = await Promise.all([
           verifierVersionApkDistante(),
@@ -184,10 +191,22 @@ export default function App() {
           setOtaPrete(true);
         }
       } catch (_) {}
+    };
+
+    const timer = setTimeout(() => {
+      void verifierMisesAJour(true);
     }, 2500);
+
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        void verifierMisesAJour(false);
+      }
+    });
+
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      sub.remove();
     };
   }, []);
 

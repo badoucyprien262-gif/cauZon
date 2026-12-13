@@ -13,7 +13,7 @@ import { Ionicons } from './AppIcon';
 import { useApp } from '../store/ContexteApp';
 import ModaleLegale from './ModaleLegale';
 
-export type MotifGating = 'achat' | 'vip' | 'import' | 'extension' | 'partage' | 'posteur' | 'general';
+export type MotifGating = 'achat' | 'vip' | 'import' | 'extension' | 'partage' | 'posteur' | 'resultat' | 'general';
 
 interface ModaleConnexionRequiseProps {
   visible: boolean;
@@ -118,6 +118,19 @@ export default function ModaleConnexionRequise({
           avantages: [
             { icone: 'cash', texte: 'Suivi financier temps réel et retraits Mobile Money' },
             { icone: 'cloud-upload', texte: '400 Mo d\'espace de publication offert' },
+          ],
+        };
+      case 'resultat':
+        return {
+          icone: 'school' as const,
+          couleurIcone: '#6B1124',
+          fondIcone: 'rgba(107, 17, 36, 0.12)',
+          titre: 'Connexion Google Requise 🔒',
+          sousTitre: 'Connectez-vous avec votre compte Google pour rechercher un résultat d\'examen par clé (PREFIXE-ANNEE:MATRICULE) et télécharger votre relevé officiel PDF.',
+          avantages: [
+            { icone: 'shield-checkmark', texte: 'Accès sécurisé et confidentiel lié à votre compte cauZon' },
+            { icone: 'document-text', texte: 'Téléchargement du relevé officiel PDF (1 page)' },
+            { icone: 'refresh', texte: 'Re-téléchargement gratuit possible avant expiration du lot' },
           ],
         };
       default:

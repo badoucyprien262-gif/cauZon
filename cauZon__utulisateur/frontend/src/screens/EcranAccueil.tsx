@@ -134,17 +134,38 @@ export default function EcranAccueil() {
   const [rechercheResultatEnCours, setRechercheResultatEnCours] = useState(false);
   const [resultatExamenTrouve, setResultatExamenTrouve] = useState<ResultatExamenNeutre | null>(null);
   const [resultatExamenMessageVide, setResultatExamenMessageVide] = useState<string | null>(null);
+  const [resultatExamenAuthRequise, setResultatExamenAuthRequise] = useState(false);
   const [modaleResultatVisible, setModaleResultatVisible] = useState(false);
+  const authResultatDejaProposeeRef = useRef(false);
 
   useEffect(() => {
     if (!estModeRechercheResultat) {
       setRechercheResultatEnCours(false);
       setResultatExamenTrouve(null);
       setResultatExamenMessageVide(null);
+      setResultatExamenAuthRequise(false);
+      authResultatDejaProposeeRef.current = false;
+      return;
+    }
+
+    // Interdiction stricte sans compte Google connecté (aucun appel RPC anonyme)
+    if (!estConnecteGoogle) {
+      setRechercheResultatEnCours(false);
+      setResultatExamenTrouve(null);
+      setResultatExamenAuthRequise(true);
+      setResultatExamenMessageVide(
+        'Connectez-vous avec votre compte Google pour rechercher et consulter un résultat d’examen.'
+      );
+      if (!authResultatDejaProposeeRef.current) {
+        authResultatDejaProposeeRef.current = true;
+        setMotifGating('resultat');
+        setModaleGatingVisible(true);
+      }
       return;
     }
 
     let cancelled = false;
+    setResultatExamenAuthRequise(false);
     setRechercheResultatEnCours(true);
     setResultatExamenMessageVide(null);
 
@@ -153,7 +174,16 @@ export default function EcranAccueil() {
       if (cancelled) return;
       setRechercheResultatEnCours(false);
 
-      if (res.found && res.resultat) {
+      if (res.unauthenticated) {
+        setResultatExamenTrouve(null);
+        setResultatExamenAuthRequise(true);
+        setResultatExamenMessageVide(
+          res.error ||
+            'Connectez-vous avec votre compte Google pour rechercher et consulter un résultat d’examen.'
+        );
+        setMotifGating('resultat');
+        setModaleGatingVisible(true);
+      } else if (res.found && res.resultat) {
         setResultatExamenTrouve(res.resultat);
         setResultatExamenMessageVide(null);
       } else if (res.notYetActive && res.activatesAt) {
@@ -184,7 +214,7 @@ export default function EcranAccueil() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [searchQuery, estModeRechercheResultat]);
+  }, [searchQuery, estModeRechercheResultat, estConnecteGoogle]);
 
   // 🚀 Initialisation instantanée depuis le cache de préchargement
   const cacheInitial = getCacheAccueilInstantane();
@@ -1529,6 +1559,36 @@ export default function EcranAccueil() {
               <View style={styles.emptyContainer}>
                 <ActivityIndicator size="large" color={couleurs.primaire} />
                 <Text style={styles.emptyText}>Recherche sécurisée en cours…</Text>
+              </View>
+            ) : resultatExamenAuthRequise || !estConnecteGoogle ? (
+              <View style={styles.emptyContainer}>
+                <Ionicons name="lock-closed-outline" size={44} color={couleurs.primaire} />
+                <Text style={[styles.emptyText, { textAlign: 'center', paddingHorizontal: 16, fontWeight: '700' }]}>
+                  {resultatExamenMessageVide ||
+                    'Connectez-vous avec votre compte Google pour rechercher et consulter un résultat d’examen.'}
+                </Text>
+                <TouchableOpacity
+                  style={{
+                    marginTop: 14,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 8,
+                    backgroundColor: '#6B1124',
+                    paddingHorizontal: 18,
+                    paddingVertical: 12,
+                    borderRadius: 14,
+                  }}
+                  activeOpacity={0.85}
+                  onPress={() => {
+                    setMotifGating('resultat');
+                    setModaleGatingVisible(true);
+                  }}
+                >
+                  <Ionicons name="logo-google" size={18} color="#FAF6EB" />
+                  <Text style={{ color: '#FAF6EB', fontSize: 13.5, fontWeight: '800' }}>
+                    Se connecter avec Google
+                  </Text>
+                </TouchableOpacity>
               </View>
             ) : resultatExamenTrouve ? (
               <CarteResultatNeutre

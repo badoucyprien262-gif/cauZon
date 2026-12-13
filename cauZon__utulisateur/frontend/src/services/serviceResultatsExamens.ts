@@ -108,6 +108,7 @@ export async function rechercherResultatExamenExact(
 ): Promise<{
   found: boolean;
   invalidFormat?: boolean;
+  unauthenticated?: boolean;
   notYetActive?: boolean;
   activatesAt?: string;
   normalizedKey?: string;
@@ -115,11 +116,46 @@ export async function rechercherResultatExamenExact(
   error?: string;
 }> {
   try {
+    // Garde stricte côté client : connexion Google authentifiée obligatoire
+    const { data: sessionData } = await supabase.auth.getSession();
+    const user = sessionData?.session?.user;
+    const isAnonymous = Boolean((user as any)?.is_anonymous);
+    if (!user || isAnonymous) {
+      return {
+        found: false,
+        unauthenticated: true,
+        resultat: null,
+        error: 'Connectez-vous avec votre compte Google pour rechercher et consulter un résultat d’examen.',
+      };
+    }
+
     const { data, error } = await supabase.rpc('rechercher_resultat_examen', {
       p_query: String(query || '').trim(),
     });
     if (error) {
+      const msg = String(error.message || '');
+      const isAuthDenied =
+        error.code === '42501' ||
+        /permission denied|unauthenticated|jwt/i.test(msg);
+      if (isAuthDenied) {
+        return {
+          found: false,
+          unauthenticated: true,
+          resultat: null,
+          error: 'Connectez-vous avec votre compte Google pour rechercher et consulter un résultat d’examen.',
+        };
+      }
       return { found: false, error: error.message };
+    }
+    if (data?.unauthenticated) {
+      return {
+        found: false,
+        unauthenticated: true,
+        resultat: null,
+        error:
+          data?.message ||
+          'Connectez-vous avec votre compte Google pour rechercher et consulter un résultat d’examen.',
+      };
     }
     if (!data?.found) {
       return {
