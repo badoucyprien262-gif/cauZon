@@ -1,56 +1,187 @@
-export const URL_DOCUMENT_SECOURS =
-  'https://wdipnxewpmhdksrlisix.supabase.co/storage/v1/object/public/cours-documents/SUJET_BEPC_2024_PHYSIQUE_CHIMIE_Zone_1.pdf';
-
 export const PDFJS_SCRIPT_SRC = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js';
 export const PDFJS_WORKER_SRC = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.worker.min.js';
+export const PDFJS_CMAP_URL = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/cmaps/';
+
+const PDFJS_FALLBACK_SCRIPT_SRC = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@2.16.105/build/pdf.min.js';
+const PDFJS_FALLBACK_WORKER_SRC = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@2.16.105/build/pdf.worker.min.js';
 
 let pdfjsPromise: Promise<any> | null = null;
+let activeWorkerSrc = PDFJS_WORKER_SRC;
+
+function injecterScriptPdfJs(src: string, workerSrc: string, timeoutMs = 9000): Promise<any> {
+  return new Promise((resolve, reject) => {
+    const win = window as any;
+    if (win.pdfjsLib) {
+      activeWorkerSrc = workerSrc;
+      win.pdfjsLib.GlobalWorkerOptions.workerSrc = workerSrc;
+      resolve(win.pdfjsLib);
+      return;
+    }
+
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn();
+    };
+
+    const script = document.createElement('script');
+    script.src = src;
+    script.async = true;
+    script.crossOrigin = 'anonymous';
+
+    const timer = setTimeout(() => {
+      finish(() => reject(new Error(`Délai dépassé lors du chargement du moteur PDF (${src}).`)));
+    }, timeoutMs);
+
+    script.onload = () => {
+      finish(() => {
+        if (win.pdfjsLib) {
+          activeWorkerSrc = workerSrc;
+          win.pdfjsLib.GlobalWorkerOptions.workerSrc = workerSrc;
+          resolve(win.pdfjsLib);
+        } else {
+          reject(new Error('Moteur PDF.js non initialisé après chargement du script.'));
+        }
+      });
+    };
+
+    script.onerror = () => {
+      finish(() => reject(new Error('Échec réseau lors du chargement du moteur PDF.js.')));
+    };
+
+    document.head.appendChild(script);
+  });
+}
 
 /**
- * Charge dynamiquement PDF.js sur la plateforme Web si non encore présent
+ * Charge dynamiquement PDF.js sur Web/PWA avec :
+ * - détection immédiate d'un `<script defer>` déjà présent dans index.html (sans jamais se bloquer),
+ * - timeout strict + bascule automatique vers un CDN secondaire (jsDelivr),
+ * - réinitialisation de la promesse en cas d'échec pour que "Réessayer" fonctionne toujours.
  */
 export function chargerPdfJs(): Promise<any> {
   if (typeof window === 'undefined') return Promise.reject(new Error('Environnement non navigateur'));
 
   const win = window as any;
   if (win.pdfjsLib) {
-    win.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_WORKER_SRC;
+    win.pdfjsLib.GlobalWorkerOptions.workerSrc = activeWorkerSrc;
     return Promise.resolve(win.pdfjsLib);
   }
 
   if (pdfjsPromise) return pdfjsPromise;
 
-  pdfjsPromise = new Promise((resolve, reject) => {
-    const existing = document.querySelector(`script[src="${PDFJS_SCRIPT_SRC}"]`);
+  pdfjsPromise = (async () => {
+    // 1. Si le script différé injecté dans index.html est déjà présent, attendre brièvement (max 4,5 s)
+    const existing = document.querySelector(`script[src="${PDFJS_SCRIPT_SRC}"]`) as HTMLScriptElement | null;
     if (existing) {
-      existing.addEventListener('load', () => {
+      const loadedFromExisting = await new Promise<boolean>((resolve) => {
         if (win.pdfjsLib) {
-          win.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_WORKER_SRC;
-          resolve(win.pdfjsLib);
-        } else {
-          reject(new Error('PDF.js non initialisé'));
+          resolve(true);
+          return;
         }
+        let done = false;
+        const finish = (ok: boolean) => {
+          if (done) return;
+          done = true;
+          clearInterval(poll);
+          clearTimeout(timer);
+          resolve(ok);
+        };
+        const onLoad = () => finish(Boolean(win.pdfjsLib));
+        const onError = () => finish(false);
+        existing.addEventListener('load', onLoad, { once: true });
+        existing.addEventListener('error', onError, { once: true });
+        const poll = setInterval(() => {
+          if (win.pdfjsLib) finish(true);
+        }, 120);
+        const timer = setTimeout(() => finish(Boolean(win.pdfjsLib)), 4500);
       });
-      existing.addEventListener('error', () => reject(new Error('Erreur chargement PDF.js')));
-      return;
+
+      if (loadedFromExisting && win.pdfjsLib) {
+        activeWorkerSrc = PDFJS_WORKER_SRC;
+        win.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_WORKER_SRC;
+        return win.pdfjsLib;
+      }
     }
 
-    const script = document.createElement('script');
-    script.src = PDFJS_SCRIPT_SRC;
-    script.async = true;
-    script.onload = () => {
-      if (win.pdfjsLib) {
-        win.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_WORKER_SRC;
-        resolve(win.pdfjsLib);
-      } else {
-        reject(new Error('PDF.js non disponible après injection'));
-      }
-    };
-    script.onerror = () => reject(new Error('Échec du chargement du CDN PDF.js'));
-    document.head.appendChild(script);
+    // 2. Injection propre sur CDN principal, puis bascule automatique sur CDN secondaire
+    try {
+      return await injecterScriptPdfJs(PDFJS_SCRIPT_SRC, PDFJS_WORKER_SRC, 8000);
+    } catch (_) {
+      return await injecterScriptPdfJs(PDFJS_FALLBACK_SCRIPT_SRC, PDFJS_FALLBACK_WORKER_SRC, 9000);
+    }
+  })().catch((err) => {
+    // Toujours libérer le cache promesse en cas d'erreur pour permettre un vrai nouvel essai
+    pdfjsPromise = null;
+    throw err;
   });
 
   return pdfjsPromise;
+}
+
+/**
+ * Ouvre un document PDF via PDF.js avec timeout strict et bascule automatique
+ * en mode `disableWorker: true` si le worker distant bloque ou tarde (mobile/PWA).
+ */
+export async function ouvrirDocumentPdfJs(
+  pdfjsLib: any,
+  pdfBytes: Uint8Array,
+  timeoutMs = 12000
+): Promise<any> {
+  const executerOuverture = (disableWorker: boolean, limiteMs: number): Promise<any> => {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      // Copier le buffer afin que l'éventuel repli sans worker dispose toujours d'octets intacts
+      const dataCopy = new Uint8Array(pdfBytes);
+      const loadingTask = pdfjsLib.getDocument({
+        data: dataCopy,
+        cMapUrl: PDFJS_CMAP_URL,
+        cMapPacked: true,
+        disableWorker,
+      });
+
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        try {
+          loadingTask.destroy?.();
+        } catch (_) {}
+        reject(new Error('TIMEOUT_PDFJS_OPEN'));
+      }, limiteMs);
+
+      loadingTask.promise
+        .then((pdfDoc: any) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(pdfDoc);
+        })
+        .catch((err: any) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          reject(err);
+        });
+    });
+  };
+
+  try {
+    return await executerOuverture(false, Math.min(8000, timeoutMs));
+  } catch (err: any) {
+    console.warn('[PDF Loader] Worker PDF.js lent ou bloqué, bascule immédiate sans worker :', err?.message || err);
+    try {
+      return await executerOuverture(true, timeoutMs);
+    } catch (fallbackErr: any) {
+      if (fallbackErr?.message === 'TIMEOUT_PDFJS_OPEN') {
+        throw new Error("L'analyse du PDF a pris trop de temps. Appuyez sur Réessayer.");
+      }
+      throw new Error(
+        fallbackErr?.message || "Impossible d'ouvrir ce fichier PDF (format endommagé ou incompatible)."
+      );
+    }
+  }
 }
 
 /**
@@ -67,8 +198,25 @@ export function normaliserUrlSecurisee(rawUrl: string): string {
   }
 }
 
+function contientSignaturePdf(bytes: Uint8Array): boolean {
+  if (!bytes || bytes.byteLength < 5) return false;
+  const maxCheck = Math.min(bytes.byteLength - 4, 1024);
+  for (let i = 0; i <= maxCheck; i++) {
+    if (
+      bytes[i] === 0x25 && // %
+      bytes[i + 1] === 0x50 && // P
+      bytes[i + 2] === 0x44 && // D
+      bytes[i + 3] === 0x46 // F
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
- * Extrait et normalise les octets PDF depuis une source url, dataURI ou buffer
+ * Extrait et normalise les octets PDF depuis une source URL, blob:, dataURI ou Uint8Array
+ * avec timeout réseau strict (18 s) et erreurs explicites (sans jamais masquer l'échec).
  */
 export async function extrairePdfBytes(
   sourceCible: string | null,
@@ -78,7 +226,11 @@ export async function extrairePdfBytes(
     return urlFichier;
   }
 
-  const rawSource = sourceCible || (typeof urlFichier === 'string' ? urlFichier : null) || URL_DOCUMENT_SECOURS;
+  const rawSource = sourceCible || (typeof urlFichier === 'string' ? urlFichier : null);
+  if (!rawSource) {
+    throw new Error('Aucune source PDF disponible pour ce document.');
+  }
+
   const source = normaliserUrlSecurisee(rawSource);
 
   if (
@@ -94,46 +246,44 @@ export async function extrairePdfBytes(
     return pdfData;
   }
 
-  try {
-    // Timeout de sécurité de 25 secondes avec AbortController
-    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timeoutId = controller ? setTimeout(() => controller.abort(), 25000) : null;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeoutId = controller ? setTimeout(() => controller.abort(), 18000) : null;
 
-    const res = await fetch(source, controller ? { signal: controller.signal } : undefined);
-    if (timeoutId) clearTimeout(timeoutId);
+  try {
+    const res = await fetch(source, {
+      ...(controller ? { signal: controller.signal } : {}),
+      ...(source.startsWith('http') ? { mode: 'cors' as RequestMode, credentials: 'omit' as RequestCredentials } : {}),
+    });
 
     if (!res.ok) {
-      throw new Error(`HTTP ${res.status} : Impossible de télécharger le fichier`);
+      if (res.status === 403 || res.status === 401) {
+        throw new Error(`Lien de lecture expiré ou accès refusé (HTTP ${res.status}). Appuyez sur Réessayer.`);
+      }
+      if (res.status === 404) {
+        throw new Error('Document introuvable sur le stockage sécurisé (HTTP 404).');
+      }
+      throw new Error(`Erreur de téléchargement du PDF (HTTP ${res.status}).`);
     }
+
     const buf = await res.arrayBuffer();
-    return new Uint8Array(buf);
+    const bytes = new Uint8Array(buf);
+    if (!contientSignaturePdf(bytes)) {
+      throw new Error('Le fichier reçu n’est pas un document PDF valide. Appuyez sur Réessayer.');
+    }
+    return bytes;
   } catch (err: any) {
     if (err?.name === 'AbortError') {
-      console.warn('[PDF Loader] Délai d\'attente dépassé (timeout) pour le téléchargement du PDF.');
+      throw new Error('Le chargement du PDF a dépassé le délai (connexion trop lente). Appuyez sur Réessayer.');
     }
 
-    // 🛡️ Repli hors-ligne immédiat : vérifier dans Cache Storage avec ignoreSearch: true
-    if (typeof caches !== 'undefined') {
-      try {
-        const cleanUrl = source.split('?')[0];
-        const matchRes =
-          (await caches.match(cleanUrl, { ignoreSearch: true })) ||
-          (await caches.match(source, { ignoreSearch: true }));
-        if (matchRes && matchRes.ok) {
-          const buf = await matchRes.arrayBuffer();
-          return new Uint8Array(buf);
-        }
-      } catch (_) {}
+    if (err instanceof TypeError) {
+      throw new Error('Impossible de télécharger le PDF (connexion coupée ou blocage réseau/CORS). Vérifiez votre connexion et réessayez.');
     }
 
-    console.warn('[PDF Loader] Fetch direct échoué, repli document modèle :', err);
-    try {
-      const resSecours = await fetch(URL_DOCUMENT_SECOURS);
-      if (resSecours.ok) {
-        const buf = await resSecours.arrayBuffer();
-        return new Uint8Array(buf);
-      }
-    } catch (_) {}
-    throw new Error('Le document PDF n\'a pas pu être chargé (connexion réseau instable ou fichier inaccessible).');
+    throw new Error(
+      err?.message || 'Le document PDF n’a pas pu être chargé (connexion instable ou fichier inaccessible).'
+    );
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
   }
 }

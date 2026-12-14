@@ -132,10 +132,13 @@ export default function ModalePublicationResultats({
   const [etape, setEtape] = useState<1 | 2>(1);
 
   // Étape 1 : Fichiers & options
-  const [fichierCandidats, setFichierCandidats] = useState<{ uri: string; name: string } | null>(null);
-  const [fichierComplementMatieres, setFichierComplementMatieres] = useState<{ uri: string; name: string } | null>(null);
-  const [fichierZip, setFichierZip] = useState<{ uri: string; name: string } | null>(null);
-  const [fichierTxtPhotos, setFichierTxtPhotos] = useState<{ uri: string; name: string; count: number } | null>(null);
+  const [fichierCandidats, setFichierCandidats] = useState<{ uri: string; name: string; file?: any } | null>(null);
+  const [fichierComplementMatieres, setFichierComplementMatieres] = useState<{ uri: string; name: string; file?: any } | null>(null);
+  const [fichierZip, setFichierZip] = useState<{ uri: string; name: string; file?: any } | null>(null);
+  const [fichierTxtPhotos, setFichierTxtPhotos] = useState<{ uri: string; name: string; count: number; file?: any } | null>(null);
+  const [erreurZip, setErreurZip] = useState<string | null>(null);
+  const [zipPhotosDetectees, setZipPhotosDetectees] = useState(0);
+  const [erreurTxtPhotos, setErreurTxtPhotos] = useState<string | null>(null);
   const [activerMatieresNotes, setActiverMatieresNotes] = useState(false);
 
   // Option Statut / Décision (DÉSACTIVÉE par défaut => statut = null)
@@ -198,6 +201,9 @@ export default function ModalePublicationResultats({
       setFichierComplementMatieres(null);
       setFichierZip(null);
       setFichierTxtPhotos(null);
+      setErreurZip(null);
+      setZipPhotosDetectees(0);
+      setErreurTxtPhotos(null);
       setActiverMatieresNotes(false);
       setActiverStatut(false);
       setModeStatutActif('regle_moyenne');
@@ -226,22 +232,26 @@ export default function ModalePublicationResultats({
   }, [visible]);
 
   const executerAnalyse = async (
-    candidatsFile: { uri: string; name: string },
-    zipFile: { uri: string; name: string } | null,
-    txtFile: { uri: string; name: string; count: number } | null,
-    complementFile: { uri: string; name: string } | null,
+    candidatsFile: { uri: string; name: string; file?: any },
+    zipFile: { uri: string; name: string; file?: any } | null,
+    txtFile: { uri: string; name: string; count: number; file?: any } | null,
+    complementFile: { uri: string; name: string; file?: any } | null,
     avecMatieresNotes: boolean,
     cfgStatut: ConfigStatutImport
   ) => {
     const reqId = ++analyseReqIdRef.current;
     setAnalyseEnCours(true);
+    setErreurZip(null);
+    setErreurTxtPhotos(null);
     try {
       const res = await analyserFichierResultats({
         fileUri: candidatsFile.uri,
         fileName: candidatsFile.name,
+        webFile: candidatsFile.file,
         activerMatieresNotes: avecMatieresNotes,
         complementMatieresUri: complementFile?.uri || null,
         complementMatieresName: complementFile?.name || null,
+        complementMatieresWebFile: complementFile?.file,
         configStatut: cfgStatut,
       });
       if (reqId !== analyseReqIdRef.current) return;
@@ -249,21 +259,40 @@ export default function ModalePublicationResultats({
 
       let lignes = res.lignesValides;
       let matched = 0;
+      let zipValides = 0;
 
       if (res.ok && zipFile) {
         let mapTxt: Map<string, string> | null = null;
         if (txtFile) {
-          const parsedTxt = await parserCorrespondancePhotosTxt(txtFile.uri);
-          mapTxt = parsedTxt.map;
+          const parsedTxt = await parserCorrespondancePhotosTxt(txtFile.uri, txtFile.file);
+          if (reqId !== analyseReqIdRef.current) return;
+          if (parsedTxt.error) {
+            setErreurTxtPhotos(parsedTxt.error);
+          } else {
+            mapTxt = parsedTxt.map;
+          }
         }
-        const zipRes = await associerZipPhotosAuxLignes(zipFile.uri, lignes, mapTxt);
+        const zipRes = await associerZipPhotosAuxLignes(zipFile.uri, lignes, mapTxt, zipFile.file);
         if (reqId !== analyseReqIdRef.current) return;
-        lignes = zipRes.lignesMisesAJour;
-        matched = zipRes.photosAssocieesCount;
+        if (!zipRes.ok) {
+          setErreurZip(zipRes.error || 'Impossible de lire cette archive .zip.');
+          lignes = zipRes.lignesMisesAJour;
+          matched = 0;
+          zipValides = 0;
+        } else {
+          lignes = zipRes.lignesMisesAJour;
+          matched = zipRes.photosAssocieesCount;
+          zipValides = zipRes.photosValidesDansZipCount;
+        }
       }
 
       setLignesFinales(lignes);
       setPhotosAssociees(matched);
+      setZipPhotosDetectees(zipValides);
+    } catch (err: any) {
+      if (reqId === analyseReqIdRef.current) {
+        setErreurZip(err?.message || 'Erreur inattendue lors de la lecture des fichiers.');
+      }
     } finally {
       if (reqId === analyseReqIdRef.current) {
         setAnalyseEnCours(false);
@@ -307,7 +336,7 @@ export default function ModalePublicationResultats({
         afficherToast('Choisissez un fichier Excel (.xlsx) ou CSV (.csv).', 'Format non reconnu', 'erreur');
         return;
       }
-      const next = { uri: asset.uri, name };
+      const next = { uri: asset.uri, name, file: (asset as any).file };
       setFichierCandidats(next);
       setFichierComplementMatieres(null);
       await executerAnalyse(next, fichierZip, fichierTxtPhotos, null, activerMatieresNotes, configStatutCourante);
@@ -335,7 +364,7 @@ export default function ModalePublicationResultats({
         afficherToast('Choisissez un fichier Excel (.xlsx) ou CSV (.csv).', 'Format non reconnu', 'erreur');
         return;
       }
-      const nextComp = { uri: asset.uri, name };
+      const nextComp = { uri: asset.uri, name, file: (asset as any).file };
       setFichierComplementMatieres(nextComp);
       if (fichierCandidats) {
         await executerAnalyse(
@@ -355,18 +384,35 @@ export default function ModalePublicationResultats({
   const choisirArchivePhotosZip = async () => {
     try {
       const pick = await DocumentPicker.getDocumentAsync({
-        type: ['application/zip', 'application/x-zip-compressed', '*/*'],
+        type: [
+          'application/zip',
+          'application/x-zip-compressed',
+          'application/x-zip',
+          'multipart/x-zip',
+          'application/octet-stream',
+          '*/*',
+        ],
         copyToCacheDirectory: true,
       });
       if (pick.canceled || !pick.assets?.length) return;
       const asset = pick.assets[0];
       const name = asset.name || 'photos.zip';
-      if (!/\.zip$/i.test(name)) {
-        afficherToast('Veuillez choisir une archive compressée au format .zip.', 'Format invalide', 'erreur');
+      const mime = String(asset.mimeType || '').toLowerCase();
+      const hasZipExt = /\.zip$/i.test(name);
+      const isAllowedMime =
+        !mime ||
+        mime === 'application/octet-stream' ||
+        mime.includes('zip');
+      if (!hasZipExt && !isAllowedMime) {
+        const msg = 'Veuillez choisir une archive compressée au format .zip (ex. photos.zip).';
+        setErreurZip(msg);
+        afficherToast(msg, 'Format invalide', 'erreur');
         return;
       }
-      const nextZip = { uri: asset.uri, name };
+      const nextZip = { uri: asset.uri, name, file: (asset as any).file };
       setFichierZip(nextZip);
+      setErreurZip(null);
+
       if (fichierCandidats) {
         await executerAnalyse(
           fichierCandidats,
@@ -376,27 +422,51 @@ export default function ModalePublicationResultats({
           activerMatieresNotes,
           configStatutCourante
         );
+      } else {
+        // Validation immédiate de l'archive .zip même avant le choix du fichier candidats
+        setAnalyseEnCours(true);
+        try {
+          const checkZip = await associerZipPhotosAuxLignes(nextZip.uri, [], null, nextZip.file);
+          if (!checkZip.ok) {
+            setErreurZip(checkZip.error || 'Impossible de lire cette archive .zip.');
+            setZipPhotosDetectees(0);
+          } else {
+            setErreurZip(null);
+            setZipPhotosDetectees(checkZip.photosValidesDansZipCount);
+          }
+        } finally {
+          setAnalyseEnCours(false);
+        }
       }
     } catch (err: any) {
-      afficherToast(err?.message || 'Impossible de lire cette archive .zip.', 'Erreur', 'erreur');
+      const msg = err?.message || 'Impossible de lire cette archive .zip.';
+      setErreurZip(msg);
+      afficherToast(msg, 'Erreur', 'erreur');
     }
   };
 
   const choisirFichierCorrespondanceTxt = async () => {
     try {
       const pick = await DocumentPicker.getDocumentAsync({
-        type: ['text/plain', '*/*'],
+        type: ['text/plain', 'application/octet-stream', '*/*'],
         copyToCacheDirectory: true,
       });
       if (pick.canceled || !pick.assets?.length) return;
       const asset = pick.assets[0];
       const name = asset.name || 'correspondance.txt';
-      if (!/\.txt$/i.test(name)) {
+      const mime = String(asset.mimeType || '').toLowerCase();
+      if (!/\.txt$/i.test(name) && mime && !mime.includes('text') && mime !== 'application/octet-stream') {
         afficherToast('Veuillez choisir un fichier texte (.txt).', 'Format invalide', 'erreur');
         return;
       }
-      const parsed = await parserCorrespondancePhotosTxt(asset.uri);
-      const nextTxt = { uri: asset.uri, name, count: parsed.totalEntrees };
+      const parsed = await parserCorrespondancePhotosTxt(asset.uri, (asset as any).file);
+      if (parsed.error) {
+        setErreurTxtPhotos(parsed.error);
+        afficherToast(parsed.error, 'Lecture .txt impossible', 'erreur');
+        return;
+      }
+      setErreurTxtPhotos(null);
+      const nextTxt = { uri: asset.uri, name, count: parsed.totalEntrees, file: (asset as any).file };
       setFichierTxtPhotos(nextTxt);
       if (fichierCandidats) {
         await executerAnalyse(
@@ -409,7 +479,9 @@ export default function ModalePublicationResultats({
         );
       }
     } catch (err: any) {
-      afficherToast(err?.message || 'Impossible de lire ce fichier .txt.', 'Erreur', 'erreur');
+      const msg = err?.message || 'Impossible de lire ce fichier .txt.';
+      setErreurTxtPhotos(msg);
+      afficherToast(msg, 'Erreur', 'erreur');
     }
   };
 
@@ -924,64 +996,69 @@ export default function ModalePublicationResultats({
                 </View>
 
                 {/* 4. Archive des photos (.zip) — optionnel */}
-                <TouchableOpacity style={styles.pickerBtnSecondary} onPress={choisirArchivePhotosZip} activeOpacity={0.85}>
-                  <Ionicons name="images-outline" size={22} color={couleurs.primaire} />
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.pickerTitle}>
-                      {fichierZip ? fichierZip.name : 'Archive des photos (.zip) — optionnel'}
-                    </Text>
-                    <Text style={styles.pickerSub}>
-                      Les images nommées par matricule (ex. CI001.jpg, même dans des sous-dossiers) sont associées automatiquement. Sinon, silhouette grisée.
-                    </Text>
-                  </View>
-                  {fichierZip ? (
-                    <TouchableOpacity
-                      onPress={() => {
-                        setFichierZip(null);
-                        setFichierTxtPhotos(null);
-                        if (fichierCandidats) {
-                          void executerAnalyse(
-                            fichierCandidats,
-                            null,
-                            null,
-                            fichierComplementMatieres,
-                            activerMatieresNotes,
-                            configStatutCourante
-                          );
-                        }
-                      }}
-                    >
-                      <Ionicons name="close-circle" size={20} color="#DC2626" />
-                    </TouchableOpacity>
-                  ) : null}
-                </TouchableOpacity>
-
-                {/* 5. Fichier de correspondance photos (.txt) — optionnel */}
-                {fichierZip && (
+                <View style={{ gap: 6 }}>
                   <TouchableOpacity
-                    style={styles.pickerBtnSecondary}
-                    onPress={choisirFichierCorrespondanceTxt}
+                    style={[
+                      styles.pickerBtnSecondary,
+                      fichierZip && !erreurZip && { borderColor: '#10B981', borderWidth: 1.4 },
+                      erreurZip && { borderColor: '#DC2626', borderWidth: 1.4 },
+                    ]}
+                    onPress={choisirArchivePhotosZip}
                     activeOpacity={0.85}
                   >
-                    <Ionicons name="link-outline" size={20} color={couleurs.primaire} />
+                    <Ionicons
+                      name={
+                        erreurZip
+                          ? 'alert-circle'
+                          : fichierZip
+                          ? 'checkmark-circle'
+                          : 'images-outline'
+                      }
+                      size={22}
+                      color={
+                        erreurZip
+                          ? '#DC2626'
+                          : fichierZip
+                          ? '#10B981'
+                          : couleurs.primaire
+                      }
+                    />
                     <View style={{ flex: 1 }}>
                       <Text style={styles.pickerTitle}>
-                        {fichierTxtPhotos
-                          ? `${fichierTxtPhotos.name} (${fichierTxtPhotos.count} lien${fichierTxtPhotos.count > 1 ? 's' : ''})`
-                          : 'Fichier de correspondance photos (.txt) — optionnel'}
+                        {fichierZip ? fichierZip.name : 'Archive des photos (.zip) — optionnel'}
                       </Text>
                       <Text style={styles.pickerSub}>
-                        Utile uniquement si vos photos ne portent pas le matricule (1 ligne par candidat : MATRICULE = photo.jpg).
+                        {erreurZip
+                          ? 'Archive non reconnue — touchez pour choisir un autre .zip'
+                          : fichierZip
+                          ? fichierCandidats
+                            ? `${photosAssociees} photo(s) associée(s) sur ${zipPhotosDetectees} image(s) détectée(s)`
+                            : `${zipPhotosDetectees} image(s) prête(s) dans l'archive (association dès l'import des candidats)`
+                          : 'Les images nommées par matricule (ex. CI001.jpg, même dans des sous-dossiers) sont associées automatiquement. Sinon, silhouette grisée.'}
                       </Text>
                     </View>
-                    {fichierTxtPhotos ? (
+                    {fichierZip ? (
                       <TouchableOpacity
-                        onPress={() => {
+                        style={{
+                          paddingHorizontal: 9,
+                          paddingVertical: 5,
+                          borderRadius: 8,
+                          backgroundColor: couleurs.fond,
+                          borderWidth: 1,
+                          borderColor: couleurs.bordure,
+                        }}
+                        onPress={(e: any) => {
+                          e?.stopPropagation?.();
+                          setFichierZip(null);
                           setFichierTxtPhotos(null);
+                          setErreurZip(null);
+                          setErreurTxtPhotos(null);
+                          setZipPhotosDetectees(0);
+                          setPhotosAssociees(0);
                           if (fichierCandidats) {
                             void executerAnalyse(
                               fichierCandidats,
-                              fichierZip,
+                              null,
                               null,
                               fichierComplementMatieres,
                               activerMatieresNotes,
@@ -990,10 +1067,94 @@ export default function ModalePublicationResultats({
                           }
                         }}
                       >
-                        <Ionicons name="close-circle" size={20} color="#DC2626" />
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: couleurs.texteSecondaire }}>
+                          Retirer
+                        </Text>
                       </TouchableOpacity>
                     ) : null}
                   </TouchableOpacity>
+
+                  {erreurZip ? (
+                    <Text style={styles.reportErrTxt}>• {erreurZip}</Text>
+                  ) : null}
+                </View>
+
+                {/* 5. Fichier de correspondance photos (.txt) — optionnel */}
+                {fichierZip && !erreurZip && (
+                  <View style={{ gap: 6 }}>
+                    <TouchableOpacity
+                      style={[
+                        styles.pickerBtnSecondary,
+                        fichierTxtPhotos && !erreurTxtPhotos && { borderColor: '#10B981', borderWidth: 1.4 },
+                        erreurTxtPhotos && { borderColor: '#DC2626', borderWidth: 1.4 },
+                      ]}
+                      onPress={choisirFichierCorrespondanceTxt}
+                      activeOpacity={0.85}
+                    >
+                      <Ionicons
+                        name={
+                          erreurTxtPhotos
+                            ? 'alert-circle'
+                            : fichierTxtPhotos
+                            ? 'checkmark-circle'
+                            : 'link-outline'
+                        }
+                        size={20}
+                        color={
+                          erreurTxtPhotos
+                            ? '#DC2626'
+                            : fichierTxtPhotos
+                            ? '#10B981'
+                            : couleurs.primaire
+                        }
+                      />
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.pickerTitle}>
+                          {fichierTxtPhotos
+                            ? `${fichierTxtPhotos.name} (${fichierTxtPhotos.count} correspondance${fichierTxtPhotos.count > 1 ? 's' : ''})`
+                            : 'Fichier de correspondance photos (.txt) — optionnel'}
+                        </Text>
+                        <Text style={styles.pickerSub}>
+                          Optionnel : utile uniquement si vos photos ne portent pas le matricule (1 ligne par candidat : MATRICULE = photo.jpg ou MATRICULE:photo.jpg).
+                        </Text>
+                      </View>
+                      {fichierTxtPhotos ? (
+                        <TouchableOpacity
+                          style={{
+                            paddingHorizontal: 9,
+                            paddingVertical: 5,
+                            borderRadius: 8,
+                            backgroundColor: couleurs.fond,
+                            borderWidth: 1,
+                            borderColor: couleurs.bordure,
+                          }}
+                          onPress={(e: any) => {
+                            e?.stopPropagation?.();
+                            setFichierTxtPhotos(null);
+                            setErreurTxtPhotos(null);
+                            if (fichierCandidats) {
+                              void executerAnalyse(
+                                fichierCandidats,
+                                fichierZip,
+                                null,
+                                fichierComplementMatieres,
+                                activerMatieresNotes,
+                                configStatutCourante
+                              );
+                            }
+                          }}
+                        >
+                          <Text style={{ fontSize: 11, fontWeight: '700', color: couleurs.texteSecondaire }}>
+                            Retirer
+                          </Text>
+                        </TouchableOpacity>
+                      ) : null}
+                    </TouchableOpacity>
+
+                    {erreurTxtPhotos ? (
+                      <Text style={styles.reportErrTxt}>• {erreurTxtPhotos}</Text>
+                    ) : null}
+                  </View>
                 )}
 
                 {analyseEnCours && (

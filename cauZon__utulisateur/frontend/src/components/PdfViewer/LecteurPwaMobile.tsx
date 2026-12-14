@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react';
 import type { LecteurPdfProps } from './types';
-import { chargerPdfJs, extrairePdfBytes } from './pdfjsLoader';
+import { chargerPdfJs, extrairePdfBytes, ouvrirDocumentPdfJs } from './pdfjsLoader';
 
 /**
  * LecteurPwaMobile (Bloc 3 - PWA Mobile / iOS Safari & Android Chrome)
@@ -397,13 +397,7 @@ export const LecteurPwaMobile: React.FC<LecteurPdfProps> = ({
         const pdfData = await extrairePdfBytes(sourceCible, urlFichier);
         if (!actif) return;
 
-        const loadingTask = pdfjsLib.getDocument({
-          data: pdfData,
-          cMapUrl: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/cmaps/',
-          cMapPacked: true,
-        });
-
-        const pdf = await loadingTask.promise;
+        const pdf = await ouvrirDocumentPdfJs(pdfjsLib, pdfData, 14000);
         if (!actif) return;
 
         pdfDocRef.current = pdf;

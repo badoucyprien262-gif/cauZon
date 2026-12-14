@@ -61,6 +61,23 @@ export interface R2VerifyUploadResult {
   error?: string;
 }
 
+async function fetchR2AvecTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = 12000
+): Promise<Response> {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    return await fetch(url, {
+      ...init,
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 async function getAuthAndDeviceHeaders(): Promise<{ headers: Record<string, string>; userId: string }> {
   const { data: { session } } = await supabase.auth.getSession();
   const anonKey = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '';
@@ -125,16 +142,20 @@ export async function obtenirAccesLectureR2(params: {
       }
     }
 
-    const response = await fetch(R2_SIGNED_URL_FUNCTION, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        action: 'read',
-        fileKey: cleanKey || undefined,
-        documentId: params.documentId || undefined,
-        libraryItemId: params.libraryItemId || undefined,
-      }),
-    });
+    const response = await fetchR2AvecTimeout(
+      R2_SIGNED_URL_FUNCTION,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          action: 'read',
+          fileKey: cleanKey || undefined,
+          documentId: params.documentId || undefined,
+          libraryItemId: params.libraryItemId || undefined,
+        }),
+      },
+      12000
+    );
 
     const data = (await response.json().catch(() => ({}))) as R2ReadResult;
     if (!response.ok || !data?.success || !data?.signedUrl) {
@@ -167,7 +188,14 @@ export async function obtenirAccesLectureR2(params: {
     });
 
     return data;
-  } catch (_) {
+  } catch (err: any) {
+    if (err?.name === 'AbortError') {
+      return {
+        success: false,
+        code: 'TIMEOUT',
+        error: 'Le serveur met trop de temps à préparer ce document. Appuyez sur Réessayer.',
+      };
+    }
     return {
       success: false,
       code: 'NETWORK_ERROR',

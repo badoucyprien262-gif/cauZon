@@ -305,8 +305,22 @@ export default function EcranLecteurDocument() {
   const limiteApercuValeur = limiteApercuPages;
 
   // Préparation de la source PDF (Court-circuit hors-ligne & Cache persistant IndexedDB / Vault)
+  // Garde de sécurité absolue (22 s) pour éviter toute attente infinie sur PWA mobile/PC.
   useEffect(() => {
     let estMonte = true;
+    const gardeTimeout = setTimeout(() => {
+      if (!estMonte) return;
+      setChargementLocal((prev) => {
+        if (!prev) return false;
+        setErreurCode('TIMEOUT');
+        setMessageErreurPersonnalise(
+          'Le chargement de ce document dépasse le délai normal (connexion lente). Appuyez sur Réessayer.'
+        );
+        setFichierIntrouvable(true);
+        return false;
+      });
+    }, 22000);
+
     async function preparerSource() {
       try {
         if (!sourcePdfData) {
@@ -417,8 +431,13 @@ export default function EcranLecteurDocument() {
       }
     }
 
-    preparerSource();
-    return () => { estMonte = false; };
+    preparerSource().finally(() => {
+      clearTimeout(gardeTimeout);
+    });
+    return () => {
+      estMonte = false;
+      clearTimeout(gardeTimeout);
+    };
   }, [
     cheminBrut,
     estDocumentImporte,

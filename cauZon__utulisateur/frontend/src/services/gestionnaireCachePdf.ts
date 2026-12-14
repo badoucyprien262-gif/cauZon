@@ -91,6 +91,7 @@ export async function verifierIntegriteHorlogeHorsLigne(): Promise<{
 
 /**
  * Initialise ou ouvre la base IndexedDB dédiée au stockage des binaires PDF
+ * avec garde `onblocked` et timeout strict (2,5 s) pour ne jamais geler la PWA.
  */
 function ouvrirBaseIndexedDB(): Promise<IDBDatabase | null> {
   if (Platform.OS !== 'web' || typeof window === 'undefined' || typeof indexedDB === 'undefined') {
@@ -98,6 +99,16 @@ function ouvrirBaseIndexedDB(): Promise<IDBDatabase | null> {
   }
 
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (db: IDBDatabase | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(db);
+    };
+
+    const timer = setTimeout(() => finish(null), 2500);
+
     try {
       const request = indexedDB.open(DB_NAME, DB_VERSION);
 
@@ -108,10 +119,11 @@ function ouvrirBaseIndexedDB(): Promise<IDBDatabase | null> {
         }
       };
 
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => resolve(null);
+      request.onsuccess = () => finish(request.result);
+      request.onerror = () => finish(null);
+      request.onblocked = () => finish(null);
     } catch (_) {
-      resolve(null);
+      finish(null);
     }
   });
 }
@@ -193,20 +205,35 @@ export async function recupererPdfLocal(docId: string, userId?: string | null): 
     const cle = normaliserClePdf(docId, userId);
 
     return new Promise((resolve) => {
-      const tx = db.transaction(STORE_NAME, 'readonly');
-      const store = tx.objectStore(STORE_NAME);
-      const getReq = store.get(cle);
-
-      getReq.onsuccess = () => {
-        const resultat = getReq.result;
-        if (resultat && resultat.blob && resultat.userId === sanitizeSegment(userId)) {
-          resolve(resultat.blob as Blob);
-        } else {
-          resolve(null);
-        }
+      let settled = false;
+      const finish = (val: Blob | null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(val);
       };
+      const timer = setTimeout(() => finish(null), 3000);
 
-      getReq.onerror = () => resolve(null);
+      try {
+        const tx = db.transaction(STORE_NAME, 'readonly');
+        const store = tx.objectStore(STORE_NAME);
+        const getReq = store.get(cle);
+
+        getReq.onsuccess = () => {
+          const resultat = getReq.result;
+          if (resultat && resultat.blob && resultat.userId === sanitizeSegment(userId)) {
+            finish(resultat.blob as Blob);
+          } else {
+            finish(null);
+          }
+        };
+
+        getReq.onerror = () => finish(null);
+        tx.onabort = () => finish(null);
+        tx.onerror = () => finish(null);
+      } catch (_) {
+        finish(null);
+      }
     });
   } catch (_) {
     return null;

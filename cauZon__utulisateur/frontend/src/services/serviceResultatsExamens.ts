@@ -56,7 +56,11 @@ export function construireCleCampagneNormalisee(prefixe: string, annee: number |
   return `${p}-${y}`;
 }
 
-async function appelerExamManager(payload: Record<string, any>, requireAuth = true): Promise<any> {
+async function appelerExamManager(
+  payload: Record<string, any>,
+  requireAuth = true,
+  timeoutMs = 20000
+): Promise<any> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     apikey: SUPABASE_ANON_KEY,
@@ -69,11 +73,15 @@ async function appelerExamManager(payload: Record<string, any>, requireAuth = tr
     return { success: false, code: 'UNAUTHENTICATED', message: 'Connectez-vous pour poursuivre.' };
   }
 
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+
   try {
     const res = await fetch(EXAM_MANAGER_URL, {
       method: 'POST',
       headers,
       body: JSON.stringify(payload),
+      ...(controller ? { signal: controller.signal } : {}),
     });
     const parsed = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -85,23 +93,33 @@ async function appelerExamManager(payload: Record<string, any>, requireAuth = tr
     }
     return parsed;
   } catch (err: any) {
+    if (err?.name === 'AbortError') {
+      return {
+        success: false,
+        code: 'TIMEOUT',
+        message: 'Le serveur met trop de temps à répondre. Vérifiez votre connexion et réessayez.',
+      };
+    }
     return {
       success: false,
       code: 'NETWORK_ERROR',
       message: 'Connexion insuffisante pour joindre le serveur. Vérifiez votre réseau et réessayez.',
     };
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
 export async function signerPhotoCandidat(entryId: string): Promise<string | null> {
   if (!entryId) return null;
-  const res = await appelerExamManager({ action: 'sign_photo', entry_id: entryId }, false);
+  const res = await appelerExamManager({ action: 'sign_photo', entry_id: entryId }, false, 8000);
   return res?.success && typeof res.signedUrl === 'string' ? res.signedUrl : null;
 }
 
 /**
  * Recherche exacte `PREFIXE-ANNEE:MATRICULE` :
  * retourne au maximum 1 carte neutre (photo/silhouette + session/clé, zéro fuite de notes).
+ * Protégée par un timeout strict de 10 s pour ne jamais rester bloquée sur PWA.
  */
 export async function rechercherResultatExamenExact(
   query: string
@@ -129,9 +147,14 @@ export async function rechercherResultatExamenExact(
       };
     }
 
-    const { data, error } = await supabase.rpc('rechercher_resultat_examen', {
+    const rpcPromise = supabase.rpc('rechercher_resultat_examen', {
       p_query: String(query || '').trim(),
     });
+    const timeoutPromise = new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error('TIMEOUT_RECHERCHE_RESULTAT')), 10000)
+    );
+
+    const { data, error } = (await Promise.race([rpcPromise, timeoutPromise])) as any;
     if (error) {
       const msg = String(error.message || '');
       const isAuthDenied =
@@ -195,6 +218,12 @@ export async function rechercherResultatExamenExact(
 
     return { found: true, resultat };
   } catch (err: any) {
+    if (err?.message === 'TIMEOUT_RECHERCHE_RESULTAT') {
+      return {
+        found: false,
+        error: 'La recherche a expiré (connexion lente). Appuyez sur Réessayer.',
+      };
+    }
     return {
       found: false,
       error: err?.message || 'Impossible de vérifier ce code pour le moment.',

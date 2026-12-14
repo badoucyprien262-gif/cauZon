@@ -135,6 +135,8 @@ export default function EcranAccueil() {
   const [resultatExamenTrouve, setResultatExamenTrouve] = useState<ResultatExamenNeutre | null>(null);
   const [resultatExamenMessageVide, setResultatExamenMessageVide] = useState<string | null>(null);
   const [resultatExamenAuthRequise, setResultatExamenAuthRequise] = useState(false);
+  const [resultatExamenErreurReseau, setResultatExamenErreurReseau] = useState(false);
+  const [tentativeRechercheResultat, setTentativeRechercheResultat] = useState(0);
   const [modaleResultatVisible, setModaleResultatVisible] = useState(false);
   const authResultatDejaProposeeRef = useRef(false);
 
@@ -144,6 +146,7 @@ export default function EcranAccueil() {
       setResultatExamenTrouve(null);
       setResultatExamenMessageVide(null);
       setResultatExamenAuthRequise(false);
+      setResultatExamenErreurReseau(false);
       authResultatDejaProposeeRef.current = false;
       return;
     }
@@ -153,6 +156,7 @@ export default function EcranAccueil() {
       setRechercheResultatEnCours(false);
       setResultatExamenTrouve(null);
       setResultatExamenAuthRequise(true);
+      setResultatExamenErreurReseau(false);
       setResultatExamenMessageVide(
         'Connectez-vous avec votre compte Google pour rechercher et consulter un résultat d’examen.'
       );
@@ -166,6 +170,7 @@ export default function EcranAccueil() {
 
     let cancelled = false;
     setResultatExamenAuthRequise(false);
+    setResultatExamenErreurReseau(false);
     setRechercheResultatEnCours(true);
     setResultatExamenMessageVide(null);
 
@@ -177,6 +182,7 @@ export default function EcranAccueil() {
       if (res.unauthenticated) {
         setResultatExamenTrouve(null);
         setResultatExamenAuthRequise(true);
+        setResultatExamenErreurReseau(false);
         setResultatExamenMessageVide(
           res.error ||
             'Connectez-vous avec votre compte Google pour rechercher et consulter un résultat d’examen.'
@@ -186,8 +192,10 @@ export default function EcranAccueil() {
       } else if (res.found && res.resultat) {
         setResultatExamenTrouve(res.resultat);
         setResultatExamenMessageVide(null);
+        setResultatExamenErreurReseau(false);
       } else if (res.notYetActive && res.activatesAt) {
         setResultatExamenTrouve(null);
+        setResultatExamenErreurReseau(false);
         let libelleDate = '';
         try {
           const d = new Date(res.activatesAt);
@@ -203,6 +211,7 @@ export default function EcranAccueil() {
         );
       } else {
         setResultatExamenTrouve(null);
+        setResultatExamenErreurReseau(Boolean(res.error));
         setResultatExamenMessageVide(
           res.error ||
             `Aucun résultat actif trouvé pour "${res.normalizedKey || searchQuery.trim()}". Vérifiez la clé (PREFIXE-ANNEE:MATRICULE) ou la durée de validité.`
@@ -214,7 +223,7 @@ export default function EcranAccueil() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [searchQuery, estModeRechercheResultat, estConnecteGoogle]);
+  }, [searchQuery, estModeRechercheResultat, estConnecteGoogle, tentativeRechercheResultat]);
 
   // 🚀 Initialisation instantanée depuis le cache de préchargement
   const cacheInitial = getCacheAccueilInstantane();
@@ -1597,10 +1606,33 @@ export default function EcranAccueil() {
               />
             ) : (
               <View style={styles.emptyContainer}>
-                <Ionicons name="search-outline" size={44} color={couleurs.texteSecondaire} />
+                <Ionicons
+                  name={resultatExamenErreurReseau ? 'cloud-offline-outline' : 'search-outline'}
+                  size={44}
+                  color={resultatExamenErreurReseau ? couleurs.primaire : couleurs.texteSecondaire}
+                />
                 <Text style={[styles.emptyText, { textAlign: 'center', paddingHorizontal: 16 }]}>
                   {resultatExamenMessageVide || 'Aucun résultat actif trouvé pour cette clé.'}
                 </Text>
+                {resultatExamenErreurReseau && (
+                  <TouchableOpacity
+                    style={{
+                      marginTop: 12,
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 6,
+                      backgroundColor: '#6B1124',
+                      paddingHorizontal: 16,
+                      paddingVertical: 10,
+                      borderRadius: 12,
+                    }}
+                    activeOpacity={0.85}
+                    onPress={() => setTentativeRechercheResultat((k) => k + 1)}
+                  >
+                    <Ionicons name="refresh" size={16} color="#FAF6EB" />
+                    <Text style={{ color: '#FAF6EB', fontSize: 13, fontWeight: '800' }}>Réessayer</Text>
+                  </TouchableOpacity>
+                )}
               </View>
             )}
           </View>

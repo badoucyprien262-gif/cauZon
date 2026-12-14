@@ -294,12 +294,17 @@ export const fetchCatalogueDocuments = async (
   }
 
   try {
-    const { data, error } = await supabase.rpc('get_user_feed', {
+    const rpcPromise = supabase.rpc('get_user_feed', {
       p_search: null,
       p_category: category && category.toLowerCase() !== 'tout' ? category : null,
       p_limit: pageSize,
       p_offset: page * pageSize,
     });
+    const timeoutPromise = new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error('TIMEOUT_CATALOGUE_FEED')), 10000)
+    );
+
+    const { data, error } = (await Promise.race([rpcPromise, timeoutPromise])) as any;
 
     if (error) throw error;
     const resultat = (data || []) as DocumentCourse[];
@@ -321,7 +326,8 @@ export const fetchCatalogueDocuments = async (
 };
 
 /**
- * Recherche serveur via `get_user_feed` (exclut automatiquement les docs déjà en bibliothèque).
+ * Recherche serveur via `get_user_feed` (exclut automatiquement les docs déjà en bibliothèque)
+ * avec timeout strict de 10 s pour ne jamais rester bloqué sur PWA.
  */
 export const rechercherDocuments = async (
   recherche: string,
@@ -329,12 +335,17 @@ export const rechercherDocuments = async (
 ): Promise<DocumentCourse[]> => {
   try {
     const termeNettoye = recherche ? recherche.replace(/#/g, '').trim() : '';
-    const { data, error } = await supabase.rpc('get_user_feed', {
+    const rpcPromise = supabase.rpc('get_user_feed', {
       p_search: termeNettoye || null,
       p_category: category && category.toLowerCase() !== 'tout' ? category : null,
       p_limit: 50,
       p_offset: 0,
     });
+    const timeoutPromise = new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error('TIMEOUT_RECHERCHE_DOCS')), 10000)
+    );
+
+    const { data, error } = (await Promise.race([rpcPromise, timeoutPromise])) as any;
 
     if (error) throw error;
     return (data || []) as DocumentCourse[];

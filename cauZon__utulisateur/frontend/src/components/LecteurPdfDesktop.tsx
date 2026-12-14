@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import type { LecteurPdfProps } from './PdfViewer/types';
-import { chargerPdfJs, extrairePdfBytes } from './PdfViewer/pdfjsLoader';
+import { chargerPdfJs, extrairePdfBytes, ouvrirDocumentPdfJs } from './PdfViewer/pdfjsLoader';
 
 interface ErrorBoundaryProps {
   estSombre?: boolean;
@@ -123,6 +123,7 @@ const LecteurPdfDesktopInternal: React.FC<LecteurPdfProps> = ({
 
   const [chargement, setChargement] = useState<boolean>(true);
   const [erreur, setErreur] = useState<string | null>(null);
+  const [tentativeKey, setTentativeKey] = useState<number>(0);
   const [nombrePagesTotal, setNombrePagesTotal] = useState<number>(totalMeta > 1 ? totalMeta : 1);
   const [pagesApercuAutorisees, setPagesApercuAutorisees] = useState<number>(1);
   const [pageCourante, setPageCourante] = useState<number>(1);
@@ -288,13 +289,7 @@ const LecteurPdfDesktopInternal: React.FC<LecteurPdfProps> = ({
         const bytes = await extrairePdfBytes(sourceBrute, urlFichier);
         if (!estActif) return;
 
-        const loadingTask = pdfjsLib.getDocument({
-          data: bytes,
-          cMapUrl: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/cmaps/',
-          cMapPacked: true,
-        });
-
-        const pdfDoc = await loadingTask.promise;
+        const pdfDoc = await ouvrirDocumentPdfJs(pdfjsLib, bytes, 14000);
         if (!estActif) return;
 
         pdfDocRef.current = pdfDoc;
@@ -350,7 +345,7 @@ const LecteurPdfDesktopInternal: React.FC<LecteurPdfProps> = ({
       pagesRenduesRef.current.clear();
       if (zoomDebounceTimerRef.current) clearTimeout(zoomDebounceTimerRef.current);
     };
-  }, [sourceBrute, urlFichier, estVerrouille, limiteApercuPages, limiteApercuType, limiteApercuValeur]);
+  }, [sourceBrute, urlFichier, estVerrouille, limiteApercuPages, limiteApercuType, limiteApercuValeur, tentativeKey]);
 
   // 4. Re-rastérisation vectorielle HD des pages visibles à chaque changement de zoom stabilisé
   useEffect(() => {
@@ -1162,7 +1157,12 @@ const LecteurPdfDesktopInternal: React.FC<LecteurPdfProps> = ({
               {erreur}
             </p>
             <button
-              onClick={() => onReessayer?.()}
+              onClick={() => {
+                setErreur(null);
+                setChargement(true);
+                setTentativeKey((k) => k + 1);
+                onReessayer?.();
+              }}
               style={{
                 padding: '10px 20px',
                 backgroundColor: '#7F011F',

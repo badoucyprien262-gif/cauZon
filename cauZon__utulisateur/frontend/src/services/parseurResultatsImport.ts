@@ -88,21 +88,52 @@ function uint8ToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-async function lireFichierEnBytes(fileUri: string): Promise<Uint8Array> {
+async function lireFichierEnBytes(fileUri: string, webFile?: any): Promise<Uint8Array> {
+  // Sur Web/PWA, lire directement l'objet File natif si fourni par DocumentPicker (zéro latence/blocage fetch blob:)
+  if (webFile && typeof webFile.arrayBuffer === 'function') {
+    const buf = await webFile.arrayBuffer();
+    return new Uint8Array(buf);
+  }
   if (Platform.OS === 'web') {
     const res = await fetch(fileUri);
+    if (!res.ok) {
+      throw new Error(`Impossible de lire le fichier sélectionné (HTTP ${res.status}).`);
+    }
     const buf = await res.arrayBuffer();
     return new Uint8Array(buf);
   }
-  const b64 = await FileSystem.readAsStringAsync(fileUri, {
-    encoding: FileSystem.EncodingType.Base64,
-  });
-  return base64ToUint8Array(b64);
+  try {
+    const b64 = await FileSystem.readAsStringAsync(fileUri, {
+      encoding: FileSystem.EncodingType.Base64,
+    });
+    return base64ToUint8Array(b64);
+  } catch (err: any) {
+    // Repli Android si l'URI content:// n'a pas été copié dans le cache
+    if (fileUri.startsWith('content://') && FileSystem.cacheDirectory) {
+      const tmpPath = `${FileSystem.cacheDirectory}cauzon_tmp_${Date.now()}.bin`;
+      try {
+        await FileSystem.copyAsync({ from: fileUri, to: tmpPath });
+        const b64 = await FileSystem.readAsStringAsync(tmpPath, {
+          encoding: FileSystem.EncodingType.Base64,
+        });
+        return base64ToUint8Array(b64);
+      } finally {
+        FileSystem.deleteAsync(tmpPath, { idempotent: true }).catch(() => {});
+      }
+    }
+    throw new Error(err?.message || 'Impossible de lire le contenu du fichier sur cet appareil.');
+  }
 }
 
-async function lireFichierTexteUtf8(fileUri: string): Promise<string> {
+async function lireFichierTexteUtf8(fileUri: string, webFile?: any): Promise<string> {
+  if (webFile && typeof webFile.text === 'function') {
+    return await webFile.text();
+  }
   if (Platform.OS === 'web') {
     const res = await fetch(fileUri);
+    if (!res.ok) {
+      throw new Error(`Impossible de lire le fichier texte (HTTP ${res.status}).`);
+    }
     return await res.text();
   }
   try {
@@ -110,9 +141,34 @@ async function lireFichierTexteUtf8(fileUri: string): Promise<string> {
       encoding: FileSystem.EncodingType.UTF8,
     });
   } catch (_) {
-    const bytes = await lireFichierEnBytes(fileUri);
+    const bytes = await lireFichierEnBytes(fileUri, webFile);
     return new TextDecoder('utf-8').decode(bytes);
   }
+}
+
+function estArchiveZipParMagicBytes(bytes: Uint8Array): boolean {
+  if (!bytes || bytes.byteLength < 4) return false;
+  // Signatures ZIP standard : PK\x03\x04 (local), PK\x05\x06 (vide), PK\x07\x08 (spanned)
+  return (
+    bytes[0] === 0x50 &&
+    bytes[1] === 0x4b &&
+    ((bytes[2] === 0x03 && bytes[3] === 0x04) ||
+      (bytes[2] === 0x05 && bytes[3] === 0x06) ||
+      (bytes[2] === 0x07 && bytes[3] === 0x08))
+  );
+}
+
+function estEntreeZipSystemeAIgnorer(entryName: string): boolean {
+  const norm = String(entryName || '').replace(/\\/g, '/');
+  if (!norm || norm.endsWith('/')) return true;
+  const segments = norm.split('/').filter(Boolean);
+  if (segments.length === 0) return true;
+  if (segments.some((s) => s === '__MACOSX' || s.startsWith('.'))) return true;
+  const baseLower = segments[segments.length - 1].toLowerCase();
+  if (baseLower === '.ds_store' || baseLower === 'thumbs.db' || baseLower === 'desktop.ini') {
+    return true;
+  }
+  return false;
 }
 
 function detecterMimeImage(bytes: Uint8Array): 'image/jpeg' | 'image/png' | 'image/webp' | null {
@@ -775,9 +831,11 @@ function resultatEchecBase(
 export async function analyserFichierResultats(params: {
   fileUri: string;
   fileName: string;
+  webFile?: any;
   activerMatieresNotes: boolean;
   complementMatieresUri?: string | null;
   complementMatieresName?: string | null;
+  complementMatieresWebFile?: any;
   configStatut?: ConfigStatutImport | null;
 }): Promise<ResultatAnalyseFichierImport> {
   const lower = (params.fileName || '').toLowerCase();
@@ -786,7 +844,7 @@ export async function analyserFichierResultats(params: {
 
   try {
     const XLSX: any = await import('xlsx');
-    const bytes = await lireFichierEnBytes(params.fileUri);
+    const bytes = await lireFichierEnBytes(params.fileUri, params.webFile);
     const workbook =
       format === 'csv'
         ? XLSX.read(new TextDecoder('utf-8').decode(bytes), { type: 'string', raw: false })
@@ -839,7 +897,7 @@ export async function analyserFichierResultats(params: {
       !annexMatieresData &&
       params.complementMatieresUri
     ) {
-      const compBytes = await lireFichierEnBytes(params.complementMatieresUri);
+      const compBytes = await lireFichierEnBytes(params.complementMatieresUri, params.complementMatieresWebFile);
       const isCompCsv = (params.complementMatieresName || '').toLowerCase().endsWith('.csv');
       const compWb = isCompCsv
         ? XLSX.read(new TextDecoder('utf-8').decode(compBytes), { type: 'string', raw: false })
@@ -1309,12 +1367,13 @@ export async function analyserFichierResultats(params: {
  *   MATRICULE = NOM_FICHIER   ou   MATRICULE:NOM_FICHIER
  */
 export async function parserCorrespondancePhotosTxt(
-  txtUri: string
-): Promise<{ map: Map<string, string>; totalEntrees: number }> {
+  txtUri: string,
+  webFile?: any
+): Promise<{ map: Map<string, string>; totalEntrees: number; error?: string }> {
   const map = new Map<string, string>();
   try {
-    const content = await lireFichierTexteUtf8(txtUri);
-    const lines = content.split(/\r?\n/);
+    const content = await lireFichierTexteUtf8(txtUri, webFile);
+    const lines = content.replace(/^\uFEFF/, '').split(/\r?\n/);
     for (const rawLine of lines) {
       const line = rawLine.trim();
       if (!line || line.startsWith('#') || line.startsWith('//')) continue;
@@ -1328,19 +1387,28 @@ export async function parserCorrespondancePhotosTxt(
 
       if (splitIdx <= 0) continue;
       const matNorm = normaliserSegmentCle(line.slice(0, splitIdx));
-      const fileTarget = line.slice(splitIdx + 1).trim();
+      const fileTarget = line
+        .slice(splitIdx + 1)
+        .trim()
+        .replace(/^["']|["']$/g, '')
+        .trim();
       if (matNorm && fileTarget) {
         map.set(matNorm, fileTarget);
       }
     }
-  } catch (_) {}
-
-  return { map, totalEntrees: map.size };
+    return { map, totalEntrees: map.size };
+  } catch (err: any) {
+    return {
+      map,
+      totalEntrees: 0,
+      error: err?.message || 'Impossible de lire le fichier de correspondance .txt.',
+    };
+  }
 }
 
 /**
  * Extrait un `.zip` optionnel de photos (.jpg, .jpeg, .png, .webp, sous-dossiers tolérés)
- * et associe automatiquement chaque photo :
+ * en ignorant __MACOSX / .DS_Store / Thumbs.db / dossiers, et associe automatiquement chaque photo :
  *   1. Correspondance explicite `.txt` (si fourni),
  *   2. Colonne PHOTO / onglet Photos (si présent),
  *   3. Nom du fichier sans extension == matricule normalisé,
@@ -1349,83 +1417,160 @@ export async function parserCorrespondancePhotosTxt(
 export async function associerZipPhotosAuxLignes(
   zipUri: string,
   lignes: LigneResultatImportee[],
-  correspondancesTxt?: Map<string, string> | null
+  correspondancesTxt?: Map<string, string> | null,
+  webFile?: any
 ): Promise<{
+  ok: boolean;
   lignesMisesAJour: LigneResultatImportee[];
   photosAssocieesCount: number;
+  photosValidesDansZipCount: number;
   photosIgnoreesCount: number;
+  error?: string;
 }> {
-  const jsZipMod: any = await import('jszip');
-  const JSZip = jsZipMod?.default || jsZipMod;
-  const bytes = await lireFichierEnBytes(zipUri);
-  const zip = await JSZip.loadAsync(bytes);
-
-  const byExactName = new Map<string, { base64: string; mime: 'image/jpeg' | 'image/png' | 'image/webp' }>();
-  const byNormBase = new Map<string, { base64: string; mime: 'image/jpeg' | 'image/png' | 'image/webp' }>();
-  let photosIgnoreesCount = 0;
-
-  const entries: any[] = Object.values(zip.files || {});
-  for (const entry of entries) {
-    if (entry.dir) continue;
-    if (entry.name.startsWith('__MACOSX/') || entry.name.includes('/.')) continue;
-
-    try {
-      const imgBytes = await entry.async('uint8array');
-      const mime = detecterMimeImage(imgBytes);
-      if (!mime) {
-        photosIgnoreesCount += 1;
-        continue;
-      }
-      const b64 = uint8ToBase64(imgBytes);
-      const exactKey = normaliserNomFichier(entry.name);
-      const baseNoExt = extraireBaseSansExt(entry.name);
-      const normMat = normaliserSegmentCle(baseNoExt);
-
-      if (exactKey) byExactName.set(exactKey, { base64: b64, mime });
-      if (normMat) byNormBase.set(normMat, { base64: b64, mime });
-    } catch (_) {
-      photosIgnoreesCount += 1;
-    }
-  }
-
-  let photosAssocieesCount = 0;
-  const lignesMisesAJour = lignes.map((ligne) => {
-    let found: { base64: string; mime: 'image/jpeg' | 'image/png' | 'image/webp' } | undefined;
-
-    const cibleTxt = correspondancesTxt?.get(ligne.matriculeNorm);
-    if (cibleTxt) {
-      found =
-        byExactName.get(normaliserNomFichier(cibleTxt)) ||
-        byNormBase.get(normaliserSegmentCle(extraireBaseSansExt(cibleTxt)));
-    }
-
-    if (!found && ligne.photoNomFichier) {
-      found =
-        byExactName.get(normaliserNomFichier(ligne.photoNomFichier)) ||
-        byNormBase.get(normaliserSegmentCle(extraireBaseSansExt(ligne.photoNomFichier)));
-    }
-
-    if (!found) {
-      found = byNormBase.get(ligne.matriculeNorm);
-    }
-
-    if (found) {
-      photosAssocieesCount += 1;
+  try {
+    const jsZipMod: any = await import('jszip');
+    const JSZip = jsZipMod?.default || jsZipMod;
+    if (!JSZip || (typeof JSZip.loadAsync !== 'function' && typeof JSZip !== 'function')) {
       return {
-        ...ligne,
-        photoMatched: true,
-        photoBase64: found.base64,
-        photoMimeType: found.mime,
+        ok: false,
+        lignesMisesAJour: lignes,
+        photosAssocieesCount: 0,
+        photosValidesDansZipCount: 0,
+        photosIgnoreesCount: 0,
+        error: 'Module de décompression ZIP indisponible dans ce navigateur.',
       };
     }
 
-    return {
-      ...ligne,
-      photoMatched: false,
-      photoBase64: null,
-      photoMimeType: null,
-    };
-  });
+    const bytes = await lireFichierEnBytes(zipUri, webFile);
+    if (!bytes || bytes.byteLength < 4) {
+      return {
+        ok: false,
+        lignesMisesAJour: lignes,
+        photosAssocieesCount: 0,
+        photosValidesDansZipCount: 0,
+        photosIgnoreesCount: 0,
+        error: 'Le fichier .zip sélectionné est vide ou illisible.',
+      };
+    }
+    if (!estArchiveZipParMagicBytes(bytes)) {
+      return {
+        ok: false,
+        lignesMisesAJour: lignes,
+        photosAssocieesCount: 0,
+        photosValidesDansZipCount: 0,
+        photosIgnoreesCount: 0,
+        error: 'Ce fichier ne semble pas être une archive .zip valide (signature ZIP absente). Compressez vos photos au format .zip standard (pas .rar ni .7z).',
+      };
+    }
 
-  return { lignesMisesAJour, photosAssocieesCount, photosIgnoreesCount };
+    const zip =
+      typeof JSZip.loadAsync === 'function'
+        ? await JSZip.loadAsync(bytes)
+        : await new JSZip().loadAsync(bytes);
+
+    const byExactName = new Map<string, { base64: string; mime: 'image/jpeg' | 'image/png' | 'image/webp' }>();
+    const byNormBase = new Map<string, { base64: string; mime: 'image/jpeg' | 'image/png' | 'image/webp' }>();
+    let photosValidesDansZipCount = 0;
+    let photosIgnoreesCount = 0;
+
+    const entries: any[] = Object.values(zip.files || {});
+    for (const entry of entries) {
+      if (!entry || entry.dir) continue;
+      if (estEntreeZipSystemeAIgnorer(entry.name)) continue;
+
+      try {
+        const imgBytes: Uint8Array = await entry.async('uint8array');
+        const mime = detecterMimeImage(imgBytes);
+        if (!mime) {
+          photosIgnoreesCount += 1;
+          continue;
+        }
+        const b64 = uint8ToBase64(imgBytes);
+        const exactKey = normaliserNomFichier(entry.name);
+        const baseNoExt = extraireBaseSansExt(entry.name);
+        const normMat = normaliserSegmentCle(baseNoExt);
+
+        photosValidesDansZipCount += 1;
+        if (exactKey) byExactName.set(exactKey, { base64: b64, mime });
+        if (normMat) byNormBase.set(normMat, { base64: b64, mime });
+      } catch (_) {
+        photosIgnoreesCount += 1;
+      }
+    }
+
+    if (photosValidesDansZipCount === 0) {
+      return {
+        ok: false,
+        lignesMisesAJour: lignes.map((l) => ({
+          ...l,
+          photoMatched: false,
+          photoBase64: null,
+          photoMimeType: null,
+        })),
+        photosAssocieesCount: 0,
+        photosValidesDansZipCount: 0,
+        photosIgnoreesCount,
+        error:
+          photosIgnoreesCount > 0
+            ? `Aucune image valide trouvée dans le .zip (${photosIgnoreesCount} fichier(s) ignoré(s) : seuls JPEG, PNG et WebP ≤ 2 Mo sont acceptés).`
+            : 'Cette archive .zip ne contient aucune image (JPEG, PNG ou WebP).',
+      };
+    }
+
+    let photosAssocieesCount = 0;
+    const lignesMisesAJour = lignes.map((ligne) => {
+      let found: { base64: string; mime: 'image/jpeg' | 'image/png' | 'image/webp' } | undefined;
+
+      const cibleTxt = correspondancesTxt?.get(ligne.matriculeNorm);
+      if (cibleTxt) {
+        found =
+          byExactName.get(normaliserNomFichier(cibleTxt)) ||
+          byNormBase.get(normaliserSegmentCle(extraireBaseSansExt(cibleTxt)));
+      }
+
+      if (!found && ligne.photoNomFichier) {
+        found =
+          byExactName.get(normaliserNomFichier(ligne.photoNomFichier)) ||
+          byNormBase.get(normaliserSegmentCle(extraireBaseSansExt(ligne.photoNomFichier)));
+      }
+
+      if (!found) {
+        found = byNormBase.get(ligne.matriculeNorm);
+      }
+
+      if (found) {
+        photosAssocieesCount += 1;
+        return {
+          ...ligne,
+          photoMatched: true,
+          photoBase64: found.base64,
+          photoMimeType: found.mime,
+        };
+      }
+
+      return {
+        ...ligne,
+        photoMatched: false,
+        photoBase64: null,
+        photoMimeType: null,
+      };
+    });
+
+    return {
+      ok: true,
+      lignesMisesAJour,
+      photosAssocieesCount,
+      photosValidesDansZipCount,
+      photosIgnoreesCount,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      lignesMisesAJour: lignes,
+      photosAssocieesCount: 0,
+      photosValidesDansZipCount: 0,
+      photosIgnoreesCount: 0,
+      error: `Impossible de lire l’archive .zip : ${err?.message || 'format corrompu ou chiffré (mot de passe non supporté).'}`,
+    };
+  }
 }
