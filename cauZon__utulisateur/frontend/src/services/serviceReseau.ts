@@ -1,34 +1,12 @@
-﻿import { Platform } from 'react-native';
-import NetInfo from '@react-native-community/netinfo';
+﻿import { verifierConnexionReseauPlateforme } from '../platform/network';
 
 /**
- * Vérifie instantanément l'état de la connexion réseau :
- * - Sur Web : navigator.onLine synchrone instantané
- * - Sur Mobile : NetInfo.fetch() avec timeout de 500ms
+ * Vérifie instantanément l'état de la connexion réseau via l'adaptateur plateforme :
+ * - Web / PWA : navigator.onLine synchrone instantané (zéro NetInfo)
+ * - Mobile natif : NetInfo.fetch() avec timeout de 500 ms
  */
 export const verifierConnexionReseauRapide = async (): Promise<boolean> => {
-  if (Platform.OS === 'web') {
-    if (typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean') {
-      return navigator.onLine;
-    }
-    return true;
-  }
-
-  try {
-    const netState = await Promise.race([
-      NetInfo.fetch(),
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), 500)),
-    ]);
-
-    if (!netState) {
-      // Timeout de 500ms écoulé : supposer en ligne pour ne pas faussement bloquer
-      return true;
-    }
-
-    return netState.isConnected !== false && netState.isInternetReachable !== false;
-  } catch (_) {
-    return true;
-  }
+  return verifierConnexionReseauPlateforme();
 };
 
 /**

@@ -1,28 +1,17 @@
-import { Platform } from 'react-native';
-import * as WebBrowser from 'expo-web-browser';
-import { makeRedirectUri } from 'expo-auth-session';
-import { GoogleSignin, statusCodes } from '@react-native-google-signin/google-signin';
 import { supabase } from '../lib/supabase';
 import { avecTimeoutSecurise } from './serviceReseau';
+import {
+  completerSessionAuthInitiale,
+  obtenirUrlRedirectionOAuthPlateforme,
+  obtenirInfosPlateformeAppareil,
+  executerConnexionGooglePlateforme,
+} from '../platform/auth';
 import type { DeviceVerificationResult, UserDevice } from '../types';
 
-try {
-  if (Platform.OS === 'web') {
-    WebBrowser.maybeCompleteAuthSession();
-  }
-} catch (_) {}
+completerSessionAuthInitiale();
 
 export const obtenirUrlRedirectionOAuth = (customRedirect?: string): string => {
-  if (Platform.OS === 'web') {
-    if (customRedirect) return customRedirect;
-    return typeof window !== 'undefined' && window?.location?.origin
-      ? window.location.origin
-      : 'https://app.cauzon.ci';
-  }
-  return makeRedirectUri({
-    scheme: 'cauzon',
-    path: 'auth/callback',
-  });
+  return obtenirUrlRedirectionOAuthPlateforme(customRedirect);
 };
 
 export const extraireParamsDepuisUrl = (url: string): { [key: string]: string } => {
@@ -64,165 +53,25 @@ export const GOOGLE_WEB_CLIENT_ID =
 export const seConnecterAvecGoogleWeb = async (
   customRedirectUrl?: string
 ): Promise<{ success: boolean; error?: string }> => {
-  try {
-    const redirectUrl =
-      customRedirectUrl ||
-      (typeof window !== 'undefined' && window.location?.origin
-        ? window.location.origin
-        : 'https://app.cauzon.ci');
-
-    const { data, error } = await supabase.auth.signInWithOAuth({
-      provider: 'google',
-      options: {
-        redirectTo: redirectUrl,
-        queryParams: {
-          access_type: 'offline',
-          prompt: 'select_account',
-        },
-      },
-    });
-
-    if (error) return { success: false, error: error.message };
-    if (data?.url && typeof window !== 'undefined') {
-      window.location.href = data.url;
-    }
-    return { success: true };
-  } catch (err: any) {
-    return { success: false, error: err?.message || 'Erreur de connexion Google' };
-  }
+  return executerConnexionGooglePlateforme({
+    customRedirectUrl,
+    googleWebClientId: GOOGLE_WEB_CLIENT_ID,
+    onUserAuthenticated: synchroniserProfilGoogle,
+    gererUrlRetour: gererUrlRetourAuth,
+    extraireParams: extraireParamsDepuisUrl,
+  });
 };
 
 export const connexionAvecGoogle = async (
   customRedirectUrl?: string
 ): Promise<{ success: boolean; error?: string }> => {
-  try {
-    if (Platform.OS === 'web') {
-      return await seConnecterAvecGoogleWeb(customRedirectUrl);
-    }
-
-    if (Platform.OS === 'android') {
-      GoogleSignin.configure({
-        webClientId: GOOGLE_WEB_CLIENT_ID,
-        scopes: ['email', 'profile'],
-      });
-
-      await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
-      const response = await GoogleSignin.signIn();
-
-      if (response.type === 'cancelled') {
-        return { success: false, error: 'Connexion annulée' };
-      }
-
-      let idToken: string | null = (response as any)?.data?.idToken || (response as any)?.idToken || null;
-      if (!idToken) {
-        try {
-          const tokens = await GoogleSignin.getTokens();
-          idToken = tokens?.idToken || null;
-        } catch (_) {}
-      }
-
-      if (!idToken) {
-        throw new Error('Jeton Google (idToken) manquant. Vérifiez la configuration Google OAuth.');
-      }
-
-      const { data: authData, error: authErr } = await supabase.auth.signInWithIdToken({
-        provider: 'google',
-        token: idToken,
-      });
-
-      if (authErr) throw authErr;
-      if (authData?.user) {
-        await synchroniserProfilGoogle(authData.user);
-        return { success: true };
-      }
-
-      return { success: false, error: "Échec de l'authentification avec le compte Google." };
-    }
-
-    const redirectUrl = obtenirUrlRedirectionOAuth(customRedirectUrl);
-    const { data, error } = await supabase.auth.signInWithOAuth({
-      provider: 'google',
-      options: {
-        redirectTo: redirectUrl,
-        skipBrowserRedirect: true,
-        queryParams: {
-          access_type: 'offline',
-          prompt: 'select_account',
-        },
-      },
-    });
-
-    if (error) throw error;
-    if (!data?.url) {
-      return { success: false, error: 'Impossible de préparer la session de connexion Google.' };
-    }
-
-    const authResult = await WebBrowser.openAuthSessionAsync(data.url, redirectUrl, {
-      showInRecents: false,
-      preferEphemeralSession: false,
-      toolbarColor: '#6B1124',
-      secondaryToolbarColor: '#6B1124',
-      enableBarCollapsing: true,
-      showTitle: false,
-    });
-
-    if (authResult.type === 'success' && authResult.url) {
-      const params = extraireParamsDepuisUrl(authResult.url);
-      if (params.access_token && params.refresh_token) {
-        const { data: sessionData, error: sessionErr } = await supabase.auth.setSession({
-          access_token: params.access_token,
-          refresh_token: params.refresh_token,
-        });
-        if (!sessionErr && sessionData?.user) {
-          await synchroniserProfilGoogle(sessionData.user);
-          return { success: true };
-        }
-      } else if (params.code) {
-        const { data: sessionData, error: codeErr } = await supabase.auth.exchangeCodeForSession(params.code);
-        if (!codeErr && sessionData?.user) {
-          await synchroniserProfilGoogle(sessionData.user);
-          return { success: true };
-        }
-      }
-
-      const success = await gererUrlRetourAuth(authResult.url);
-      return { success };
-    } else if (authResult.type === 'dismiss') {
-      await new Promise((resolve) => setTimeout(resolve, 800));
-      const { data: { session } } = await supabase.auth.getSession();
-      if (session?.user) {
-        await synchroniserProfilGoogle(session.user);
-        return { success: true };
-      }
-      return { success: false, error: 'Connexion annulée ou fermée.' };
-    } else if (authResult.type === 'cancel') {
-      return { success: false, error: 'Connexion annulée' };
-    }
-
-    return { success: true };
-  } catch (error: any) {
-    if (
-      error?.code === statusCodes?.SIGN_IN_CANCELLED ||
-      error?.message?.includes('SIGN_IN_CANCELLED') ||
-      error?.message?.toLowerCase().includes('cancel')
-    ) {
-      return { success: false, error: 'Connexion annulée' };
-    }
-    if (error?.code === statusCodes?.IN_PROGRESS) {
-      return { success: false, error: 'Connexion Google déjà en cours...' };
-    }
-    if (error?.code === statusCodes?.PLAY_SERVICES_NOT_AVAILABLE) {
-      return {
-        success: false,
-        error: 'Les services Google Play sont indisponibles ou obsolètes sur votre appareil.',
-      };
-    }
-
-    const userMsg = error?.message?.toLowerCase().includes('network')
-      ? 'Problème de connexion internet. Veuillez vérifier votre réseau.'
-      : error?.message || 'Échec de la connexion avec Google. Veuillez réessayer.';
-    return { success: false, error: userMsg };
-  }
+  return executerConnexionGooglePlateforme({
+    customRedirectUrl,
+    googleWebClientId: GOOGLE_WEB_CLIENT_ID,
+    onUserAuthenticated: synchroniserProfilGoogle,
+    gererUrlRetour: gererUrlRetourAuth,
+    extraireParams: extraireParamsDepuisUrl,
+  });
 };
 
 export const deconnexionAuth = async (): Promise<void> => {
@@ -339,31 +188,8 @@ export const obtenirInfosAppareilCourant = async (): Promise<{
 }> => {
   const { getDeviceId } = await import('./serviceDocument');
   const fingerprint = await getDeviceId();
-
-  if (Platform.OS === 'android') {
-    return { fingerprint, deviceName: 'Téléphone Android', platform: 'android' };
-  }
-  if (Platform.OS === 'ios') {
-    return { fingerprint, deviceName: 'iPhone / iPad', platform: 'ios' };
-  }
-
-  // Web : distinguer navigateur mobile vs ordinateur
-  let isMobileWeb = false;
-  let browserLabel = 'Navigateur Web';
-  if (typeof navigator !== 'undefined' && navigator.userAgent) {
-    const ua = navigator.userAgent;
-    isMobileWeb = /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
-    if (/Edg\//i.test(ua)) browserLabel = 'Microsoft Edge';
-    else if (/Chrome\//i.test(ua)) browserLabel = 'Google Chrome';
-    else if (/Safari\//i.test(ua)) browserLabel = 'Safari';
-    else if (/Firefox\//i.test(ua)) browserLabel = 'Firefox';
-  }
-
-  return {
-    fingerprint,
-    deviceName: isMobileWeb ? `${browserLabel} (Mobile)` : `${browserLabel} (Ordinateur)`,
-    platform: isMobileWeb ? 'web_mobile' : 'web_desktop',
-  };
+  const { deviceName, platform } = obtenirInfosPlateformeAppareil();
+  return { fingerprint, deviceName, platform };
 };
 
 /**

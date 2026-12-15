@@ -1,54 +1,16 @@
 import React, { useState, useEffect, Component, ErrorInfo, ReactNode } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator } from 'react-native';
-import { LecteurPdfDesktop } from '../LecteurPdfDesktop';
-import { LecteurPdfAndroid } from '../LecteurPdfAndroid';
-import { LecteurPdfIos } from '../LecteurPdfIos';
+import { LecteurPdfDesktop } from '../../pwa/desktop/LecteurPdfDesktop';
+import { LecteurPdfAndroid } from '../../pwa/mobile-android/LecteurPdfAndroid';
+import { LecteurPdfIos } from '../../pwa/mobile-ios/LecteurPdfIos';
+import {
+  detecterPlateformeClient,
+  type PlateformeClientWeb,
+} from '../../pwa/detecteurPlateformeWeb';
 import type { LecteurPdfProps } from './types';
 
-/**
- * Type des environnements clients Web pris en charge
- */
-export type PlateformeClientWeb = 'desktop' | 'ios' | 'android';
-
-/**
- * Détection fiable de l'environnement client Web
- * - 'ios' : iPhone, iPad, iPod, iPad Pro sous iPadOS
- * - 'android' : Smartphones et tablettes Android (Chrome, Samsung Internet, PWA)
- * - 'desktop' : Ordinateurs de bureau (PC Windows, Mac, Linux)
- */
-export function detecterPlateformeClient(): PlateformeClientWeb {
-  if (typeof window === 'undefined' || typeof navigator === 'undefined') {
-    return 'desktop';
-  }
-
-  const ua = navigator.userAgent || '';
-  const platform = (navigator as any).userAgentData?.platform || navigator.platform || '';
-
-  // 1. Détection iOS (iPhone, iPad, iPod et iPadOS simulant macOS)
-  const estIos =
-    /iPhone|iPod|iPad/i.test(ua) ||
-    ((/Macintosh|MacIntel/i.test(platform) || /Macintosh/i.test(ua)) &&
-      typeof navigator.maxTouchPoints === 'number' &&
-      navigator.maxTouchPoints > 1);
-
-  if (estIos) return 'ios';
-
-  // 2. Détection Android (Chrome Android, Samsung Internet, Firefox Mobile, PWA)
-  const estAndroid = /Android/i.test(ua);
-  if (estAndroid) return 'android';
-
-  // 3. Fallback mobile compact (< 768px avec points tactiles) non-iOS
-  if (
-    window.innerWidth < 768 &&
-    typeof navigator.maxTouchPoints === 'number' &&
-    navigator.maxTouchPoints > 0
-  ) {
-    return 'android';
-  }
-
-  // 4. Par défaut : Navigateur de bureau Desktop
-  return 'desktop';
-}
+export { detecterPlateformeClient };
+export type { PlateformeClientWeb };
 
 /**
  * Gestionnaire d'erreur robuste (ErrorBoundary) pour le lecteur Web

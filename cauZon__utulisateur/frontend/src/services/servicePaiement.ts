@@ -1,5 +1,4 @@
-import { Platform } from 'react-native';
-import NetInfo from '@react-native-community/netinfo';
+import { verifierConnexionReseauPlateforme } from '../platform/network';
 import { supabase } from '../lib/supabase';
 import { useCallback } from 'react';
 import { useApp } from '../store/ContexteApp';
@@ -15,27 +14,10 @@ export interface OptionsEligibiliteAchat {
 }
 
 /**
- * Vérifie instantanément l'état effectif de la connexion Internet.
+ * Vérifie instantanément l'état effectif de la connexion Internet via l'adaptateur plateforme.
  */
 export async function verifierEstEnLigne(): Promise<boolean> {
-  if (Platform.OS === 'web') {
-    if (typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean') {
-      return navigator.onLine;
-    }
-    return true;
-  }
-
-  try {
-    const netState = await Promise.race([
-      NetInfo.fetch(),
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), 800)),
-    ]);
-
-    if (!netState) return true;
-    return netState.isConnected !== false && netState.isInternetReachable !== false;
-  } catch (_) {
-    return true;
-  }
+  return verifierConnexionReseauPlateforme();
 }
 
 /**

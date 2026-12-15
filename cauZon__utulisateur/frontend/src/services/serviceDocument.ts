@@ -1,7 +1,7 @@
 import { Platform } from 'react-native';
-import * as Application from 'expo-application';
 import * as FileSystem from 'expo-file-system/legacy';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { obtenirEmpreinteAppareilPlateforme } from '../platform/storage';
 import { supabase } from '../lib/supabase';
 import {
   recupererUrlBlobPdf,
@@ -434,33 +434,7 @@ export const souscrireChangementsDocuments = (onChangement: () => void) => {
  * Empreinte unique stable de l'appareil (utilisée pour la limite stricte à 2 appareils).
  */
 export const getDeviceId = async (): Promise<string> => {
-  try {
-    if (Platform.OS === 'android') {
-      const androidId = Application.getAndroidId();
-      if (androidId) return androidId;
-    } else if (Platform.OS === 'ios') {
-      const iosId = await Application.getIosIdForVendorAsync();
-      if (iosId) return iosId;
-    }
-  } catch (_) {}
-
-  try {
-    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-      const existingWeb = window.localStorage.getItem('@cauzon_device_id_fallback');
-      if (existingWeb) return existingWeb;
-      const newWeb = `web_${Date.now()}_${Math.random().toString(36).substring(2, 12)}`;
-      window.localStorage.setItem('@cauzon_device_id_fallback', newWeb);
-      return newWeb;
-    }
-
-    const cachedId = await AsyncStorage.getItem('@cauzon_device_id_fallback');
-    if (cachedId) return cachedId;
-    const nouveauId = `device_${Date.now()}_${Math.random().toString(36).substring(2, 12)}`;
-    await AsyncStorage.setItem('@cauzon_device_id_fallback', nouveauId);
-    return nouveauId;
-  } catch (_) {
-    return 'cauzon-generic-device';
-  }
+  return obtenirEmpreinteAppareilPlateforme();
 };
 
 /**

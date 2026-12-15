@@ -3,7 +3,10 @@ import { View, Text, ActivityIndicator, StyleSheet, Platform } from 'react-nativ
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { Ionicons } from '../components/AppIcon';
-import NetInfo from '@react-native-community/netinfo';
+import {
+  estEnLigneInitial,
+  abonnerEtatReseauPlateforme,
+} from '../platform/network';
 import EcranAccueil from '../screens/EcranAccueil';
 import EcranBibliotheque from '../screens/EcranBibliotheque';
 import EcranEspacePosteur from '../screens/EcranEspacePosteur';
@@ -39,55 +42,27 @@ import { ANIMATIONS } from '../theme/animations';
 
 function NavigateurTabsPrincipales({ navigation }: any) {
   const { couleurs, estEnLigne } = useApp();
-  const [estConnecte, setEstConnecte] = React.useState<boolean>(() => {
-    if (Platform.OS === 'web' && typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean') {
-      return navigator.onLine;
-    }
-    return estEnLigne ?? true;
-  });
+  const [estConnecte, setEstConnecte] = React.useState<boolean>(() =>
+    Platform.OS === 'web' ? estEnLigneInitial() : (estEnLigne ?? true)
+  );
 
   React.useEffect(() => {
-    // Si l'appareil est hors-ligne au démarrage sur le Web, basculer immédiatement sur l'onglet Bibliothèque
-    const horsLigneInitial = Platform.OS === 'web' && typeof navigator !== 'undefined'
-      ? !navigator.onLine
-      : !estConnecte;
-
+    const horsLigneInitial = Platform.OS === 'web' ? !estEnLigneInitial() : !estConnecte;
     if (horsLigneInitial) {
       console.log('⚡ [PWA Routeur] Démarrage hors-ligne détecté -> Basculement sur Bibliothèque');
       navigation?.navigate('Bibliothèque');
     }
 
-    // Écouteurs Web standards online / offline
-    if (Platform.OS === 'web' && typeof window !== 'undefined') {
-      const handleOnline = () => setEstConnecte(true);
-      const handleOffline = () => {
-        setEstConnecte(false);
-        navigation?.navigate('Bibliothèque');
-      };
-      window.addEventListener('online', handleOnline);
-      window.addEventListener('offline', handleOffline);
-      return () => {
-        window.removeEventListener('online', handleOnline);
-        window.removeEventListener('offline', handleOffline);
-      };
+    if (Platform.OS !== 'web') {
+      verifierConnexionReseauRapide().then((enLigne) => {
+        setEstConnecte(enLigne);
+        if (!enLigne) {
+          navigation?.navigate('Bibliothèque');
+        }
+      });
     }
-  }, []);
 
-  React.useEffect(() => {
-    // Sur Web/PWA, les événements `window` online/offline ci-dessus font autorité :
-    // ne pas lancer NetInfo.addEventListener (évite les faux basculements hors-ligne vers Bibliothèque).
-    if (Platform.OS === 'web') return;
-
-    // Vérification rapide non bloquante sur mobile natif
-    verifierConnexionReseauRapide().then((enLigne) => {
-      setEstConnecte(enLigne);
-      if (!enLigne) {
-        navigation?.navigate('Bibliothèque');
-      }
-    });
-
-    const unsubscribe = NetInfo.addEventListener((state) => {
-      const enLigne = state.isConnected !== false && state.isInternetReachable !== false;
+    const unsubscribe = abonnerEtatReseauPlateforme((enLigne) => {
       setEstConnecte(enLigne);
       if (!enLigne) {
         navigation?.navigate('Bibliothèque');

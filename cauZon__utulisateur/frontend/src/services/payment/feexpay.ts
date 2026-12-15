@@ -8,7 +8,10 @@
  */
 
 import { Platform } from 'react-native';
-import NetInfo from '@react-native-community/netinfo';
+import {
+  verifierConnexionReseauPlateforme,
+  abonnerEtatReseauPlateforme,
+} from '../../platform/network';
 import { supabase } from '../../lib/supabase';
 import type { TypeOperationPaiement } from '../../types';
 
@@ -92,22 +95,7 @@ export interface StatutPaiementResult {
 export const formatPhoneFeexPay = (phone: string): string => phone.replace(/[^\d+]/g, '');
 
 async function estReseauDisponible(): Promise<boolean> {
-  if (Platform.OS === 'web') {
-    if (typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean') {
-      return navigator.onLine;
-    }
-    return true;
-  }
-  try {
-    const net = await Promise.race([
-      NetInfo.fetch(),
-      new Promise<null>((r) => setTimeout(() => r(null), 1000)),
-    ]);
-    if (!net) return true;
-    return net.isConnected !== false && net.isInternetReachable !== false;
-  } catch (_) {
-    return true;
-  }
+  return verifierConnexionReseauPlateforme();
 }
 
 function buildDefaultReturnUrls(): { return_url: string; error_url: string } {
@@ -349,18 +337,11 @@ export function attendreConfirmationPaiement(
   const promise = new Promise<StatutPaiementResult>((resolve) => {
     resolveOuter = resolve;
 
-    if (Platform.OS === 'web' && typeof window !== 'undefined') {
-      webOfflineHandler = () => triggerNetworkDrop();
-      window.addEventListener('offline', webOfflineHandler);
-    } else {
-      try {
-        unsubNet = NetInfo.addEventListener((state) => {
-          if (state.isConnected === false || state.isInternetReachable === false) {
-            triggerNetworkDrop();
-          }
-        });
-      } catch (_) {}
-    }
+    unsubNet = abonnerEtatReseauPlateforme((enLigne) => {
+      if (!enLigne) {
+        triggerNetworkDrop();
+      }
+    });
 
     verifierStatutPaiementIntent(intentId)
       .then((res) => {

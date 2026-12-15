@@ -1,7 +1,10 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { Linking, Platform, useColorScheme, AppState } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import NetInfo from '@react-native-community/netinfo';
+import {
+  estEnLigneInitial,
+  abonnerEtatReseauPlateforme,
+} from '../platform/network';
 import { couleursClair, couleursSombre } from '../theme/couleurs';
 import {
   fetchMesDocuments,
@@ -260,12 +263,7 @@ export const FournisseurApp: React.FC<{ children: React.ReactNode }> = ({ childr
     definirPreferenceTheme(modeTheme === 'dark' ? 'clair' : 'sombre');
   };
 
-  const [estEnLigne, setEstEnLigne] = useState<boolean>(() => {
-    if (Platform.OS === 'web' && typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean') {
-      return navigator.onLine;
-    }
-    return true;
-  });
+  const [estEnLigne, setEstEnLigne] = useState<boolean>(() => estEnLigneInitial());
 
   const [chargementAuth, setChargementAuth] = useState<boolean>(false);
   const [sessionVerifiee, setSessionVerifiee] = useState<boolean>(false);
@@ -817,44 +815,15 @@ export const FournisseurApp: React.FC<{ children: React.ReactNode }> = ({ childr
 
     initialiserApplication();
 
-    let etaitConnecte =
-      Platform.OS === 'web' && typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean'
-        ? navigator.onLine
-        : true;
-    if (Platform.OS === 'web' && typeof window !== 'undefined') {
-      // Sur Web/PWA, s'appuyer exclusivement sur les événements natifs du navigateur
-      // (évite les faux basculements hors-ligne de NetInfo sur PWA installée).
-      const handleOnlineWeb = () => {
-        setEstEnLigne(true);
-        if (!etaitConnecte) {
-          verifierAppareil().catch(() => {});
-          rafraichirDroitsUtilisateur().catch(() => {});
-        }
-        etaitConnecte = true;
-      };
-      const handleOfflineWeb = () => {
-        setEstEnLigne(false);
-        etaitConnecte = false;
-      };
-      window.addEventListener('online', handleOnlineWeb);
-      window.addEventListener('offline', handleOfflineWeb);
-      unsubscribeNetInfo = () => {
-        window.removeEventListener('online', handleOnlineWeb);
-        window.removeEventListener('offline', handleOfflineWeb);
-      };
-    } else {
-      try {
-        unsubscribeNetInfo = NetInfo.addEventListener((state) => {
-          const connecteActuel = state.isConnected !== false && state.isInternetReachable !== false;
-          setEstEnLigne(connecteActuel);
-          if (connecteActuel && !etaitConnecte) {
-            verifierAppareil().catch(() => {});
-            rafraichirDroitsUtilisateur().catch(() => {});
-          }
-          etaitConnecte = connecteActuel;
-        });
-      } catch (_) {}
-    }
+    let etaitConnecte = estEnLigneInitial();
+    unsubscribeNetInfo = abonnerEtatReseauPlateforme((connecteActuel) => {
+      setEstEnLigne(connecteActuel);
+      if (connecteActuel && !etaitConnecte) {
+        verifierAppareil().catch(() => {});
+        rafraichirDroitsUtilisateur().catch(() => {});
+      }
+      etaitConnecte = connecteActuel;
+    });
 
     try {
       appStateSubscription = AppState.addEventListener('change', (nextState) => {
