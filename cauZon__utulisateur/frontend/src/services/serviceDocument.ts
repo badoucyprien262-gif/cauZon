@@ -1327,7 +1327,8 @@ export const getDocumentPdfUrl = (filePath: string): string => {
   ) {
     return clean;
   }
-  const { data } = supabase.storage.from('cours-documents').getPublicUrl(clean.replace(/^\/+/, ''));
+  const normalizedPath = clean.replace(/^\/+/, '').replace(/^cours-documents\//i, '');
+  const { data } = supabase.storage.from('cours-documents').getPublicUrl(normalizedPath);
   return data.publicUrl;
 };
 
@@ -1566,6 +1567,9 @@ export const resoudreSourcePdf = async (document: {
     const publicUrl = getDocumentPdfUrl(r2Key);
     if (publicUrl) {
       if (cacheScopeKey) sourceCacheMemoire.set(cacheScopeKey, { source: publicUrl, isLocal: false, timestamp: Date.now() });
+      if (Platform.OS !== 'web' && autoriseCacheLocal && document.currentUserId && cacheId) {
+        restaurerDansVaultEnArrierePlan(publicUrl, cacheId, document.currentUserId);
+      }
       return { uri: publicUrl, isLocal: false, estPret: true };
     }
   }

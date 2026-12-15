@@ -68,6 +68,13 @@ export const LecteurPdfMobile: React.FC<LecteurPdfMobileProps> = ({
   const [chargement, setChargement] = useState<boolean>(true);
   const [erreur, setErreur] = useState<string | null>(null);
 
+  // Réinitialisation propre dès que la source change (ex. bascule R2 -> ancien bucket Supabase ou Réessayer)
+  useEffect(() => {
+    setErreur(null);
+    setChargement(true);
+    setCurrentPage(1);
+  }, [urlFichier]);
+
   // Normalisation intelligente de la source pour react-native-pdf
   const pdfSource = useMemo(() => {
     if (!urlFichier) return null;
@@ -139,6 +146,7 @@ export const LecteurPdfMobile: React.FC<LecteurPdfMobileProps> = ({
     <View style={[styles.container, { backgroundColor: couleurs.fond }]}>
       {/* Lecteur Natif C++ Android / iOS */}
       <Pdf
+        key={pdfSource.uri}
         source={pdfSource}
         minScale={1.0}
         maxScale={4.0}

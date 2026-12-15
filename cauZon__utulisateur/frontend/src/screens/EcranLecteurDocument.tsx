@@ -20,7 +20,7 @@ import { Accelerometer } from 'expo-sensors';
 import { useApp } from '../store/ContexteApp';
 
 import { RootStackParamList } from '../navigation/NavigateurApp';
-import { getDocumentPdfUrl, verifierFichierLocalExiste, telechargerFichierVersDossierPersistant, DOSSIER_DOCS_PERSISTANTS, normaliserCheminFichier, retrouverFichierDansSandbox, resoudreSourcePdf, sourceCacheMemoire, getCleCacheDocument, supprimerCopieLocaleDocument } from '../services/serviceDocument';
+import { getDocumentPdfUrl, verifierFichierLocalExiste, telechargerFichierVersDossierPersistant, restaurerDansVaultEnArrierePlan, DOSSIER_DOCS_PERSISTANTS, normaliserCheminFichier, retrouverFichierDansSandbox, resoudreSourcePdf, sourceCacheMemoire, getCleCacheDocument, supprimerCopieLocaleDocument } from '../services/serviceDocument';
 import { recupererUrlBlobPdf, telechargerEtMettreEnCachePdf } from '../services/gestionnaireCachePdf';
 
 import ModaleAchat from '../components/ModaleAchat';
@@ -787,6 +787,16 @@ export default function EcranLecteurDocument() {
                       utilisateur.id
                     ).catch(() => {});
                   }, 2000);
+                } else if (
+                  Platform.OS !== 'web' &&
+                  fallbackSupabaseTenteRef.current &&
+                  idDocumentCourant &&
+                  utilisateur?.id &&
+                  sourcePdfData &&
+                  sourcePdfData.startsWith('http') &&
+                  estDejaAcquis
+                ) {
+                  restaurerDansVaultEnArrierePlan(sourcePdfData, idDocumentCourant, utilisateur.id);
                 }
               }}
               onError={(err: any) => {
@@ -798,20 +808,33 @@ export default function EcranLecteurDocument() {
 
                 // Repli automatique 1 fois vers Supabase Storage (`cours-documents`) pour les anciens
                 // documents dont la ligne DB porte `storage_provider = 'r2'` par défaut mais le PDF
-                // n'est présent que sur l'ancien bucket Supabase (R2 HTTP 404).
+                // n'est présent que sur l'ancien bucket Supabase.
+                // Sur Android natif (`react-native-pdf`), une réponse 404 XML de R2 remonte souvent
+                // "File not in PDF format or corrupted" ou "Download failed" sans mention explicite "404".
                 const estR2Signed = sourcePdfData.includes('.r2.cloudflarestorage.com');
                 const cheminLegacy = (document as any).file_path || docParams.file_path || (document as any).file_key || '';
+                const erreurEligibleRepliLegacy =
+                  Platform.OS !== 'web' ||
+                  /404|introuvable|pas un document pdf valide|corrupted|not in pdf format/i.test(errMsg);
                 if (
                   estR2Signed &&
                   !estDocumentImporte &&
                   !fallbackSupabaseTenteRef.current &&
                   cheminLegacy &&
-                  /404|introuvable/i.test(errMsg)
+                  erreurEligibleRepliLegacy
                 ) {
                   const urlLegacy = getDocumentPdfUrl(cheminLegacy);
                   if (urlLegacy && urlLegacy !== sourcePdfData) {
                     fallbackSupabaseTenteRef.current = true;
+                    if (cleCacheScope) {
+                      sourceCacheMemoire.set(cleCacheScope, {
+                        source: urlLegacy,
+                        isLocal: false,
+                        timestamp: Date.now(),
+                      });
+                    }
                     setHasError(false);
+                    setFichierIntrouvable(false);
                     setMessageErreurPersonnalise('');
                     setSourcePdfData(urlLegacy);
                     return;
