@@ -222,16 +222,25 @@ export async function ouvrirDocumentPdfJs(
 }
 
 /**
- * Normalise et sécurise une URL de document PDF
- * Évite les doubles encodages tout en s'assurant que l'URL est valide pour fetch
+ * Normalise et sécurise une URL de document PDF.
+ * RÈGLE CRITIQUE : ne JAMAIS ré-encoder une URL signée (AWS SigV4 `X-Amz-Signature`,
+ * `token=`, etc.), car `encodeURI(decodeURI(...))` décode les caractères RFC 3986
+ * (`%21`, `%27`, `%28`, `%29`, `%2A`…) et casse instantanément la signature R2 (HTTP 403).
  */
 export function normaliserUrlSecurisee(rawUrl: string): string {
   if (!rawUrl || typeof rawUrl !== 'string') return '';
-  if (rawUrl.startsWith('data:') || rawUrl.startsWith('blob:')) return rawUrl;
+  const trimmed = rawUrl.trim();
+  if (trimmed.startsWith('data:') || trimmed.startsWith('blob:')) return trimmed;
+  if (
+    /[?&](X-Amz-Signature|X-Amz-Algorithm|Signature|token)=/i.test(trimmed) ||
+    /%[0-9A-Fa-f]{2}/.test(trimmed)
+  ) {
+    return trimmed;
+  }
   try {
-    return encodeURI(decodeURI(rawUrl.trim()));
+    return encodeURI(trimmed);
   } catch {
-    return rawUrl.trim();
+    return trimmed;
   }
 }
 

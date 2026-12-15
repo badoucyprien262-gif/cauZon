@@ -313,6 +313,7 @@ export default function EcranLecteurDocument() {
       : 'preview';
   const cleResolutionSource = `${idDocumentCourant || cheminBrut}|${utilisateur?.id || 'anon'}|${niveauAccesVoulu}|${estDocumentImporte ? 'imp' : 'cat'}|${cleRechargement}`;
   const derniereCleResolueRef = useRef<string>('');
+  const fallbackSupabaseTenteRef = useRef<boolean>(false);
   const sourcePdfDataRef = useRef<string | null>(sourcePdfData);
   sourcePdfDataRef.current = sourcePdfData;
 
@@ -708,10 +709,12 @@ export default function EcranLecteurDocument() {
                   style={[styles.buyBtn, { paddingHorizontal: 16, backgroundColor: couleurs.primaire }]}
                   onPress={() => {
                     derniereCleResolueRef.current = '';
+                    fallbackSupabaseTenteRef.current = false;
                     if (cleCacheScope) sourceCacheMemoire.delete(cleCacheScope);
                     import('../services/serviceR2').then((m) => m.viderCacheR2()).catch(() => {});
                     setFichierIntrouvable(false);
                     setHasError(false);
+                    setMessageErreurPersonnalise('');
                     setCleRechargement((prev) => prev + 1);
                   }}
                 >
@@ -786,20 +789,49 @@ export default function EcranLecteurDocument() {
                   }, 2000);
                 }
               }}
-              onError={() => {
-                // Nettoyer toute copie partielle en cas de coupure réseau en cours de chargement
+              onError={(err: any) => {
+                const errMsg = typeof err === 'string' ? err : (err?.message || '');
+                // Nettoyer toute copie partielle cloisonnée userId en cas d'échec
                 if (idDocumentCourant && !sourcePdfData.startsWith('blob:') && !sourcePdfData.startsWith('file://')) {
-                  supprimerCopieLocaleDocument(idDocumentCourant).catch(() => {});
+                  supprimerCopieLocaleDocument(idDocumentCourant, utilisateur?.id).catch(() => {});
+                }
+
+                // Repli automatique 1 fois vers Supabase Storage (`cours-documents`) pour les anciens
+                // documents dont la ligne DB porte `storage_provider = 'r2'` par défaut mais le PDF
+                // n'est présent que sur l'ancien bucket Supabase (R2 HTTP 404).
+                const estR2Signed = sourcePdfData.includes('.r2.cloudflarestorage.com');
+                const cheminLegacy = (document as any).file_path || docParams.file_path || (document as any).file_key || '';
+                if (
+                  estR2Signed &&
+                  !estDocumentImporte &&
+                  !fallbackSupabaseTenteRef.current &&
+                  cheminLegacy &&
+                  /404|introuvable/i.test(errMsg)
+                ) {
+                  const urlLegacy = getDocumentPdfUrl(cheminLegacy);
+                  if (urlLegacy && urlLegacy !== sourcePdfData) {
+                    fallbackSupabaseTenteRef.current = true;
+                    setHasError(false);
+                    setMessageErreurPersonnalise('');
+                    setSourcePdfData(urlLegacy);
+                    return;
+                  }
+                }
+
+                if (errMsg) {
+                  setMessageErreurPersonnalise(errMsg);
                 }
                 setHasError(true);
                 setChargementLocal(false);
               }}
               onReessayer={() => {
                 derniereCleResolueRef.current = '';
+                fallbackSupabaseTenteRef.current = false;
                 if (cleCacheScope) sourceCacheMemoire.delete(cleCacheScope);
                 import('../services/serviceR2').then((m) => m.viderCacheR2()).catch(() => {});
                 setHasError(false);
                 setFichierIntrouvable(false);
+                setMessageErreurPersonnalise('');
                 setCleRechargement((prev) => prev + 1);
               }}
             />
@@ -861,10 +893,24 @@ export default function EcranLecteurDocument() {
             <Text style={[styles.emptyText, hasError && { color: '#E74C3C', fontWeight: 'bold' }]}>
               {hasError ? "Impossible de charger le document" : "Aucun fichier PDF disponible"}
             </Text>
+            {hasError && Boolean(messageErreurPersonnalise) && (
+              <Text style={[styles.emptyText, { fontSize: 13, marginTop: 6, paddingHorizontal: 24, textAlign: 'center' }]}>
+                {messageErreurPersonnalise}
+              </Text>
+            )}
             {hasError && (
               <TouchableOpacity
                 style={[styles.buyBtn, { marginTop: 14, paddingHorizontal: 18, paddingVertical: 8, backgroundColor: couleurs.primaire }]}
-                onPress={() => setCleRechargement(prev => prev + 1)}
+                onPress={() => {
+                  derniereCleResolueRef.current = '';
+                  fallbackSupabaseTenteRef.current = false;
+                  if (cleCacheScope) sourceCacheMemoire.delete(cleCacheScope);
+                  import('../services/serviceR2').then((m) => m.viderCacheR2()).catch(() => {});
+                  setHasError(false);
+                  setFichierIntrouvable(false);
+                  setMessageErreurPersonnalise('');
+                  setCleRechargement((prev) => prev + 1);
+                }}
               >
                 <Ionicons name="refresh-outline" size={16} color="#FFFFFF" />
                 <Text style={styles.buyBtnText}>Réessayer le chargement</Text>

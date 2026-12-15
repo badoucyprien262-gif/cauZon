@@ -394,7 +394,22 @@ export const mapperDbDocVersDocument = (dbDoc: any): any => {
     local_uri: dbDoc.local_uri ?? '',
     file_path: dbDoc.file_path ?? dbDoc.file_key ?? '',
     file_key: dbDoc.file_key ?? dbDoc.personal_file_key ?? dbDoc.file_path ?? '',
-    storage_provider: dbDoc.storage_provider ?? 'r2',
+    storage_provider: (() => {
+      if (dbDoc.storage_provider === 'supabase' || dbDoc.storage_provider === 'r2') {
+        return dbDoc.storage_provider;
+      }
+      const cleBrute = String(dbDoc.file_key ?? dbDoc.personal_file_key ?? dbDoc.file_path ?? '').trim();
+      if (/^https?:\/\//i.test(cleBrute)) return 'supabase';
+      if (
+        cleBrute.startsWith('documents/') ||
+        cleBrute.startsWith('cours/') ||
+        cleBrute.startsWith('posteurs/') ||
+        cleBrute.startsWith('personal/')
+      ) {
+        return 'r2';
+      }
+      return cleBrute ? 'supabase' : 'r2';
+    })(),
     nature_publication: dbDoc.nature_publication === 'benevole' ? 'benevole' : 'commercial',
     downloads_count: Number(dbDoc.downloads_count ?? 0),
     coverUrl: dbDoc.cover_url ?? dbDoc.coverUrl ?? '',
@@ -1458,14 +1473,28 @@ export const resoudreSourcePdf = async (document: {
     Boolean(document.est_importe || document.estImporte) ||
     Boolean(document.file_key?.startsWith('personal/'));
 
-  const r2Key = document.file_key || document.file_path || document.cloud_path || '';
-  const shouldUseR2 =
-    isPersonal ||
-    document.storage_provider === 'r2' ||
+  const r2Key = (document.file_key || document.file_path || document.cloud_path || '').trim();
+
+  // Anciens documents stockés avec une URL publique directe (ex. Supabase Storage historique) :
+  // ne pas passer par `r2-signed-url` qui rejette les URL `http(s)://` avec HTTP 400.
+  if (!isPersonal && /^https?:\/\//i.test(r2Key)) {
+    if (cacheScopeKey) {
+      sourceCacheMemoire.set(cacheScopeKey, { source: r2Key, isLocal: false, timestamp: Date.now() });
+    }
+    return { uri: r2Key, isLocal: false, estPret: true };
+  }
+
+  const hasR2Prefix =
     r2Key.startsWith('documents/') ||
     r2Key.startsWith('cours/') ||
     r2Key.startsWith('posteurs/') ||
     r2Key.startsWith('personal/');
+
+  const shouldUseR2 =
+    isPersonal ||
+    (document.storage_provider !== 'supabase' && (document.storage_provider === 'r2' || hasR2Prefix));
+
+  let derniereErreurR2: { code?: string; error?: string } | null = null;
 
   if (shouldUseR2) {
     const r2Res = await obtenirAccesLectureR2({
@@ -1501,6 +1530,8 @@ export const resoudreSourcePdf = async (document: {
       };
     }
 
+    derniereErreurR2 = { code: r2Res.code, error: r2Res.error };
+
     if (r2Res.code === 'DEVICE_REVOKED' || r2Res.code === 'ACCOUNT_BANNED') {
       purgerStockageLocalPdfUtilisateur(document.currentUserId).catch(() => {});
     }
@@ -1521,7 +1552,17 @@ export const resoudreSourcePdf = async (document: {
     }
   }
 
-  if (document.storage_provider === 'supabase' && r2Key) {
+  // Repli propre pour les documents historiques hébergés sur Supabase Storage (`cours-documents`)
+  // (y compris si la migration avait posé `storage_provider = 'r2'` par défaut sur un ancien `file_path`)
+  const peutTenterSupabaseLegacy =
+    !isPersonal &&
+    Boolean(r2Key) &&
+    (document.storage_provider === 'supabase' ||
+      !hasR2Prefix ||
+      derniereErreurR2?.code === 'HTTP_400' ||
+      derniereErreurR2?.code === 'HTTP_404');
+
+  if (peutTenterSupabaseLegacy) {
     const publicUrl = getDocumentPdfUrl(r2Key);
     if (publicUrl) {
       if (cacheScopeKey) sourceCacheMemoire.set(cacheScopeKey, { source: publicUrl, isLocal: false, timestamp: Date.now() });
@@ -1533,8 +1574,10 @@ export const resoudreSourcePdf = async (document: {
     uri: '',
     isLocal: false,
     estPret: false,
-    codeErreur: 'NETWORK_ERROR',
-    messageErreur: 'Connexion insuffisante pour ouvrir ce document. Réessayez dès que votre réseau sera stable.',
+    codeErreur: derniereErreurR2?.code || 'NETWORK_ERROR',
+    messageErreur:
+      derniereErreurR2?.error ||
+      'Connexion insuffisante pour ouvrir ce document. Réessayez dès que votre réseau sera stable.',
   };
 };
 
