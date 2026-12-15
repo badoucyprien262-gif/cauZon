@@ -414,10 +414,10 @@ export const LecteurPwaMobile: React.FC<LecteurPdfProps> = ({
         setChargement(true);
         setErreur(null);
 
-        const pdfjsLib = await chargerPdfJs();
-        if (!actif) return;
-
-        const pdfData = await extrairePdfBytes(sourceCible, urlFichier);
+        const [pdfjsLib, pdfData] = await Promise.all([
+          chargerPdfJs(),
+          extrairePdfBytes(sourceCible, urlFichier),
+        ]);
         if (!actif) return;
 
         const pdf = await ouvrirDocumentPdfJs(pdfjsLib, pdfData, 14000);

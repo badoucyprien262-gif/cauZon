@@ -7,6 +7,7 @@
 // ==============================================================================
 
 import { supabase } from '../lib/supabase';
+import { avecTimeoutSecurise } from './serviceReseau';
 import type {
   NaturePublication,
   HistoriqueFinancierPosteur,
@@ -86,34 +87,79 @@ export interface EspacePosteur {
 }
 
 export const chargerEspacePosteur = async (userId: string): Promise<EspacePosteur> => {
-  const [walletRes, docsRes, finRes, retraitsRes] = await Promise.all([
-    supabase.from('posteurs_wallets').select('*').eq('user_id', userId).maybeSingle(),
-    supabase
-      .from('documents')
-      .select(
-        'id, titre, categorie, description, tags, prix, taille_mo, status, cover_url, file_key, file_path, storage_provider, nombre_pages, pages_gratuites, nature_publication, downloads_count, est_verrouille, est_certifie, author_id, author_pseudo, author_avatar_url, created_at'
-      )
-      .eq('author_id', userId)
-      .is('deleted_at', null)
-      .order('created_at', { ascending: false }),
-    supabase.rpc('get_historique_financier_posteur', { p_limit: 50 }),
-    supabase
-      .from('demandes_retrait_posteurs')
-      .select('id, montant, operateur, statut, reference_feexpay_payout, motif_rejet, created_at')
-      .eq('posteur_id', userId)
-      .order('created_at', { ascending: false })
-      .limit(20),
+  // 1. Vérification légère prioritaire de l'état posteur/wallet (1 seule requête sur un compte neuf)
+  const walletRes = await avecTimeoutSecurise(
+    Promise.resolve(
+      supabase.from('posteurs_wallets').select('*').eq('user_id', userId).maybeSingle()
+    ),
+    8000,
+    { data: null, error: { message: 'TIMEOUT_WALLET' } } as any
+  );
+
+  if (walletRes?.error) {
+    throw new Error(walletRes.error.message || "Impossible de vérifier votre espace posteur.");
+  }
+
+  const wallet = (walletRes?.data as WalletPosteur | null) ?? null;
+
+  // Compte neuf ou posteur non encore activé : inutile de charger documents, historique ou retraits
+  if (!wallet || !wallet.est_posteur_actif) {
+    return {
+      wallet,
+      financier: null,
+      publications: [],
+      retraits: [],
+      espaceUtiliseMo: 0,
+    };
+  }
+
+  // 2. Posteur actif : chargement parallèle non bloquant des données annexes (chaque requête bornée à 9 s)
+  const [docsSettled, finSettled, retraitsSettled] = await Promise.allSettled([
+    avecTimeoutSecurise(
+      Promise.resolve(
+        supabase
+          .from('documents')
+          .select(
+            'id, titre, categorie, description, tags, prix, taille_mo, status, cover_url, file_key, file_path, storage_provider, nombre_pages, pages_gratuites, nature_publication, downloads_count, est_verrouille, est_certifie, author_id, author_pseudo, author_avatar_url, created_at'
+          )
+          .eq('author_id', userId)
+          .is('deleted_at', null)
+          .order('created_at', { ascending: false })
+      ),
+      9000,
+      { data: [], error: null } as any
+    ),
+    avecTimeoutSecurise(
+      Promise.resolve(supabase.rpc('get_historique_financier_posteur', { p_limit: 50 })),
+      9000,
+      { data: null, error: { message: 'TIMEOUT_FINANCIER' } } as any
+    ),
+    avecTimeoutSecurise(
+      Promise.resolve(
+        supabase
+          .from('demandes_retrait_posteurs')
+          .select('id, montant, operateur, statut, reference_feexpay_payout, motif_rejet, created_at')
+          .eq('posteur_id', userId)
+          .order('created_at', { ascending: false })
+          .limit(20)
+      ),
+      9000,
+      { data: [], error: null } as any
+    ),
   ]);
 
-  const wallet = (walletRes.data as WalletPosteur | null) ?? null;
-  const publications: PublicationPosteur[] = ((docsRes.data as any[]) ?? []).map((d) => ({
+  const docsRes = docsSettled.status === 'fulfilled' ? docsSettled.value : { data: [] };
+  const finRes = finSettled.status === 'fulfilled' ? finSettled.value : { data: null, error: true };
+  const retraitsRes = retraitsSettled.status === 'fulfilled' ? retraitsSettled.value : { data: [] };
+
+  const publications: PublicationPosteur[] = ((docsRes?.data as any[]) ?? []).map((d) => ({
     ...d,
     nature_publication: d.nature_publication === 'benevole' ? 'benevole' : 'commercial',
     downloads_count: Number(d.downloads_count) || 0,
   }));
-  const retraits = ((retraitsRes.data as DemandeRetrait[]) ?? []);
+  const retraits = ((retraitsRes?.data as DemandeRetrait[]) ?? []);
   const financier =
-    !finRes.error && finRes.data && typeof finRes.data === 'object'
+    !finRes?.error && finRes?.data && typeof finRes.data === 'object'
       ? (finRes.data as HistoriqueFinancierPosteur)
       : null;
 

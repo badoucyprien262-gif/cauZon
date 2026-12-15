@@ -283,10 +283,10 @@ const LecteurPdfDesktopInternal: React.FC<LecteurPdfProps> = ({
           throw new Error('Aucune source PDF disponible pour le document.');
         }
 
-        const pdfjsLib = await chargerPdfJs();
-        if (!estActif) return;
-
-        const bytes = await extrairePdfBytes(sourceBrute, urlFichier);
+        const [pdfjsLib, bytes] = await Promise.all([
+          chargerPdfJs(),
+          extrairePdfBytes(sourceBrute, urlFichier),
+        ]);
         if (!estActif) return;
 
         const pdfDoc = await ouvrirDocumentPdfJs(pdfjsLib, bytes, 14000);

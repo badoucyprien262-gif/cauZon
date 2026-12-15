@@ -83,7 +83,11 @@ function NavigateurTabsPrincipales({ navigation }: any) {
   }, []);
 
   React.useEffect(() => {
-    // Vérification rapide non bloquante
+    // Sur Web/PWA, les événements `window` online/offline ci-dessus font autorité :
+    // ne pas lancer NetInfo.addEventListener (évite les faux basculements hors-ligne vers Bibliothèque).
+    if (Platform.OS === 'web') return;
+
+    // Vérification rapide non bloquante sur mobile natif
     verifierConnexionReseauRapide().then((enLigne) => {
       setEstConnecte(enLigne);
       if (!enLigne) {

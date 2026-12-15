@@ -86,6 +86,7 @@ export default function EcranEspacePosteur() {
 
   const [espace, setEspace] = useState<EspacePosteur | null>(null);
   const [chargement, setChargement] = useState(true);
+  const [erreurChargement, setErreurChargement] = useState<string | null>(null);
   const [rafraichissement, setRafraichissement] = useState(false);
   const [modaleExtension, setModaleExtension] = useState(false);
   const [modalePublication, setModalePublication] = useState(false);
@@ -107,12 +108,11 @@ export default function EcranEspacePosteur() {
   const [creditTestEnCours, setCreditTestEnCours] = useState(false);
 
   const userId: string | undefined = utilisateur?.id;
-
-  useEffect(() => {
-    obtenirModePaiementServeur()
-      .then((res) => setModeTestVirtuel(res.testToolsEnabled))
-      .catch(() => setModeTestVirtuel(false));
-  }, []);
+  const wallet = espace?.wallet ?? null;
+  const fin = espace?.financier ?? null;
+  const posteurActif = Boolean(wallet?.est_posteur_actif || fin?.est_posteur_actif);
+  const posteurBloque = Boolean(wallet?.est_bloque);
+  const motifBlocagePosteur = wallet?.motif_blocage || null;
 
   const charger = useCallback(
     async (silencieux = false) => {
@@ -120,19 +120,36 @@ export default function EcranEspacePosteur() {
         setChargement(false);
         return;
       }
-      if (!silencieux) setChargement(true);
+      if (!silencieux) {
+        setChargement(true);
+        setErreurChargement(null);
+      }
       try {
-        const [data, mesLots] = await Promise.all([
-          chargerEspacePosteur(userId),
-          listerMesLotsResultatsPosteur(),
-        ]);
+        const data = await chargerEspacePosteur(userId);
         setEspace(data);
-        setLotsResultats(mesLots);
+        setErreurChargement(null);
         if (data.wallet?.avatar_url) {
           setAvatarPerso(data.wallet.avatar_url);
         }
-      } catch (_) {
-        afficherToast('Impossible de charger votre espace posteur.', 'Erreur', 'erreur');
+
+        // Ne charger les lots de résultats annexes que si l'espace posteur est actif (non bloquant)
+        const estActifServeur = Boolean(data.wallet?.est_posteur_actif || data.financier?.est_posteur_actif);
+        if (estActifServeur) {
+          listerMesLotsResultatsPosteur()
+            .then((mesLots) => setLotsResultats(mesLots))
+            .catch(() => {});
+        } else {
+          setLotsResultats([]);
+        }
+      } catch (err: any) {
+        const msg =
+          err?.message === 'TIMEOUT_WALLET'
+            ? 'Le serveur met trop de temps à répondre. Vérifiez votre connexion et réessayez.'
+            : 'Impossible de charger votre espace posteur pour le moment.';
+        if (!silencieux) {
+          setErreurChargement(msg);
+        }
+        afficherToast(msg, 'Connexion instable', 'erreur');
       } finally {
         setChargement(false);
         setRafraichissement(false);
@@ -145,26 +162,36 @@ export default function EcranEspacePosteur() {
     charger();
   }, [charger]);
 
-  // 📡 Temps réel : gains, quota, publications, ledger et retraits synchronisés
+  // N'appeler l'Edge Function mode paiement qu'une fois l'espace posteur confirmé actif
   useEffect(() => {
-    if (!userId) return;
+    if (!userId || !posteurActif) return;
+    obtenirModePaiementServeur()
+      .then((res) => setModeTestVirtuel(res.testToolsEnabled))
+      .catch(() => setModeTestVirtuel(false));
+  }, [userId, posteurActif]);
+
+  // 📡 Temps réel : n'ouvrir le canal dédié qu'une fois le posteur actif (zéro WebSocket inutile sur compte neuf)
+  const realtimeTimerRef = useRef<any>(null);
+  useEffect(() => {
+    if (!userId || !posteurActif) return;
+    const planifierRefresh = () => {
+      if (realtimeTimerRef.current) clearTimeout(realtimeTimerRef.current);
+      realtimeTimerRef.current = setTimeout(() => {
+        charger(true);
+      }, 450);
+    };
     const channel = supabase
       .channel(`espace-posteur-${userId}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'posteurs_wallets', filter: `user_id=eq.${userId}` }, () => charger(true))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'documents', filter: `author_id=eq.${userId}` }, () => charger(true))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'demandes_retrait_posteurs', filter: `posteur_id=eq.${userId}` }, () => charger(true))
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'ledger_transactions', filter: `posteur_id=eq.${userId}` }, () => charger(true))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'posteurs_wallets', filter: `user_id=eq.${userId}` }, planifierRefresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'documents', filter: `author_id=eq.${userId}` }, planifierRefresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'demandes_retrait_posteurs', filter: `posteur_id=eq.${userId}` }, planifierRefresh)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'ledger_transactions', filter: `posteur_id=eq.${userId}` }, planifierRefresh)
       .subscribe();
     return () => {
+      if (realtimeTimerRef.current) clearTimeout(realtimeTimerRef.current);
       supabase.removeChannel(channel);
     };
-  }, [userId, charger]);
-
-  const wallet = espace?.wallet ?? null;
-  const fin = espace?.financier ?? null;
-  const posteurActif = Boolean(wallet?.est_posteur_actif || fin?.est_posteur_actif);
-  const posteurBloque = Boolean(wallet?.est_bloque);
-  const motifBlocagePosteur = wallet?.motif_blocage || null;
+  }, [userId, posteurActif, charger]);
 
   const choisirPhotoProfil = async () => {
     if (uploadAvatarEnCours) return;
@@ -326,6 +353,29 @@ export default function EcranEspacePosteur() {
           <EnteteSousPage styles={styles} couleurs={couleurs} onRetour={retour} />
           <View style={styles.centre}>
             <ActivityIndicator size="large" color={couleurs.primaire} />
+          </View>
+        </SafeAreaView>
+      </TransitionPage>
+    );
+  }
+
+  if (erreurChargement && !espace) {
+    return (
+      <TransitionPage>
+        <SafeAreaView style={styles.container}>
+          <EnteteSousPage styles={styles} couleurs={couleurs} onRetour={retour} />
+          <View style={styles.centre}>
+            <Ionicons name="cloud-offline-outline" size={56} color={couleurs.texteSecondaire} />
+            <Text style={styles.centreTitre}>Chargement ralenti ou interrompu</Text>
+            <Text style={styles.centreTexte}>{erreurChargement}</Text>
+            <TouchableOpacity
+              style={[styles.boutonPrimaire, { marginTop: 16, paddingHorizontal: 24 }]}
+              onPress={() => charger(false)}
+              activeOpacity={0.85}
+            >
+              <Ionicons name="refresh" size={16} color="#FFFFFF" style={{ marginRight: 8 }} />
+              <Text style={styles.boutonPrimaireTxt}>Réessayer</Text>
+            </TouchableOpacity>
           </View>
         </SafeAreaView>
       </TransitionPage>

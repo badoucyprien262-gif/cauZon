@@ -246,7 +246,7 @@ function contientSignaturePdf(bytes: Uint8Array): boolean {
 
 /**
  * Extrait et normalise les octets PDF depuis une source URL, blob:, dataURI ou Uint8Array
- * avec timeout réseau strict (18 s) et erreurs explicites (sans jamais masquer l'échec).
+ * avec timeout réseau maîtrisé (35 s) et erreurs explicites (CORS / réseau / timeout).
  */
 export async function extrairePdfBytes(
   sourceCible: string | null,
@@ -277,7 +277,7 @@ export async function extrairePdfBytes(
   }
 
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timeoutId = controller ? setTimeout(() => controller.abort(), 18000) : null;
+  const timeoutId = controller ? setTimeout(() => controller.abort(), 35000) : null;
 
   try {
     const res = await fetch(source, {
@@ -303,11 +303,13 @@ export async function extrairePdfBytes(
     return bytes;
   } catch (err: any) {
     if (err?.name === 'AbortError') {
-      throw new Error('Le chargement du PDF a dépassé le délai (connexion trop lente). Appuyez sur Réessayer.');
+      throw new Error('Le téléchargement du PDF a dépassé le délai (connexion trop lente). Appuyez sur Réessayer.');
     }
 
     if (err instanceof TypeError) {
-      throw new Error('Impossible de télécharger le PDF (connexion coupée ou blocage réseau/CORS). Vérifiez votre connexion et réessayez.');
+      throw new Error(
+        'Téléchargement impossible (blocage CORS du stockage R2 ou coupure réseau). Vérifiez votre connexion et appuyez sur Réessayer.'
+      );
     }
 
     throw new Error(

@@ -368,25 +368,12 @@ if (fs.existsSync(htmlFile)) {
     `if(!bootOk){var msg=(ev&&ev.message)||'boot_script_error';setTimeout(function(){recoverStaleShell(msg);},250);}` +
     `});` +
     `setTimeout(function(){checkMounted();if(!bootOk){recoverStaleShell('empty_root_timeout');}},7000);` +
+    // Mise à jour douce du Service Worker : aucun window.location.reload() brutal sur controllerchange
+    // pour ne jamais couper un téléchargement PDF, une publication ou une connexion OAuth en cours.
     `if('serviceWorker' in navigator){` +
-    `var hadController=Boolean(navigator.serviceWorker.controller);` +
-    `var reloadedForSw=false;` +
-    `navigator.serviceWorker.addEventListener('controllerchange',function(){` +
-    `if(hadController&&!reloadedForSw){reloadedForSw=true;window.location.reload();}` +
-    `});` +
     `window.addEventListener('load',function(){` +
     `navigator.serviceWorker.register('/sw.js',{scope:'/',updateViaCache:'none'})` +
-    `.then(function(reg){` +
-    `if(reg.waiting){reg.waiting.postMessage({type:'SKIP_WAITING'});}` +
-    `reg.addEventListener('updatefound',function(){` +
-    `var nw=reg.installing;` +
-    `if(!nw)return;` +
-    `nw.addEventListener('statechange',function(){` +
-    `if(nw.state==='installed'&&navigator.serviceWorker.controller){nw.postMessage({type:'SKIP_WAITING'});}` +
-    `});` +
-    `});` +
-    `reg.update().catch(function(){});` +
-    `})` +
+    `.then(function(reg){reg.update().catch(function(){});})` +
     `.catch(function(err){console.warn('⚠️ [PWA] Échec enregistrement Service Worker:',err);});` +
     `});` +
     `}` +

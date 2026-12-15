@@ -304,9 +304,26 @@ export default function EcranLecteurDocument() {
   const limiteApercuPages = Math.max(1, nbPagesBrutes || 2);
   const limiteApercuValeur = limiteApercuPages;
 
+  // Clé d'accès déterministe : évite que la fin de synchro de session ContexteApp (compte neuf)
+  // ou un micro-changement d'état ne relance `preparerSource()` en plein chargement PDF.
+  const niveauAccesVoulu = estVipExpire
+    ? 'expired'
+    : (estDejaAcquis || estAbonneVIPReel)
+      ? 'full'
+      : 'preview';
+  const cleResolutionSource = `${idDocumentCourant || cheminBrut}|${utilisateur?.id || 'anon'}|${niveauAccesVoulu}|${estDocumentImporte ? 'imp' : 'cat'}|${cleRechargement}`;
+  const derniereCleResolueRef = useRef<string>('');
+  const sourcePdfDataRef = useRef<string | null>(sourcePdfData);
+  sourcePdfDataRef.current = sourcePdfData;
+
   // Préparation de la source PDF (Court-circuit hors-ligne & Cache persistant IndexedDB / Vault)
-  // Garde de sécurité absolue (22 s) pour éviter toute attente infinie sur PWA mobile/PC.
+  // Parallélise le chargement de PDF.js avec la résolution de l'URL R2 sur Web/PWA.
   useEffect(() => {
+    // Si la même source/accès est déjà résolue et chargée, ne rien relancer
+    if (derniereCleResolueRef.current === cleResolutionSource && sourcePdfDataRef.current) {
+      return;
+    }
+
     let estMonte = true;
     const gardeTimeout = setTimeout(() => {
       if (!estMonte) return;
@@ -319,17 +336,24 @@ export default function EcranLecteurDocument() {
         setFichierIntrouvable(true);
         return false;
       });
-    }, 22000);
+    }, 35000);
 
     async function preparerSource() {
       try {
-        if (!sourcePdfData) {
+        if (!sourcePdfDataRef.current) {
           setChargementLocal(true);
         }
         setHasError(false);
         setFichierIntrouvable(false);
         setMessageErreurPersonnalise('');
         setErreurCode('');
+
+        // Préchauffer PDF.js en parallèle de la signature R2 sur Web/PWA (zéro attente en série)
+        if (Platform.OS === 'web') {
+          import('../components/PdfViewer/pdfjsLoader')
+            .then((m) => m.chargerPdfJs())
+            .catch(() => {});
+        }
 
         // Bloque immédiatement un document VIP expiré (et purge sa copie locale hors-ligne)
         if (estVipExpire) {
@@ -354,6 +378,7 @@ export default function EcranLecteurDocument() {
           const blobUrlLocal = await recupererUrlBlobPdf(idDoc, utilisateur.id);
           if (blobUrlLocal) {
             if (estMonte) {
+              derniereCleResolueRef.current = cleResolutionSource;
               setSourcePdfData(blobUrlLocal);
               setChargementLocal(false);
             }
@@ -412,6 +437,7 @@ export default function EcranLecteurDocument() {
           const uriFinale = (resolution.isLocal && Platform.OS !== 'web' && !resolution.uri.startsWith('file://'))
             ? `file://${resolution.uri}`
             : resolution.uri;
+          derniereCleResolueRef.current = cleResolutionSource;
           setSourcePdfData(uriFinale);
           setChargementLocal(false);
         }
@@ -433,17 +459,7 @@ export default function EcranLecteurDocument() {
       estMonte = false;
       clearTimeout(gardeTimeout);
     };
-  }, [
-    cheminBrut,
-    estDocumentImporte,
-    cleRechargement,
-    estHorsLigne,
-    estVipExpire,
-    estAbonneVIPReel,
-    estSessionAuthentifiee,
-    estDejaAcquis,
-    utilisateur?.id,
-  ]);
+  }, [cleResolutionSource]);
 
   // Synchronisation du nombre réel de pages et réceptions des messages sur Web
   useEffect(() => {
@@ -690,7 +706,14 @@ export default function EcranLecteurDocument() {
               ) : (
                 <TouchableOpacity
                   style={[styles.buyBtn, { paddingHorizontal: 16, backgroundColor: couleurs.primaire }]}
-                  onPress={() => setCleRechargement((prev) => prev + 1)}
+                  onPress={() => {
+                    derniereCleResolueRef.current = '';
+                    if (cleCacheScope) sourceCacheMemoire.delete(cleCacheScope);
+                    import('../services/serviceR2').then((m) => m.viderCacheR2()).catch(() => {});
+                    setFichierIntrouvable(false);
+                    setHasError(false);
+                    setCleRechargement((prev) => prev + 1);
+                  }}
                 >
                   <Text style={styles.buyBtnText}>🔄 Réessayer</Text>
                 </TouchableOpacity>
@@ -772,6 +795,7 @@ export default function EcranLecteurDocument() {
                 setChargementLocal(false);
               }}
               onReessayer={() => {
+                derniereCleResolueRef.current = '';
                 if (cleCacheScope) sourceCacheMemoire.delete(cleCacheScope);
                 import('../services/serviceR2').then((m) => m.viderCacheR2()).catch(() => {});
                 setHasError(false);
