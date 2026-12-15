@@ -336,7 +336,15 @@ export async function telechargerEtMettreEnCachePdf(
       const existant = await recupererUrlBlobPdf(docId, userId);
       if (existant) return existant;
 
-      const reponse = await fetch(urlFichier);
+      // Timeout strict (20 s) pour ne jamais saturer un slot HTTP/2 navigateur sur connexion instable
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timerId = controller ? setTimeout(() => controller.abort(), 20000) : null;
+      let reponse: Response;
+      try {
+        reponse = await fetch(urlFichier, controller ? { signal: controller.signal } : undefined);
+      } finally {
+        if (timerId) clearTimeout(timerId);
+      }
       if (!reponse.ok) throw new Error(`HTTP ${reponse.status}`);
 
       const expectedLenHeader = reponse.headers.get('content-length');

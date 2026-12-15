@@ -163,7 +163,7 @@ export default function ModaleConsultationResultat({
     setAcquisitionVipEnCours(false);
 
     if (res.success) {
-      await rafraichirDroitsUtilisateur();
+      rafraichirDroitsUtilisateur().catch(() => {});
       afficherToast(res.message, 'Résultat débloqué (VIP)', 'succes');
       await chargerContenuDebloque(resultatNeutre.entryId, true);
       return;
@@ -181,7 +181,7 @@ export default function ModaleConsultationResultat({
   const handleSuccesAchat = async () => {
     if (!resultatNeutre) return;
     setModaleAchatVisible(false);
-    await rafraichirDroitsUtilisateur();
+    rafraichirDroitsUtilisateur().catch(() => {});
     afficherToast('Paiement validé ! Préparation de votre PDF d’une page…', 'Achat confirmé', 'succes');
     await chargerContenuDebloque(resultatNeutre.entryId, true);
   };

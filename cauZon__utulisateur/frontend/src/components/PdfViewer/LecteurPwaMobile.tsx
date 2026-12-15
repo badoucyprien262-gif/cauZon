@@ -17,6 +17,7 @@ import { chargerPdfJs, extrairePdfBytes, ouvrirDocumentPdfJs } from './pdfjsLoad
 export const LecteurPwaMobile: React.FC<LecteurPdfProps> = ({
   urlFichier,
   pdfUrl,
+  titre,
   estVerrouille = false,
   limiteApercuPages = 1,
   limiteApercuType = 'pourcentage',
@@ -29,11 +30,29 @@ export const LecteurPwaMobile: React.FC<LecteurPdfProps> = ({
   onAcquerir,
   onAcheter,
   onVip,
+  onFermer,
   onPageChange,
   onDocumentLoad,
   onError,
   onReessayer,
 }) => {
+  // Stabilisation absolue des callbacks par refs pour empêcher TOUTE boucle de
+  // rechargement infini sur mobile/iOS lorsque le parent re-rend après onDocumentLoad/onPageChange.
+  const onAcquerirRef = useRef(onAcquerir);
+  const onAcheterRef = useRef(onAcheter);
+  const onVipRef = useRef(onVip);
+  const onPageChangeRef = useRef(onPageChange);
+  const onDocumentLoadRef = useRef(onDocumentLoad);
+  const onErrorRef = useRef(onError);
+  useEffect(() => {
+    onAcquerirRef.current = onAcquerir;
+    onAcheterRef.current = onAcheter;
+    onVipRef.current = onVip;
+    onPageChangeRef.current = onPageChange;
+    onDocumentLoadRef.current = onDocumentLoad;
+    onErrorRef.current = onError;
+  }, [onAcquerir, onAcheter, onVip, onPageChange, onDocumentLoad, onError]);
+
   const rootRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const pagesLayerRef = useRef<HTMLDivElement | null>(null);
@@ -107,8 +126,12 @@ export const LecteurPwaMobile: React.FC<LecteurPdfProps> = ({
       const page = pageInstance || (await pdfDoc.getPage(pageNumber));
       const unscaledViewport = page.getViewport({ scale: 1.0 });
 
-      // Plafond DPR strict à 2.2 (anti-saturation mémoire Safari iOS)
-      const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2.2) : 1.5;
+      // Plafond DPR adapté : 1.75 max sur iOS Safari (limite mémoire canvas WebKit), 2.0 sur Android Web
+      const isIosUa =
+        typeof navigator !== 'undefined' &&
+        (/iPhone|iPad|iPod/i.test(navigator.userAgent || '') ||
+          (/Macintosh/i.test(navigator.userAgent || '') && (navigator.maxTouchPoints || 0) > 1));
+      const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, isIosUa ? 1.75 : 2.0) : 1.5;
       const baseW = Number(wrapper.getAttribute('data-base-width')) || baseWidthRef.current || 360;
       const baseScale = baseW / unscaledViewport.width;
       const effectiveScale = baseScale * targetZoomScale;
@@ -403,7 +426,7 @@ export const LecteurPwaMobile: React.FC<LecteurPdfProps> = ({
         pdfDocRef.current = pdf;
         const totalPages = pdf.numPages;
         setNombrePagesTotal(totalPages);
-        onDocumentLoad?.(totalPages);
+        onDocumentLoadRef.current?.(totalPages);
 
         const container = containerRef.current;
         if (!container) return;
@@ -565,9 +588,9 @@ export const LecteurPwaMobile: React.FC<LecteurPdfProps> = ({
           const bAcquerir = paywallWrapper.querySelector('#cauzon-btn-acquerir-mobile') as HTMLButtonElement | null;
           const bAchat = paywallWrapper.querySelector('#cauzon-btn-achat-mobile') as HTMLButtonElement | null;
           const bVip = paywallWrapper.querySelector('#cauzon-btn-vip-mobile') as HTMLButtonElement | null;
-          if (bAcquerir && onAcquerir) bAcquerir.onclick = onAcquerir;
-          if (bAchat && onAcheter) bAchat.onclick = onAcheter;
-          if (bVip && onVip) bVip.onclick = onVip;
+          if (bAcquerir) bAcquerir.onclick = () => onAcquerirRef.current?.();
+          if (bAchat) bAchat.onclick = () => onAcheterRef.current?.();
+          if (bVip) bVip.onclick = () => onVipRef.current?.();
         }
 
         // 🚀 Rendu prioritaire Page 1 (< 800 ms)
@@ -607,7 +630,7 @@ export const LecteurPwaMobile: React.FC<LecteurPdfProps> = ({
                   pagesVisiblesRef.current.add(pNum);
                   setPageCourante(pNum);
                   pageCouranteRef.current = pNum;
-                  onPageChange?.(pNum, totalPages);
+                  onPageChangeRef.current?.(pNum, totalPages);
                 } else {
                   pagesVisiblesRef.current.delete(pNum);
                 }
@@ -623,7 +646,7 @@ export const LecteurPwaMobile: React.FC<LecteurPdfProps> = ({
         if (actif) {
           setErreur(err?.message || 'Impossible d\'afficher le document.');
           setChargement(false);
-          onError?.(err);
+          onErrorRef.current?.(err);
         }
       }
     }
@@ -649,7 +672,7 @@ export const LecteurPwaMobile: React.FC<LecteurPdfProps> = ({
       }
       pagesLayerRef.current = null;
     };
-  }, [sourceCible, urlFichier, estVerrouille, limiteApercuPages, limiteApercuType, limiteApercuValeur, prix, estAbonneVIP, creditsAbonnementRestants, onAcquerir, tentativeKey, rasteriserPageMobile]);
+  }, [sourceCible, urlFichier, estVerrouille, limiteApercuPages, limiteApercuType, limiteApercuValeur, prix, estAbonneVIP, creditsAbonnementRestants, tentativeKey, rasteriserPageMobile]);
 
   // Écouteur tactile natif haute précision pour Pinch-to-zoom (2 doigts) & Double-tap
   useEffect(() => {
@@ -780,15 +803,15 @@ export const LecteurPwaMobile: React.FC<LecteurPdfProps> = ({
     >
       <style>{`
         .cauzon-mobile-scroll-container {
-          display: block !important;
+          flex: 1 1 auto !important;
+          min-height: 0 !important;
           width: 100% !important;
-          height: 100% !important;
-          overflow-y: scroll !important;
+          overflow-y: auto !important;
           overflow-x: auto !important;
           overflow-anchor: none !important;
           -webkit-overflow-scrolling: touch !important;
           touch-action: pan-x pan-y pinch-zoom !important;
-          padding: 8px 8px 110px 8px !important;
+          padding: 10px 8px 110px 8px !important;
           box-sizing: border-box !important;
           overscroll-behavior-y: contain !important;
         }
@@ -820,12 +843,85 @@ export const LecteurPwaMobile: React.FC<LecteurPdfProps> = ({
         }
       `}</style>
 
+      {/* En-tête compact mobile/iOS PWA standalone (bouton Retour + titre + safe-area) */}
+      <div
+        style={{
+          flexShrink: 0,
+          display: 'flex',
+          alignItems: 'center',
+          gap: '10px',
+          paddingTop: 'calc(env(safe-area-inset-top, 0px) + 10px)',
+          paddingBottom: '10px',
+          paddingLeft: '12px',
+          paddingRight: '14px',
+          backgroundColor: '#6B1124',
+          color: '#FAF6EB',
+          boxShadow: '0 2px 8px rgba(0, 0, 0, 0.16)',
+          zIndex: 20,
+        }}
+      >
+        {onFermer && (
+          <button
+            onClick={onFermer}
+            aria-label="Retour"
+            style={{
+              background: 'rgba(255, 255, 255, 0.15)',
+              border: 'none',
+              color: '#FAF6EB',
+              width: '34px',
+              height: '34px',
+              borderRadius: '17px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              fontSize: '18px',
+              fontWeight: 700,
+              cursor: 'pointer',
+              flexShrink: 0,
+            }}
+          >
+            ←
+          </button>
+        )}
+        <div
+          style={{
+            flex: 1,
+            minWidth: 0,
+            fontSize: '14px',
+            fontWeight: 700,
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            fontFamily: 'system-ui, -apple-system, sans-serif',
+          }}
+        >
+          {titre || 'Document cauZon'}
+        </div>
+        {nombrePagesTotal > 0 && !chargement && !erreur && (
+          <div
+            style={{
+              fontSize: '11.5px',
+              fontWeight: 800,
+              backgroundColor: 'rgba(255, 255, 255, 0.16)',
+              padding: '4px 9px',
+              borderRadius: '999px',
+              flexShrink: 0,
+              fontFamily: 'system-ui, -apple-system, sans-serif',
+            }}
+          >
+            {pageCourante}/{nombrePagesTotal}
+          </div>
+        )}
+      </div>
+
+      {/* Zone de contenu relative pour overlay chargement / erreur sans recouvrir le bouton Retour */}
+      <div style={{ flex: 1, minHeight: 0, position: 'relative', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
       {/* Conteneur défilant PWA Mobile */}
       <div
         ref={containerRef}
         className="cauzon-mobile-scroll-container"
         style={{
-          display: chargement || erreur ? 'none' : 'block',
+          visibility: chargement || erreur ? 'hidden' : 'visible',
           overflowAnchor: 'none',
         } as any}
       />
@@ -1003,6 +1099,7 @@ export const LecteurPwaMobile: React.FC<LecteurPdfProps> = ({
           </button>
         </div>
       )}
+      </div>
     </div>
   );
 };

@@ -63,8 +63,10 @@ function tronquerTexteLargeur(text: string, font: any, fontSize: number, maxWidt
 
 async function chargerBytesPhoto(url?: string | null): Promise<{ bytes: Uint8Array; isPng: boolean } | null> {
   if (!url) return null;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timerId = controller ? setTimeout(() => controller.abort(), 5000) : null;
   try {
-    const res = await fetch(url);
+    const res = await fetch(url, controller ? { signal: controller.signal } : undefined);
     if (!res.ok) return null;
     const buf = await res.arrayBuffer();
     const bytes = new Uint8Array(buf);
@@ -79,6 +81,8 @@ async function chargerBytesPhoto(url?: string | null): Promise<{ bytes: Uint8Arr
     return { bytes, isPng };
   } catch (_) {
     return null;
+  } finally {
+    if (timerId) clearTimeout(timerId);
   }
 }
 
@@ -503,10 +507,78 @@ export async function telechargerPdfResultatDansAppareil(
 
   const pdfBytes = await genererPdfResultatUnePage(resultat);
 
-  // 1. Web / PWA : téléchargement direct dans le dossier Téléchargements du navigateur/téléphone
+  // 1. Web / PWA : gestion dédiée iOS Safari / PWA standalone + PC / Android
   if (Platform.OS === 'web') {
     const blob = new Blob([pdfBytes as any], { type: 'application/pdf' });
+    const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+    const isIosWeb =
+      /iPad|iPhone|iPod/i.test(ua) ||
+      (typeof navigator !== 'undefined' &&
+        navigator.platform === 'MacIntel' &&
+        (navigator.maxTouchPoints || 0) > 1);
+
+    // Sur iPhone/iPad (Safari & PWA standalone), `<a download>` est ignoré après un `await` :
+    // on privilégie la feuille de partage native iOS ("Enregistrer dans Fichiers") si disponible.
+    if (isIosWeb && typeof navigator !== 'undefined' && typeof (navigator as any).share === 'function') {
+      try {
+        const pdfFile = new File([blob], fileName, { type: 'application/pdf' });
+        const canShareFiles =
+          typeof (navigator as any).canShare === 'function'
+            ? (navigator as any).canShare({ files: [pdfFile] })
+            : true;
+        if (canShareFiles) {
+          await (navigator as any).share({
+            files: [pdfFile],
+            title: fileName,
+          });
+          return {
+            success: true,
+            fileName,
+            message: `PDF "${fileName}" prêt à être enregistré dans Fichiers.`,
+          };
+        }
+      } catch (shareErr: any) {
+        if (shareErr?.name === 'AbortError') {
+          return {
+            success: false,
+            fileName,
+            message: 'Enregistrement annulé. Vous pouvez relancer le téléchargement.',
+          };
+        }
+        // Poursuivre vers le fallback ouverture/téléchargement direct ci-dessous
+      }
+    }
+
     const url = URL.createObjectURL(blob);
+    if (isIosWeb) {
+      const opened = typeof window !== 'undefined' ? window.open(url, '_blank') : null;
+      if (!opened) {
+        const link = document.createElement('a');
+        link.href = url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.download = fileName;
+        link.style.display = 'none';
+        document.body.appendChild(link);
+        link.click();
+        setTimeout(() => {
+          try {
+            document.body.removeChild(link);
+          } catch (_) {}
+        }, 2000);
+      }
+      setTimeout(() => {
+        try {
+          URL.revokeObjectURL(url);
+        } catch (_) {}
+      }, 60000);
+      return {
+        success: true,
+        fileName,
+        message: `PDF "${fileName}" ouvert. Touchez Partager → Enregistrer dans Fichiers.`,
+      };
+    }
+
     const link = document.createElement('a');
     link.href = url;
     link.download = fileName;
@@ -514,9 +586,15 @@ export async function telechargerPdfResultatDansAppareil(
     document.body.appendChild(link);
     link.click();
     setTimeout(() => {
-      document.body.removeChild(link);
-      URL.revokeObjectURL(url);
-    }, 1500);
+      try {
+        document.body.removeChild(link);
+      } catch (_) {}
+    }, 2000);
+    setTimeout(() => {
+      try {
+        URL.revokeObjectURL(url);
+      } catch (_) {}
+    }, 60000);
     return {
       success: true,
       fileName,

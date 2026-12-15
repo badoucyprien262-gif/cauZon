@@ -827,7 +827,13 @@ export const fetchMesDocuments = async (): Promise<DocumentCourse[]> => {
   }
 
   try {
-    const { data: { user } } = await supabase.auth.getUser();
+    const sessionRes = await Promise.race([
+      supabase.auth.getSession(),
+      new Promise<{ data: { session: null } }>((resolve) =>
+        setTimeout(() => resolve({ data: { session: null } }), 2500)
+      ),
+    ]).catch(() => ({ data: { session: null } }));
+    const user = sessionRes?.data?.session?.user;
     if (!user?.id) {
       return [];
     }
@@ -1504,11 +1510,11 @@ export const resoudreSourcePdf = async (document: {
           freePages: r2Res.freePages,
         });
       }
-      // Téléchargement unique silencieux dans l'espace privé cloisonné uniquement si accès complet acquis par un compte connecté
+      // Sur natif uniquement : restauration silencieuse dans le vault.
+      // Sur Web/iOS, la mise en cache IndexedDB est différée après le 1er affichage dans EcranLecteurDocument
+      // pour éviter de saturer la bande passante avec deux téléchargements simultanés du même PDF.
       if (r2Res.accessLevel === 'full' && document.currentUserId && cacheId && (document.library_type || isPersonal || isOwnerAuthor)) {
-        if (Platform.OS === 'web') {
-          telechargerEtMettreEnCachePdf(cacheId, r2Res.signedUrl, document.titre, document.currentUserId).catch(() => {});
-        } else {
+        if (Platform.OS !== 'web') {
           restaurerDansVaultEnArrierePlan(r2Res.signedUrl, cacheId, document.currentUserId);
         }
       }

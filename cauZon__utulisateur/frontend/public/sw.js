@@ -150,8 +150,8 @@ self.addEventListener('fetch', (event) => {
     url.searchParams.has('response-content-type') ||
     (request.headers.get('accept') || '').includes('application/pdf');
 
-  if (isForbiddenForSwCache) {
-    // Laisser passer directement au réseau / IndexedDB (zéro interception SW)
+  if (isForbiddenForSwCache || url.origin !== self.location.origin) {
+    // Laisser passer directement au réseau / IndexedDB (zéro interception SW sur Supabase, R2, FeexPay, CDN...)
     return;
   }
 
@@ -245,7 +245,7 @@ self.addEventListener('fetch', (event) => {
             }
             return networkResponse;
           })
-          .catch(() => cached);
+          .catch(() => cached || Response.error());
         return cached || networkPromise;
       })
     );

@@ -65,8 +65,13 @@ async function appelerExamManager(
     'Content-Type': 'application/json',
     apikey: SUPABASE_ANON_KEY,
   };
-  const { data: sessionData } = await supabase.auth.getSession();
-  const token = sessionData?.session?.access_token;
+  const sessionRes = await Promise.race([
+    supabase.auth.getSession(),
+    new Promise<{ data: { session: null } }>((resolve) =>
+      setTimeout(() => resolve({ data: { session: null } }), 2500)
+    ),
+  ]).catch(() => ({ data: { session: null } }));
+  const token = sessionRes?.data?.session?.access_token;
   if (token) {
     headers.Authorization = `Bearer ${token}`;
   } else if (requireAuth) {
@@ -112,7 +117,7 @@ async function appelerExamManager(
 
 export async function signerPhotoCandidat(entryId: string): Promise<string | null> {
   if (!entryId) return null;
-  const res = await appelerExamManager({ action: 'sign_photo', entry_id: entryId }, false, 8000);
+  const res = await appelerExamManager({ action: 'sign_photo', entry_id: entryId }, false, 3500);
   return res?.success && typeof res.signedUrl === 'string' ? res.signedUrl : null;
 }
 
@@ -134,9 +139,14 @@ export async function rechercherResultatExamenExact(
   error?: string;
 }> {
   try {
-    // Garde stricte côté client : connexion Google authentifiée obligatoire
-    const { data: sessionData } = await supabase.auth.getSession();
-    const user = sessionData?.session?.user;
+    // Garde stricte côté client avec timeout court : connexion Google authentifiée obligatoire
+    const sessionRes = await Promise.race([
+      supabase.auth.getSession(),
+      new Promise<{ data: { session: null } }>((resolve) =>
+        setTimeout(() => resolve({ data: { session: null } }), 2500)
+      ),
+    ]).catch(() => ({ data: { session: null } }));
+    const user = sessionRes?.data?.session?.user;
     const isAnonymous = Boolean((user as any)?.is_anonymous);
     if (!user || isAnonymous) {
       return {

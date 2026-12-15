@@ -305,7 +305,13 @@ export const FournisseurApp: React.FC<{ children: React.ReactNode }> = ({ childr
     setChargementVip(true);
     setChargementStockage(true);
     try {
-      const { data: { user } } = await supabase.auth.getUser();
+      // Lecture locale instantanée de la session (évite un aller-retour HTTP /auth/v1/user redondant)
+      const { data: { session } } = await avecTimeoutSecurise(
+        supabase.auth.getSession(),
+        2500,
+        { data: { session: null } } as any
+      );
+      const user = session?.user;
       if (!user) {
         setEstVip(false);
         setEstAbonneVIP(false);
@@ -641,7 +647,11 @@ export const FournisseurApp: React.FC<{ children: React.ReactNode }> = ({ childr
       setSessionVerifiee(true);
     }, 4000);
 
+    let sessionSyncEnCours: Promise<void> | null = null;
+    let dernierRefreshAppActiveMs = 0;
+
     const appliquerSessionActive = async (user: any) => {
+      if (!user?.id) return;
       // Si changement de compte sur le même appareil, purger immédiatement tout état et cache PDF de l'ancien compte
       if (dernierUidRef.current && dernierUidRef.current !== user.id) {
         reinitialiserEtatAnonyme(true, dernierUidRef.current);
@@ -662,19 +672,32 @@ export const FournisseurApp: React.FC<{ children: React.ReactNode }> = ({ childr
       setChargementAuth(false);
       setSessionVerifiee(true);
 
-      await avecTimeoutSecurise(synchroniserProfilGoogle(user), 3500, undefined).catch(() => {});
-      const devCheck = await avecTimeoutSecurise(verifierAppareil(), 8000, {
-        allowed: true,
-        code: 'TIMEOUT_RETRY',
-      } as DeviceVerificationResult).catch(() => ({ allowed: true, code: 'TIMEOUT_RETRY' } as DeviceVerificationResult));
-      if (devCheck?.code === 'TIMEOUT_RETRY') {
-        setTimeout(() => {
-          verifierAppareil().catch(() => {});
-        }, 5000);
-      }
-      await avecTimeoutSecurise(chargerStatutVIP(), 5000, undefined).catch(() => {});
-      await avecTimeoutSecurise(chargerAcquisitionsReelles(), 5000, undefined).catch(() => {});
-      verifierEtRenouvelerPushToken().catch(() => {});
+      // Déduplication + exécution parallèle non bloquante (au lieu de 21,5 s en série)
+      if (sessionSyncEnCours) return;
+      sessionSyncEnCours = (async () => {
+        try {
+          const [, devCheck] = await Promise.all([
+            avecTimeoutSecurise(synchroniserProfilGoogle(user), 3500, undefined).catch(() => {}),
+            avecTimeoutSecurise(verifierAppareil(), 6000, {
+              allowed: true,
+              code: 'TIMEOUT_RETRY',
+            } as DeviceVerificationResult).catch(
+              () => ({ allowed: true, code: 'TIMEOUT_RETRY' } as DeviceVerificationResult)
+            ),
+            avecTimeoutSecurise(chargerStatutVIP(), 5000, undefined).catch(() => {}),
+            avecTimeoutSecurise(chargerAcquisitionsReelles(), 5000, undefined).catch(() => {}),
+          ]);
+          if (devCheck?.code === 'TIMEOUT_RETRY') {
+            setTimeout(() => {
+              verifierAppareil().catch(() => {});
+            }, 5000);
+          }
+          verifierEtRenouvelerPushToken().catch(() => {});
+        } finally {
+          sessionSyncEnCours = null;
+        }
+      })();
+      await sessionSyncEnCours;
     };
 
     const initialiserApplication = async () => {
@@ -762,9 +785,14 @@ export const FournisseurApp: React.FC<{ children: React.ReactNode }> = ({ childr
           afficherToast: (opts) => afficherToast(opts.message, opts.titre, opts.type as any, opts.dureeMs),
         }).catch(() => {});
 
-        const authSubRes = supabase.auth.onAuthStateChange(async (event, nextSession) => {
+        // Toujours différer les requêtes Supabase hors du callback synchrone onAuthStateChange
+        // (recommandation officielle Supabase Auth — zéro deadlock sur Web / iOS Safari).
+        const authSubRes = supabase.auth.onAuthStateChange((event, nextSession) => {
           if ((event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') && nextSession?.user) {
-            await appliquerSessionActive(nextSession.user);
+            const nextUser = nextSession.user;
+            setTimeout(() => {
+              appliquerSessionActive(nextUser).catch(() => {});
+            }, 0);
           } else if (event === 'SIGNED_OUT') {
             const ancienUid = dernierUidRef.current;
             dernierUidRef.current = null;
@@ -805,6 +833,9 @@ export const FournisseurApp: React.FC<{ children: React.ReactNode }> = ({ childr
     try {
       appStateSubscription = AppState.addEventListener('change', (nextState) => {
         if (nextState === 'active') {
+          const now = Date.now();
+          if (now - dernierRefreshAppActiveMs < 60_000) return;
+          dernierRefreshAppActiveMs = now;
           verifierAppareil().catch(() => {});
           rafraichirDroitsUtilisateur().catch(() => {});
         }

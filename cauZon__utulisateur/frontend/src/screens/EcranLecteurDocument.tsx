@@ -414,11 +414,6 @@ export default function EcranLecteurDocument() {
             : resolution.uri;
           setSourcePdfData(uriFinale);
           setChargementLocal(false);
-
-          // Téléchargement unique silencieux dans l'espace privé cloisonné si le document appartient à l'utilisateur
-          if (Platform.OS === 'web' && idDoc && utilisateur?.id && uriFinale && !uriFinale.startsWith('blob:') && estDejaAcquis) {
-            telechargerEtMettreEnCachePdf(idDoc, uriFinale, document.titre || docParams.titre, utilisateur.id).catch(() => {});
-          }
         }
       } catch (err) {
         if (idDocumentCourant) {
@@ -747,6 +742,26 @@ export default function EcranLecteurDocument() {
                 setPageState(prev => ({ ...prev, total: totalAffiche }));
                 setChargementLocal(false);
                 setHasError(false);
+
+                // Mise en cache IndexedDB différée APRÈS l'affichage réussi de la page 1
+                // (zéro double téléchargement concurrent sur PC / Android / iOS PWA).
+                if (
+                  Platform.OS === 'web' &&
+                  idDocumentCourant &&
+                  utilisateur?.id &&
+                  sourcePdfData &&
+                  !sourcePdfData.startsWith('blob:') &&
+                  estDejaAcquis
+                ) {
+                  setTimeout(() => {
+                    telechargerEtMettreEnCachePdf(
+                      idDocumentCourant,
+                      sourcePdfData,
+                      document.titre || docParams.titre,
+                      utilisateur.id
+                    ).catch(() => {});
+                  }, 2000);
+                }
               }}
               onError={() => {
                 // Nettoyer toute copie partielle en cas de coupure réseau en cours de chargement
@@ -756,7 +771,13 @@ export default function EcranLecteurDocument() {
                 setHasError(true);
                 setChargementLocal(false);
               }}
-              onReessayer={() => setCleRechargement(prev => prev + 1)}
+              onReessayer={() => {
+                if (cleCacheScope) sourceCacheMemoire.delete(cleCacheScope);
+                import('../services/serviceR2').then((m) => m.viderCacheR2()).catch(() => {});
+                setHasError(false);
+                setFichierIntrouvable(false);
+                setCleRechargement((prev) => prev + 1);
+              }}
             />
 
             {/* Barre flottante mobile : Indicateur de Page & Contrôles Zoom */}

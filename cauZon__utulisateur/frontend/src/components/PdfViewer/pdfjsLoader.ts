@@ -122,21 +122,38 @@ export function chargerPdfJs(): Promise<any> {
 }
 
 /**
- * Ouvre un document PDF via PDF.js avec timeout strict et bascule automatique
- * en mode `disableWorker: true` si le worker distant bloque ou tarde (mobile/PWA).
+ * Ouvre un document PDF via PDF.js avec timeout strict.
+ * Lorsque le worker PDF.js est hébergé sur un CDN cross-origin (ou sur iOS/WebKit),
+ * les navigateurs bloquent `new Worker(crossOriginUrl)` (SecurityError) ou figent
+ * jusqu'à 8 s en attente du fake-worker : on utilise donc directement `disableWorker: true`
+ * pour une ouverture quasi instantanée (< 200 ms) sur PC, Android PWA et iOS Safari/PWA,
+ * sans dupliquer le buffer mémoire sur iPhone.
  */
 export async function ouvrirDocumentPdfJs(
   pdfjsLib: any,
   pdfBytes: Uint8Array,
-  timeoutMs = 12000
+  timeoutMs = 14000
 ): Promise<any> {
-  const executerOuverture = (disableWorker: boolean, limiteMs: number): Promise<any> => {
+  const isCrossOriginWorker = (() => {
+    try {
+      if (typeof window === 'undefined' || !activeWorkerSrc) return true;
+      return new URL(activeWorkerSrc, window.location.href).origin !== window.location.origin;
+    } catch {
+      return true;
+    }
+  })();
+
+  const isIosWebKit =
+    typeof navigator !== 'undefined' &&
+    (/iPhone|iPad|iPod/i.test(navigator.userAgent || '') ||
+      (/Macintosh/i.test(navigator.userAgent || '') && (navigator.maxTouchPoints || 0) > 1));
+
+  const executerOuverture = (disableWorker: boolean, limiteMs: number, cloneBytes: boolean): Promise<any> => {
     return new Promise((resolve, reject) => {
       let settled = false;
-      // Copier le buffer afin que l'éventuel repli sans worker dispose toujours d'octets intacts
-      const dataCopy = new Uint8Array(pdfBytes);
+      const dataPayload = cloneBytes ? new Uint8Array(pdfBytes) : pdfBytes;
       const loadingTask = pdfjsLib.getDocument({
-        data: dataCopy,
+        data: dataPayload,
         cMapUrl: PDFJS_CMAP_URL,
         cMapPacked: true,
         disableWorker,
@@ -167,12 +184,25 @@ export async function ouvrirDocumentPdfJs(
     });
   };
 
+  if (isCrossOriginWorker || isIosWebKit) {
+    try {
+      return await executerOuverture(true, timeoutMs, false);
+    } catch (err: any) {
+      if (err?.message === 'TIMEOUT_PDFJS_OPEN') {
+        throw new Error("L'analyse du PDF a pris trop de temps. Appuyez sur Réessayer.");
+      }
+      throw new Error(
+        err?.message || "Impossible d'ouvrir ce fichier PDF (format endommagé ou incompatible)."
+      );
+    }
+  }
+
   try {
-    return await executerOuverture(false, Math.min(8000, timeoutMs));
+    return await executerOuverture(false, Math.min(4500, timeoutMs), true);
   } catch (err: any) {
     console.warn('[PDF Loader] Worker PDF.js lent ou bloqué, bascule immédiate sans worker :', err?.message || err);
     try {
-      return await executerOuverture(true, timeoutMs);
+      return await executerOuverture(true, timeoutMs, false);
     } catch (fallbackErr: any) {
       if (fallbackErr?.message === 'TIMEOUT_PDFJS_OPEN') {
         throw new Error("L'analyse du PDF a pris trop de temps. Appuyez sur Réessayer.");

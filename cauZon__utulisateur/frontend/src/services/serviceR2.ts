@@ -79,7 +79,13 @@ async function fetchR2AvecTimeout(
 }
 
 async function getAuthAndDeviceHeaders(): Promise<{ headers: Record<string, string>; userId: string }> {
-  const { data: { session } } = await supabase.auth.getSession();
+  const sessionRes = await Promise.race([
+    supabase.auth.getSession(),
+    new Promise<{ data: { session: null } }>((resolve) =>
+      setTimeout(() => resolve({ data: { session: null } }), 2500)
+    ),
+  ]).catch(() => ({ data: { session: null } }));
+  const session = sessionRes?.data?.session;
   const anonKey = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '';
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
