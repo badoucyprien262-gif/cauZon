@@ -1,9 +1,12 @@
-export const PDFJS_SCRIPT_SRC = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js';
-export const PDFJS_WORKER_SRC = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.worker.min.js';
+// Moteur PDF.js auto-hébergé en local sur app.cauzon.ci (0 dépendance réseau tiers en production)
+export const PDFJS_SCRIPT_SRC = '/pdf.min.js';
+export const PDFJS_WORKER_SRC = '/pdf.worker.min.js';
 export const PDFJS_CMAP_URL = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/cmaps/';
 
-const PDFJS_FALLBACK_SCRIPT_SRC = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@2.16.105/build/pdf.min.js';
-const PDFJS_FALLBACK_WORKER_SRC = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@2.16.105/build/pdf.worker.min.js';
+const PDFJS_FALLBACK_SCRIPT_SRC = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js';
+const PDFJS_FALLBACK_WORKER_SRC = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.worker.min.js';
+const PDFJS_FALLBACK2_SCRIPT_SRC = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@2.16.105/build/pdf.min.js';
+const PDFJS_FALLBACK2_WORKER_SRC = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@2.16.105/build/pdf.worker.min.js';
 
 let pdfjsPromise: Promise<any> | null = null;
 let activeWorkerSrc = PDFJS_WORKER_SRC;
@@ -106,11 +109,15 @@ export function chargerPdfJs(): Promise<any> {
       }
     }
 
-    // 2. Injection propre sur CDN principal, puis bascule automatique sur CDN secondaire
+    // 2. Injection prioritaire depuis /pdf.min.js (même origine, 0 dépendance CDN), puis repli CDN si dev local
     try {
-      return await injecterScriptPdfJs(PDFJS_SCRIPT_SRC, PDFJS_WORKER_SRC, 8000);
+      return await injecterScriptPdfJs(PDFJS_SCRIPT_SRC, PDFJS_WORKER_SRC, 6000);
     } catch (_) {
-      return await injecterScriptPdfJs(PDFJS_FALLBACK_SCRIPT_SRC, PDFJS_FALLBACK_WORKER_SRC, 9000);
+      try {
+        return await injecterScriptPdfJs(PDFJS_FALLBACK_SCRIPT_SRC, PDFJS_FALLBACK_WORKER_SRC, 8000);
+      } catch (__) {
+        return await injecterScriptPdfJs(PDFJS_FALLBACK2_SCRIPT_SRC, PDFJS_FALLBACK2_WORKER_SRC, 9000);
+      }
     }
   })().catch((err) => {
     // Toujours libérer le cache promesse en cas d'erreur pour permettre un vrai nouvel essai

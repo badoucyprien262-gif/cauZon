@@ -321,8 +321,8 @@ if (fs.existsSync(htmlFile)) {
     `    </script>\n` +
     `\n    <!-- Google Identity Services (GIS) Web -->\n` +
     `    <script src="https://accounts.google.com/gsi/client" async defer></script>\n` +
-    `\n    <!-- Moteurs PDF différés (ne bloquent jamais le premier rendu sur 3G/4G) -->\n` +
-    `    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js" defer></script>\n` +
+    `\n    <!-- Moteurs PDF auto-hébergés en local (0 dépendance CDN tiers, différés pour 3G/4G) -->\n` +
+    `    <script src="/pdf.min.js" defer></script>\n` +
     `    <script src="/pdf-lib.min.js" defer></script>\n`;
 
   const earlyPwaPromptScript = `<script id="cauzon-pwa-early-capture">` +
@@ -480,6 +480,32 @@ for (const wasmPath of wasmCandidates) {
     fs.copyFileSync(wasmPath, path.join(distDir, 'pdfium.wasm'));
     fs.copyFileSync(wasmPath, path.join(distAssetsDir, 'pdfium.wasm'));
     console.log(`✅ Binaire WebAssembly PDFium synchronisé (${Math.round(fs.statSync(wasmPath).size / 1024)} Ko)`);
+    break;
+  }
+}
+
+const pdfJsCandidates = [
+  path.join(rootDir, 'node_modules/pdfjs-dist/legacy/build/pdf.min.js'),
+  path.join(rootDir, 'node_modules/pdfjs-dist/build/pdf.min.js'),
+  path.join(rootDir, 'public/pdf.min.js'),
+];
+for (const src of pdfJsCandidates) {
+  if (fs.existsSync(src)) {
+    fs.copyFileSync(src, path.join(distDir, 'pdf.min.js'));
+    console.log(`✅ Moteur PDF.js local copié dans dist/pdf.min.js (${Math.round(fs.statSync(src).size / 1024)} Ko)`);
+    break;
+  }
+}
+
+const pdfWorkerCandidates = [
+  path.join(rootDir, 'node_modules/pdfjs-dist/legacy/build/pdf.worker.min.js'),
+  path.join(rootDir, 'node_modules/pdfjs-dist/build/pdf.worker.min.js'),
+  path.join(rootDir, 'public/pdf.worker.min.js'),
+];
+for (const src of pdfWorkerCandidates) {
+  if (fs.existsSync(src)) {
+    fs.copyFileSync(src, path.join(distDir, 'pdf.worker.min.js'));
+    console.log(`✅ Worker PDF.js local copié dans dist/pdf.worker.min.js (${Math.round(fs.statSync(src).size / 1024)} Ko)`);
     break;
   }
 }

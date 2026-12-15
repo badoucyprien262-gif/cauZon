@@ -1,9 +1,7 @@
+// Façade unique PDF (Web / PWA — routage explicite desktop / android / ios)
 export * from './types';
-export * from './LecteurPdf';
-export * from './LecteurPdfMobile.web';
-export * from './LecteurPdfWeb';
-export * from './LecteurPwaDesktop';
+export * from './LecteurPdf.web';
 export * from './LecteurPwaMobile';
-export * from '../LecteurPdfDesktop';
-export * from '../LecteurPdfAndroid';
-export * from '../LecteurPdfIos';
+export { LecteurPdfDesktop } from '../LecteurPdfDesktop';
+export { LecteurPdfAndroid } from '../LecteurPdfAndroid';
+export { LecteurPdfIos } from '../LecteurPdfIos';

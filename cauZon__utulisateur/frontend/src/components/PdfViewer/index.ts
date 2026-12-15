@@ -1,9 +1,4 @@
+// Façade unique PDF (Mobile Natif — APK Android / iOS)
 export * from './types';
 export * from './LecteurPdf';
 export * from './LecteurPdfMobile';
-export * from './LecteurPdfWeb';
-export * from './LecteurPwaDesktop';
-export * from './LecteurPwaMobile';
-export * from '../LecteurPdfDesktop';
-export * from '../LecteurPdfAndroid';
-export * from '../LecteurPdfIos';

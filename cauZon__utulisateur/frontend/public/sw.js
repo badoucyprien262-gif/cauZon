@@ -25,6 +25,7 @@ const ASSETS_APP_SHELL = [
   '/',
   '/index.html',
   '/manifest.json',
+  '/pdf.min.js',
   '/assets/fonts/Ionicons.ttf',
   '/assets/icon-192.png',
   '/assets/icon-512.png',

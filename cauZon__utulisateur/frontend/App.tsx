@@ -135,7 +135,6 @@ const linkingConfig = {
       ShortShareDocument: 'c/:code',
       ShareDocument: 'share/:token',
       DocumentViewer: 'document',
-      PdfViewer: 'pdf',
     },
   },
 };

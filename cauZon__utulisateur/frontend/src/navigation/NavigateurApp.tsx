@@ -8,7 +8,6 @@ import EcranAccueil from '../screens/EcranAccueil';
 import EcranBibliotheque from '../screens/EcranBibliotheque';
 import EcranEspacePosteur from '../screens/EcranEspacePosteur';
 import EcranLecteurDocument from '../screens/EcranLecteurDocument';
-import PdfViewerScreen from '../screens/PdfViewerScreen';
 import EcranPolitiqueConfidentialite from '../screens/EcranPolitiqueConfidentialite';
 import EcranLienPartage from '../screens/EcranLienPartage';
 import { useApp } from '../store/ContexteApp';
@@ -29,14 +28,6 @@ export type RootStackParamList = {
     document: Document;
     onUnlock?: (id: string) => void;
     depuisLienPartage?: boolean;
-  };
-  PdfViewer: {
-    titre: string;
-    filePath: string;
-    estDebloque: boolean;
-    limiteApercuPages?: number;
-    limiteApercuType?: 'page' | 'pourcentage';
-    limiteApercuValeur?: number;
   };
 };
 
@@ -239,7 +230,6 @@ export default function NavigateurApp() {
       <Stack.Screen name="ShortShareDocument" component={EcranLienPartage} />
       <Stack.Screen name="ShareDocument" component={EcranLienPartage} />
       <Stack.Screen name="DocumentViewer" component={EcranLecteurDocument} />
-      <Stack.Screen name="PdfViewer" component={PdfViewerScreen} />
     </Stack.Navigator>
   );
 }
