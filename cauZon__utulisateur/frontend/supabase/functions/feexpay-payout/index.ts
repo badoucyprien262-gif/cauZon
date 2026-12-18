@@ -14,10 +14,25 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.0";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
-const FEEXPAY_SECRET_KEY = Deno.env.get("FEEXPAY_SECRET_KEY") || "";
-const FEEXPAY_PAYOUT_URL = Deno.env.get("FEEXPAY_PAYOUT_URL") || "";
+const FEEXPAY_SECRET_KEY = (Deno.env.get("FEEXPAY_SECRET_KEY") || "").trim();
+const FEEXPAY_SHOP_ID = (Deno.env.get("FEEXPAY_SHOP_ID") || "").trim();
+const ENV_PAYOUT_URL = (Deno.env.get("FEEXPAY_PAYOUT_URL") || "").trim().replace(/\/+$/, "");
 const ENV_PAYMENT_MODE = (Deno.env.get("CAUZON_PAYMENT_MODE") || "").trim().toLowerCase();
 const LEGACY_FEEXPAY_MODE = (Deno.env.get("FEEXPAY_MODE") || "live").trim().toLowerCase();
+
+const DEFAULT_SANDBOX_PAYOUT_BASE_URL = "https://sandbox-api.feexpay.me/api/payouts/public";
+const PAYOUT_MOTIF_MAX_30 = "Retrait gains posteur cauZon"; // 28 caractères (<= 30 requis par FeexPay MTN/Moov)
+
+const OPERATEUR_CANAL_FEEXPAY: Record<string, string> = {
+  WAVE_CI: "wave_ci",
+  MTN_CI: "mtn_ci",
+  ORANGE_CI: "orange_ci",
+  MOOV_CI: "moov_ci",
+  ORANGE_SN: "orange_sn",
+  WAVE_SN: "wave_sn",
+  MTN_BJ: "mtn_bj",
+  MOOV_BJ: "moov_bj",
+};
 
 const admin = createClient(SUPABASE_URL, SERVICE_KEY);
 
@@ -75,6 +90,20 @@ async function resolvePaymentMode(): Promise<PaymentMode> {
     }
   } catch (_) {}
   return LEGACY_FEEXPAY_MODE === "sandbox" ? "sandbox" : "live";
+}
+
+function resolvePayoutEndpoint(mode: PaymentMode, operateur: string): string | null {
+  const canal = OPERATEUR_CANAL_FEEXPAY[operateur] || operateur.toLowerCase();
+  if (ENV_PAYOUT_URL) {
+    if (ENV_PAYOUT_URL.includes("{operator}") || ENV_PAYOUT_URL.includes("{channel}")) {
+      return ENV_PAYOUT_URL.replace(/\{operator\}|\{channel\}/g, canal);
+    }
+    return ENV_PAYOUT_URL;
+  }
+  if (mode === "sandbox") {
+    return `${DEFAULT_SANDBOX_PAYOUT_BASE_URL}/${canal}`;
+  }
+  return null;
 }
 
 serve(async (req: Request) => {
@@ -136,7 +165,13 @@ serve(async (req: Request) => {
       return json({ success: false, code: "TELEPHONE", message: "Numéro Mobile Money invalide." }, 400);
     }
 
-    if (!FEEXPAY_PAYOUT_URL || !FEEXPAY_SECRET_KEY) {
+    const payoutUrl = resolvePayoutEndpoint(paymentMode, operateur);
+    if (!payoutUrl || !FEEXPAY_SECRET_KEY || !FEEXPAY_SHOP_ID) {
+      const missing: string[] = [];
+      if (!FEEXPAY_SECRET_KEY) missing.push("FEEXPAY_SECRET_KEY");
+      if (!FEEXPAY_SHOP_ID) missing.push("FEEXPAY_SHOP_ID");
+      if (!payoutUrl) missing.push("FEEXPAY_PAYOUT_URL");
+      console.error(`🛑 [feexpay-payout] Secret(s) manquant(s) en mode ${paymentMode} : ${missing.join(", ")}`);
       return json(
         {
           success: false,
@@ -175,7 +210,7 @@ serve(async (req: Request) => {
     let motif: string | null = null;
 
     try {
-      const res = await fetch(FEEXPAY_PAYOUT_URL, {
+      const res = await fetch(payoutUrl, {
         method: "POST",
         headers: {
           "Authorization": `Bearer ${FEEXPAY_SECRET_KEY}`,
@@ -183,11 +218,14 @@ serve(async (req: Request) => {
           "Idempotency-Key": idempotencyKey,
         },
         body: JSON.stringify({
+          shop: FEEXPAY_SHOP_ID,
           amount: montant,
           phoneNumber: telephone,
           operator: operateur,
           reference: dem.demande_id,
-          description: "Retrait gains posteur cauZon",
+          callback_info: dem.demande_id,
+          motif: PAYOUT_MOTIF_MAX_30,
+          description: PAYOUT_MOTIF_MAX_30,
         }),
       });
 

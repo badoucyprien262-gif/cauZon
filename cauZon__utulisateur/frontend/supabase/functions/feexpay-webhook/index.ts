@@ -9,18 +9,59 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.0";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
-const FEEXPAY_SECRET_KEY = Deno.env.get("FEEXPAY_SECRET_KEY") || "";
-const FEEXPAY_WEBHOOK_SECRET = Deno.env.get("FEEXPAY_WEBHOOK_SECRET") || "";
-const FEEXPAY_STATUS_BASE_URL =
-  Deno.env.get("FEEXPAY_STATUS_BASE_URL") || "https://api.feexpay.me/api/transactions/status";
+const FEEXPAY_SECRET_KEY = (Deno.env.get("FEEXPAY_SECRET_KEY") || "").trim();
+const FEEXPAY_WEBHOOK_SECRET = (Deno.env.get("FEEXPAY_WEBHOOK_SECRET") || "").trim();
+const ENV_PAYMENT_MODE = (Deno.env.get("CAUZON_PAYMENT_MODE") || "").trim().toLowerCase();
+const LEGACY_FEEXPAY_MODE = (Deno.env.get("FEEXPAY_MODE") || "live").trim().toLowerCase();
+const ENV_STATUS_BASE_URL = (Deno.env.get("FEEXPAY_STATUS_BASE_URL") || "").trim().replace(/\/+$/, "");
+
+const DEFAULT_SANDBOX_STATUS_BASE_URL =
+  "https://sandbox-api.feexpay.me/api/transactions/public/single/status";
+const DEFAULT_LIVE_STATUS_BASE_URL =
+  "https://api.feexpay.me/api/transactions/status";
 
 const supabaseAdmin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-feexpay-signature",
+  "Access-Control-Allow-Headers":
+    "authorization, x-client-info, apikey, content-type, x-feexpay-signature, x-feexpay-timestamp, x-feexpay-delivery-id, x-feexpay-event",
 };
+
+type PaymentMode = "sandbox" | "live";
+
+async function resolvePaymentMode(): Promise<PaymentMode> {
+  if (ENV_PAYMENT_MODE === "live") {
+    return "live";
+  }
+  if (ENV_PAYMENT_MODE === "sandbox" || ENV_PAYMENT_MODE === "virtual_test") {
+    return "sandbox";
+  }
+  try {
+    const { data } = await supabaseAdmin
+      .from("settings")
+      .select("value")
+      .eq("key", "payment_mode_config")
+      .maybeSingle();
+
+    const dbMode = String((data?.value as Record<string, unknown> | null)?.mode || "")
+      .trim()
+      .toLowerCase();
+    if (dbMode === "live") {
+      return "live";
+    }
+    if (dbMode === "sandbox" || dbMode === "virtual_test") {
+      return "sandbox";
+    }
+  } catch (_) {}
+  return LEGACY_FEEXPAY_MODE === "sandbox" ? "sandbox" : "live";
+}
+
+function resolveStatusBaseUrl(mode: PaymentMode): string {
+  if (ENV_STATUS_BASE_URL) return ENV_STATUS_BASE_URL;
+  return mode === "sandbox" ? DEFAULT_SANDBOX_STATUS_BASE_URL : DEFAULT_LIVE_STATUS_BASE_URL;
+}
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {
@@ -43,19 +84,74 @@ function timingSafeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
-async function verifierSignatureHmac(rawBody: string, signatureHeader: string): Promise<boolean> {
-  if (!FEEXPAY_WEBHOOK_SECRET) return true;
-  if (!signatureHeader) return false;
-  const cleanSig = signatureHeader.replace(/^sha256=/i, "").trim().toLowerCase();
+async function computeHmacSha256Hex(secret: string, payload: string): Promise<string> {
   const key = await crypto.subtle.importKey(
     "raw",
-    new TextEncoder().encode(FEEXPAY_WEBHOOK_SECRET),
+    new TextEncoder().encode(secret),
     { name: "HMAC", hash: "SHA-256" },
     false,
     ["sign"]
   );
-  const mac = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(rawBody));
-  return timingSafeEqual(toHex(mac), cleanSig);
+  const mac = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(payload));
+  return toHex(mac);
+}
+
+/**
+ * Vérifie la signature HMAC-SHA256 FeexPay :
+ *   1. Format officiel versionné : `x-feexpay-signature: v1=<hex>` (peut contenir plusieurs paires séparées par `,` ou espace)
+ *      calculé sur `${x-feexpay-timestamp}.${x-feexpay-delivery-id}.${rawBody}`.
+ *   2. Format historique simple : `sha256=<hex>` ou `<hex>` calculé directement sur `rawBody`.
+ */
+async function verifierSignatureHmac(
+  rawBody: string,
+  signatureHeader: string,
+  timestampHeader: string,
+  deliveryIdHeader: string
+): Promise<boolean> {
+  if (!FEEXPAY_WEBHOOK_SECRET) return true;
+  if (!signatureHeader) return false;
+
+  const tokens = signatureHeader
+    .split(/[\s,]+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+
+  const v1Sigs: string[] = [];
+  const legacySigs: string[] = [];
+
+  for (const tok of tokens) {
+    if (/^v1=/i.test(tok)) {
+      v1Sigs.push(tok.replace(/^v1=/i, "").trim().toLowerCase());
+    } else if (/^sha256=/i.test(tok)) {
+      legacySigs.push(tok.replace(/^sha256=/i, "").trim().toLowerCase());
+    } else if (/^[0-9a-f]{64}$/i.test(tok)) {
+      const hex = tok.toLowerCase();
+      v1Sigs.push(hex);
+      legacySigs.push(hex);
+    }
+  }
+
+  // 1. Format officiel FeexPay : {timestamp}.{deliveryId}.{rawBody}
+  if (timestampHeader && deliveryIdHeader && v1Sigs.length > 0) {
+    const expectedV1 = await computeHmacSha256Hex(
+      FEEXPAY_WEBHOOK_SECRET,
+      `${timestampHeader}.${deliveryIdHeader}.${rawBody}`
+    );
+    if (v1Sigs.some((sig) => timingSafeEqual(expectedV1, sig))) {
+      return true;
+    }
+  }
+
+  // 2. Format simple historique : rawBody
+  const allLegacyCandidates = legacySigs.length > 0 ? legacySigs : v1Sigs;
+  if (allLegacyCandidates.length > 0) {
+    const expectedRaw = await computeHmacSha256Hex(FEEXPAY_WEBHOOK_SECRET, rawBody);
+    if (allLegacyCandidates.some((sig) => timingSafeEqual(expectedRaw, sig))) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 const STATUTS_SUCCES = new Set(["SUCCESS", "SUCCESSFUL", "APPROVED"]);
@@ -94,9 +190,11 @@ serve(async (req: Request) => {
 
     const rawBody = await req.text();
 
-    // 1. Vérification signature HMAC si secret configuré
-    const sigHeader = req.headers.get("x-feexpay-signature") || "";
-    const sigOk = await verifierSignatureHmac(rawBody, sigHeader);
+    // 1. Vérification signature HMAC si secret configuré (support v1= officiel + sha256= historique)
+    const sigHeader = (req.headers.get("x-feexpay-signature") || "").trim();
+    const tsHeader = (req.headers.get("x-feexpay-timestamp") || "").trim();
+    const deliveryIdHeader = (req.headers.get("x-feexpay-delivery-id") || "").trim();
+    const sigOk = await verifierSignatureHmac(rawBody, sigHeader, tsHeader, deliveryIdHeader);
     if (!sigOk) {
       return json({ error: "Signature invalide." }, 401);
     }
@@ -174,8 +272,10 @@ serve(async (req: Request) => {
       return json({ success: true, ignored: true, statut: statusRaw });
     }
 
-    // 3. Vérification obligatoire serveur-à-serveur auprès de l'API FeexPay
-    const verifyRes = await fetch(`${FEEXPAY_STATUS_BASE_URL}/${encodeURIComponent(reference)}`, {
+    // 3. Vérification obligatoire serveur-à-serveur auprès de l'API FeexPay (sandbox ou live)
+    const paymentMode = await resolvePaymentMode();
+    const statusBaseUrl = resolveStatusBaseUrl(paymentMode);
+    const verifyRes = await fetch(`${statusBaseUrl}/${encodeURIComponent(reference)}`, {
       method: "GET",
       headers: {
         "Authorization": `Bearer ${FEEXPAY_SECRET_KEY}`,
@@ -184,6 +284,9 @@ serve(async (req: Request) => {
     });
 
     if (!verifyRes.ok) {
+      console.warn(
+        `⚠️ [feexpay-webhook] Échec vérification statut (${paymentMode}) HTTP ${verifyRes.status} sur ${statusBaseUrl}`
+      );
       return json({ error: "Impossible de confirmer le paiement pour l'instant." }, 502);
     }
 

@@ -13,14 +13,17 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.0";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
-const FEEXPAY_SECRET_KEY = Deno.env.get("FEEXPAY_SECRET_KEY") || "";
-const FEEXPAY_SHOP_ID = Deno.env.get("FEEXPAY_SHOP_ID") || "";
+const FEEXPAY_SECRET_KEY = (Deno.env.get("FEEXPAY_SECRET_KEY") || "").trim();
+const FEEXPAY_SHOP_ID = (Deno.env.get("FEEXPAY_SHOP_ID") || "").trim();
 const ENV_PAYMENT_MODE = (Deno.env.get("CAUZON_PAYMENT_MODE") || "").trim().toLowerCase();
 const LEGACY_FEEXPAY_MODE = (Deno.env.get("FEEXPAY_MODE") || "live").trim().toLowerCase();
-const FEEXPAY_REQUEST_PAY_URL =
-  Deno.env.get("FEEXPAY_REQUEST_PAY_URL") ||
+const ENV_REQUEST_PAY_URL = (Deno.env.get("FEEXPAY_REQUEST_PAY_URL") || "").trim();
+const APP_BASE_URL = (Deno.env.get("APP_BASE_URL") || "https://app.cauzon.ci").trim().replace(/\/+$/, "");
+
+const DEFAULT_SANDBOX_REQUEST_PAY_URL =
+  "https://sandbox-api.feexpay.me/api/transactions/public/requesttopay/init";
+const DEFAULT_LIVE_REQUEST_PAY_URL =
   "https://api.feexpay.me/api/transactions/public/requesttopay/integration";
-const APP_BASE_URL = Deno.env.get("APP_BASE_URL") || "https://app.cauzon.ci";
 
 const supabaseAdmin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
 
@@ -117,6 +120,11 @@ async function resolvePaymentMode(): Promise<PaymentMode> {
   return LEGACY_FEEXPAY_MODE === "sandbox" ? "sandbox" : "live";
 }
 
+function resolveRequestPayUrl(mode: PaymentMode): string {
+  if (ENV_REQUEST_PAY_URL) return ENV_REQUEST_PAY_URL;
+  return mode === "sandbox" ? DEFAULT_SANDBOX_REQUEST_PAY_URL : DEFAULT_LIVE_REQUEST_PAY_URL;
+}
+
 serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "POST") return json({ success: false, message: "Requête non autorisée." }, 405);
@@ -188,6 +196,10 @@ serve(async (req: Request) => {
     }
 
     if (!FEEXPAY_SECRET_KEY || !FEEXPAY_SHOP_ID) {
+      const missing: string[] = [];
+      if (!FEEXPAY_SECRET_KEY) missing.push("FEEXPAY_SECRET_KEY");
+      if (!FEEXPAY_SHOP_ID) missing.push("FEEXPAY_SHOP_ID");
+      console.error(`🛑 [feexpay-init-payment] Secret(s) manquant(s) en mode ${paymentMode} : ${missing.join(", ")}`);
       return json(
         {
           success: false,
@@ -457,8 +469,9 @@ serve(async (req: Request) => {
     let feexpayReference: string | null = null;
 
     if (phone.length >= 8 && operateur !== "WEB" && operateur !== "CARD") {
+      const requestPayUrl = resolveRequestPayUrl(paymentMode);
       try {
-        const apiRes = await fetch(FEEXPAY_REQUEST_PAY_URL, {
+        const apiRes = await fetch(requestPayUrl, {
           method: "POST",
           headers: {
             "Authorization": `Bearer ${FEEXPAY_SECRET_KEY}`,
@@ -491,6 +504,10 @@ serve(async (req: Request) => {
               .update({ feexpay_reference: feexpayReference, updated_at: new Date().toISOString() })
               .eq("id", intent.id);
           }
+        } else {
+          console.warn(
+            `⚠️ [feexpay-init-payment] API FeexPay (${paymentMode}) HTTP ${apiRes.status} sur ${requestPayUrl}`
+          );
         }
       } catch (errApi) {
         console.warn("[feexpay-init-payment] Repli page de paiement suite erreur réseau :", errApi);
