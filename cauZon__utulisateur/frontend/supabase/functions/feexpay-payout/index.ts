@@ -6,10 +6,7 @@
 //   - Montant libre partiel ou total : 5 000 FCFA <= montant <= solde_retirable
 //   - Débit atomique + idempotent sous verrou FOR UPDATE via demander_retrait_posteur
 //   - Numéro Mobile Money utilisé uniquement en RAM, jamais écrit en base ni loggué
-//   - Mode CAUZON_PAYMENT_MODE='virtual_test' (priorité env > settings > 'live') :
-//       * Exécute les mêmes RPC réelles (demander_retrait_posteur + finaliser_retrait_posteur)
-//       * Téléphone '00000000' ou simulateFailure=true -> teste l'échec + re-crédit auto
-//       * Sinon -> virement virtuel validé avec référence VIRT_PAYOUT_...
+//   - Mode CAUZON_PAYMENT_MODE='sandbox' | 'live' (flux standard FeexPay)
 // ==============================================================================
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
@@ -20,6 +17,7 @@ const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
 const FEEXPAY_SECRET_KEY = Deno.env.get("FEEXPAY_SECRET_KEY") || "";
 const FEEXPAY_PAYOUT_URL = Deno.env.get("FEEXPAY_PAYOUT_URL") || "";
 const ENV_PAYMENT_MODE = (Deno.env.get("CAUZON_PAYMENT_MODE") || "").trim().toLowerCase();
+const LEGACY_FEEXPAY_MODE = (Deno.env.get("FEEXPAY_MODE") || "live").trim().toLowerCase();
 
 const admin = createClient(SUPABASE_URL, SERVICE_KEY);
 
@@ -35,7 +33,7 @@ const json = (body: unknown, status = 200) =>
     headers: { ...CORS, "Content-Type": "application/json" },
   });
 
-type PaymentMode = "virtual_test" | "sandbox" | "live";
+type PaymentMode = "sandbox" | "live";
 
 const OPERATEURS = new Set([
   "WAVE_CI",
@@ -51,15 +49,13 @@ const OPERATEURS = new Set([
 const STATUTS_VALIDE = new Set(["SUCCESS", "SUCCESSFUL", "APPROVED", "COMPLETED"]);
 const STATUTS_EN_COURS = new Set(["PENDING", "PROCESSING", "INITIATED"]);
 
-function randomHex(byteCount: number): string {
-  const bytes = new Uint8Array(byteCount);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-}
-
 async function resolvePaymentMode(): Promise<PaymentMode> {
-  if (ENV_PAYMENT_MODE === "live" || ENV_PAYMENT_MODE === "sandbox" || ENV_PAYMENT_MODE === "virtual_test") {
-    return ENV_PAYMENT_MODE;
+  if (ENV_PAYMENT_MODE === "live") {
+    return "live";
+  }
+  if (ENV_PAYMENT_MODE === "sandbox" || ENV_PAYMENT_MODE === "virtual_test") {
+    // Sécurité : une ancienne valeur de test bascule toujours sur sandbox (jamais live)
+    return "sandbox";
   }
   try {
     const { data } = await admin
@@ -71,11 +67,14 @@ async function resolvePaymentMode(): Promise<PaymentMode> {
     const dbMode = String((data?.value as Record<string, unknown> | null)?.mode || "")
       .trim()
       .toLowerCase();
-    if (dbMode === "virtual_test" || dbMode === "sandbox" || dbMode === "live") {
-      return dbMode;
+    if (dbMode === "live") {
+      return "live";
+    }
+    if (dbMode === "sandbox" || dbMode === "virtual_test") {
+      return "sandbox";
     }
   } catch (_) {}
-  return "live";
+  return LEGACY_FEEXPAY_MODE === "sandbox" ? "sandbox" : "live";
 }
 
 serve(async (req: Request) => {
@@ -137,7 +136,7 @@ serve(async (req: Request) => {
       return json({ success: false, code: "TELEPHONE", message: "Numéro Mobile Money invalide." }, 400);
     }
 
-    if (paymentMode !== "virtual_test" && (!FEEXPAY_PAYOUT_URL || !FEEXPAY_SECRET_KEY)) {
+    if (!FEEXPAY_PAYOUT_URL || !FEEXPAY_SECRET_KEY) {
       return json(
         {
           success: false,
@@ -170,56 +169,43 @@ serve(async (req: Request) => {
       });
     }
 
-    // 4. Exécution du virement (mode test virtuel OU partenaire de paiement réel)
+    // 4. Exécution du virement via le partenaire de paiement FeexPay (sandbox ou live)
     let etat: "valide" | "en_traitement" | "rejete" = "rejete";
     let reference: string | null = null;
     let motif: string | null = null;
 
-    if (paymentMode === "virtual_test") {
-      const digitsOnly = telephone.replace(/\D/g, "");
-      const simulerEchec = digitsOnly === "00000000" || body.simulateFailure === true;
+    try {
+      const res = await fetch(FEEXPAY_PAYOUT_URL, {
+        method: "POST",
+        headers: {
+          "Authorization": `Bearer ${FEEXPAY_SECRET_KEY}`,
+          "Content-Type": "application/json",
+          "Idempotency-Key": idempotencyKey,
+        },
+        body: JSON.stringify({
+          amount: montant,
+          phoneNumber: telephone,
+          operator: operateur,
+          reference: dem.demande_id,
+          description: "Retrait gains posteur cauZon",
+        }),
+      });
 
-      if (simulerEchec) {
-        etat = "rejete";
-        motif = "Échec simulé (mode test virtuel)";
-      } else {
+      const payload = await res.json().catch(() => ({}));
+      const statut = String(payload?.status || payload?.data?.status || "").toUpperCase().trim();
+      reference = payload?.reference || payload?.data?.reference || null;
+
+      if (res.ok && STATUTS_VALIDE.has(statut)) {
         etat = "valide";
-        reference = `VIRT_PAYOUT_${Date.now()}_${randomHex(4)}`;
-      }
-    } else {
-      try {
-        const res = await fetch(FEEXPAY_PAYOUT_URL, {
-          method: "POST",
-          headers: {
-            "Authorization": `Bearer ${FEEXPAY_SECRET_KEY}`,
-            "Content-Type": "application/json",
-            "Idempotency-Key": idempotencyKey,
-          },
-          body: JSON.stringify({
-            amount: montant,
-            phoneNumber: telephone,
-            operator: operateur,
-            reference: dem.demande_id,
-            description: "Retrait gains posteur cauZon",
-          }),
-        });
-
-        const payload = await res.json().catch(() => ({}));
-        const statut = String(payload?.status || payload?.data?.status || "").toUpperCase().trim();
-        reference = payload?.reference || payload?.data?.reference || null;
-
-        if (res.ok && STATUTS_VALIDE.has(statut)) {
-          etat = "valide";
-        } else if (res.ok && STATUTS_EN_COURS.has(statut)) {
-          etat = "en_traitement";
-        } else {
-          etat = "rejete";
-          motif = `Virement refusé par l'opérateur (code ${res.status})`;
-        }
-      } catch (_) {
+      } else if (res.ok && STATUTS_EN_COURS.has(statut)) {
+        etat = "en_traitement";
+      } else {
         etat = "rejete";
-        motif = "Service de virement momentanément injoignable";
+        motif = `Virement refusé par l'opérateur (code ${res.status})`;
       }
+    } catch (_) {
+      etat = "rejete";
+      motif = "Service de virement momentanément injoignable";
     }
 
     // 5. Clôture atomique
@@ -257,10 +243,7 @@ serve(async (req: Request) => {
           mode: paymentMode,
           statut: "rejete",
           solde_retirable: fin?.solde_retirable,
-          message:
-            paymentMode === "virtual_test"
-              ? "Le virement a échoué (simulation test). Votre solde a été re-crédité intégralement."
-              : "Le virement a échoué. Votre solde a été re-crédité intégralement.",
+          message: "Le virement a échoué. Votre solde a été re-crédité intégralement.",
         },
         502
       );
@@ -274,10 +257,7 @@ serve(async (req: Request) => {
       montant_retire: dem.montant_retire,
       solde_retirable: fin?.solde_retirable ?? dem.nouveau_solde_retirable,
       reference_payout: reference,
-      message:
-        paymentMode === "virtual_test"
-          ? `${montant.toLocaleString("fr-FR")} FCFA envoyés avec succès (mode test virtuel).`
-          : `${montant.toLocaleString("fr-FR")} FCFA envoyés avec succès sur votre compte Mobile Money.`,
+      message: `${montant.toLocaleString("fr-FR")} FCFA envoyés avec succès sur votre compte Mobile Money.`,
     });
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : "Erreur interne";

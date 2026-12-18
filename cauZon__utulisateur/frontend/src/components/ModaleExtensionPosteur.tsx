@@ -19,8 +19,6 @@ import {
   initierPaiementFeexPay,
   attendreConfirmationPaiement,
   verifierStatutPaiementIntent,
-  confirmerPaiementVirtuel,
-  refuserPaiementVirtuel,
   FeexPayOperateur,
 } from '../services/payment/feexpay';
 import { verifierEligibiliteAchat } from '../services/servicePaiement';
@@ -47,7 +45,7 @@ export default function ModaleExtensionPosteur({ visible, quotaActuelMo, onClose
   const { couleurs, utilisateur, estConnecteGoogle, afficherToast } = useApp();
   const styles = getStyles(couleurs);
 
-  const [etape, setEtape] = useState<'offre' | 'operateur' | 'checkout' | 'virtual_checkout' | 'erreur_reseau'>('offre');
+  const [etape, setEtape] = useState<'offre' | 'operateur' | 'checkout' | 'erreur_reseau'>('offre');
   const [messageErreurReseau, setMessageErreurReseau] = useState('');
   const [dernierOperateur, setDernierOperateur] = useState<FeexPayOperateur>('WEB');
   const [modaleConnexionVisible, setModaleConnexionVisible] = useState(false);
@@ -99,9 +97,7 @@ export default function ModaleExtensionPosteur({ visible, quotaActuelMo, onClose
     });
     setTelephone('');
 
-    const estModeVirtuel = res.mode === 'virtual_test';
-
-    if (!res.success || !res.intent_id || (!estModeVirtuel && !res.checkout_url)) {
+    if (!res.success || !res.intent_id || !res.checkout_url) {
       setChargement(false);
       if (res.code === 'NETWORK_OFFLINE') {
         setMessageErreurReseau(res.message || 'Connexion insuffisante pour finaliser le paiement.');
@@ -113,15 +109,7 @@ export default function ModaleExtensionPosteur({ visible, quotaActuelMo, onClose
     }
 
     setIntentId(res.intent_id);
-
-    if (estModeVirtuel) {
-      setCheckoutUrl(null);
-      setEtape('virtual_checkout');
-      setChargement(false);
-      return;
-    }
-
-    setCheckoutUrl(res.checkout_url || null);
+    setCheckoutUrl(res.checkout_url);
     setEtape('checkout');
     setChargement(false);
 
@@ -149,38 +137,6 @@ export default function ModaleExtensionPosteur({ visible, quotaActuelMo, onClose
       afficherToast(statut.message, 'Paiement non validé', 'erreur');
       setEtape('operateur');
     }
-  };
-
-  const validerVirtuel = async () => {
-    if (!intentId || chargement) return;
-    setChargement(true);
-    const res = await confirmerPaiementVirtuel(intentId);
-    setChargement(false);
-
-    if (res.success && res.confirmed) {
-      afficherToast(
-        `Votre espace posteur passe à ${quotaActuelMo + EXTENSION_POSTEUR_MO} Mo !`,
-        'Extension validée 🚀',
-        'succes'
-      );
-      onPaiementTermine();
-      fermer();
-    } else if (res.statut === 'network_error') {
-      setMessageErreurReseau(res.message);
-      setEtape('erreur_reseau');
-    } else {
-      afficherToast(res.message, 'Paiement non validé', 'erreur');
-    }
-  };
-
-  const simulerRefus = async () => {
-    if (!intentId || chargement) return;
-    setChargement(true);
-    const res = await refuserPaiementVirtuel(intentId);
-    setChargement(false);
-    setIntentId(null);
-    afficherToast(res.message, 'Paiement refusé', 'erreur');
-    setEtape('operateur');
   };
 
   const verifierManuellement = async () => {
@@ -214,8 +170,6 @@ export default function ModaleExtensionPosteur({ visible, quotaActuelMo, onClose
               <Text style={styles.title}>
                 {etape === 'erreur_reseau'
                   ? 'Connexion insuffisante'
-                  : etape === 'virtual_checkout'
-                  ? 'Validation virtuelle (Test)'
                   : etape === 'checkout'
                   ? 'Validation du paiement'
                   : etape === 'operateur'
@@ -241,41 +195,6 @@ export default function ModaleExtensionPosteur({ visible, quotaActuelMo, onClose
                   disabled={chargement}
                 >
                   {chargement ? <ActivityIndicator color="#FFFFFF" /> : <Text style={styles.payTxt}>Réessayer</Text>}
-                </TouchableOpacity>
-              </View>
-            ) : etape === 'virtual_checkout' ? (
-              <View style={styles.waitBox}>
-                <View style={styles.virtualBadge}>
-                  <Ionicons name="flask-outline" size={14} color="#B45309" />
-                  <Text style={styles.virtualBadgeTxt}>MODE TEST VIRTUEL · AUCUN DÉBIT RÉEL</Text>
-                </View>
-                <Text style={styles.virtualAmount}>
-                  {PRIX_EXTENSION_POSTEUR_FCFA.toLocaleString('fr-FR')} FCFA
-                </Text>
-                <Text style={styles.waitDesc}>
-                  Extension Espace Posteur (+{EXTENSION_POSTEUR_MO} Mo, total {quotaActuelMo + EXTENSION_POSTEUR_MO} Mo) · Opérateur : {dernierOperateur}
-                </Text>
-                <TouchableOpacity
-                  style={[styles.payBtn, { width: '100%', backgroundColor: '#10B981', gap: 8 }]}
-                  onPress={validerVirtuel}
-                  disabled={chargement}
-                >
-                  {chargement ? (
-                    <ActivityIndicator color="#FFFFFF" />
-                  ) : (
-                    <>
-                      <Ionicons name="checkmark-circle" size={18} color="#FFFFFF" />
-                      <Text style={styles.payTxt}>Confirmer le paiement virtuel</Text>
-                    </>
-                  )}
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[styles.dangerBtn, { width: '100%' }]}
-                  onPress={simulerRefus}
-                  disabled={chargement}
-                >
-                  <Ionicons name="close-circle-outline" size={18} color="#DC2626" />
-                  <Text style={styles.dangerBtnTxt}>Simuler un refus / échec</Text>
                 </TouchableOpacity>
               </View>
             ) : etape === 'checkout' && checkoutUrl ? (
@@ -397,11 +316,6 @@ const getStyles = (c: any) =>
     prix: { fontSize: 16, fontWeight: '900', color: '#10B981' },
     payBtn: { flexDirection: 'row', backgroundColor: c.primaire, borderRadius: 16, paddingVertical: 14, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16 },
     payTxt: { color: '#FFFFFF', fontWeight: '800', fontSize: 14 },
-    dangerBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 12, borderRadius: 14, borderWidth: 1.5, borderColor: 'rgba(220,38,38,0.45)', backgroundColor: 'rgba(220,38,38,0.08)' },
-    dangerBtnTxt: { color: '#DC2626', fontSize: 13.5, fontWeight: '800' },
-    virtualBadge: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 5, borderRadius: 20, backgroundColor: 'rgba(245,158,11,0.16)', borderWidth: 1, borderColor: 'rgba(245,158,11,0.45)' },
-    virtualBadgeTxt: { fontSize: 11, fontWeight: '800', color: '#B45309', letterSpacing: 0.3 },
-    virtualAmount: { fontSize: 28, fontWeight: '900', color: c.texte },
     secure: { marginTop: 14, fontSize: 11, textAlign: 'center', color: c.texteSecondaire },
     waitBox: { alignItems: 'center', paddingVertical: 16, gap: 12 },
     waitTitle: { fontSize: 15, fontWeight: '800', color: c.texte },

@@ -31,7 +31,6 @@ import ToastNotification from './ToastNotification';
 import { supabase } from '../lib/supabase';
 import { getDeviceId } from '../services/serviceDocument';
 import { listerAppareilsUtilisateur } from '../services/serviceAuth';
-import { obtenirModePaiementServeur, executerOutilTestVirtuel } from '../services/payment/feexpay';
 import type { UserDevice } from '../types';
 import {
   verifierStatutPermissionsNotifications,
@@ -125,8 +124,6 @@ export default function ModaleParametres({ visible, onClose }: SettingsModalProp
   const [revocationsRemaining7d, setRevocationsRemaining7d] = useState<number>(2);
   const [revocationsLimit7d, setRevocationsLimit7d] = useState<number>(2);
   const [nextRevocationDateIso, setNextRevocationDateIso] = useState<string | null>(null);
-  const [modeTestVirtuel, setModeTestVirtuel] = useState<boolean>(false);
-  const [actionTestEnCours, setActionTestEnCours] = useState<boolean>(false);
 
   const afficherToast = (message: string, titre?: string, type: 'success' | 'info' | 'error' | 'succes' | 'erreur' = 'success') => {
     afficherToastGlobal({
@@ -200,9 +197,6 @@ export default function ModaleParametres({ visible, onClose }: SettingsModalProp
       setCooldownAppareilMsg(null);
       chargerHistoriqueFeedbacks();
       chargerAppareils();
-      obtenirModePaiementServeur()
-        .then((res) => setModeTestVirtuel(res.testToolsEnabled))
-        .catch(() => setModeTestVirtuel(false));
 
       // Vérification discrète du statut des notifications
       verifierStatutPermissionsNotifications().then(async ({ granted }) => {
@@ -1094,69 +1088,6 @@ export default function ModaleParametres({ visible, onClose }: SettingsModalProp
                         );
                       })
                     )}
-                  </View>
-                )}
-
-                {/* 🧪 Outils de test (visibles UNIQUEMENT lorsque le serveur est en mode virtual_test) */}
-                {estConnecteGoogle && modeTestVirtuel && (
-                  <View
-                    style={{
-                      marginTop: 12,
-                      padding: 14,
-                      borderRadius: 14,
-                      backgroundColor: 'rgba(245, 158, 11, 0.1)',
-                      borderWidth: 1.2,
-                      borderColor: 'rgba(217, 119, 6, 0.45)',
-                      gap: 10,
-                    }}
-                  >
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                      <Ionicons name="flask-outline" size={17} color="#B45309" />
-                      <Text style={{ fontSize: 13, fontWeight: '800', color: '#B45309' }}>
-                        Outils de test (Mode Virtuel)
-                      </Text>
-                    </View>
-                    <Text style={{ fontSize: 11.5, color: couleurs.texteSecondaire, lineHeight: 16 }}>
-                      Actif uniquement en environnement de test virtuel. Permet de vérifier le verrouillage des documents VIP à l'expiration sans attendre 30 jours.
-                    </Text>
-                    <TouchableOpacity
-                      disabled={actionTestEnCours}
-                      onPress={async () => {
-                        if (actionTestEnCours) return;
-                        setActionTestEnCours(true);
-                        const res = await executerOutilTestVirtuel('test_expire_vip');
-                        if (res.success) {
-                          await rafraichirDroitsUtilisateur();
-                        }
-                        setActionTestEnCours(false);
-                        afficherToast(
-                          res.message,
-                          res.success ? 'Simulation VIP expiré 🧪' : 'Erreur',
-                          res.success ? 'succes' : 'erreur'
-                        );
-                      }}
-                      style={{
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        gap: 8,
-                        paddingVertical: 10,
-                        paddingHorizontal: 14,
-                        borderRadius: 10,
-                        backgroundColor: '#D97706',
-                      }}
-                    >
-                      {actionTestEnCours ? (
-                        <ActivityIndicator size="small" color="#FFFFFF" />
-                      ) : (
-                        <>
-                          <Ionicons name="time-outline" size={16} color="#FFFFFF" />
-                          <Text style={{ color: '#FFFFFF', fontSize: 12.5, fontWeight: '800' }}>
-                            Simuler l'expiration de mon Pass VIP
-                          </Text>
-                        </>
-                      )}
-                    </TouchableOpacity>
                   </View>
                 )}
               </View>

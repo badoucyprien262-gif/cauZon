@@ -33,7 +33,6 @@ import type { LotResultatPosteur } from '../types/resultatsExamens';
 import ModaleConfirmationCauzon from '../components/ModaleConfirmationCauzon';
 import ModaleConnexionRequise from '../components/ModaleConnexionRequise';
 import { televerserAvatarSecurise } from '../services/serviceAvatar';
-import { obtenirModePaiementServeur, executerOutilTestVirtuel } from '../services/payment/feexpay';
 import {
   mapperDbDocVersDocument,
   retirerDocumentDuCacheAccueil,
@@ -108,8 +107,6 @@ export default function EcranEspacePosteur() {
   const [avatarPerso, setAvatarPerso] = useState<string | null>(null);
   const [activationEnCours, setActivationEnCours] = useState(false);
   const [edition, setEdition] = useState(false);
-  const [modeTestVirtuel, setModeTestVirtuel] = useState(false);
-  const [creditTestEnCours, setCreditTestEnCours] = useState(false);
 
   const userId: string | undefined = utilisateur?.id;
   const wallet = espace?.wallet ?? null;
@@ -165,14 +162,6 @@ export default function EcranEspacePosteur() {
   useEffect(() => {
     charger();
   }, [charger]);
-
-  // N'appeler l'Edge Function mode paiement qu'une fois l'espace posteur confirmé actif
-  useEffect(() => {
-    if (!userId || !posteurActif) return;
-    obtenirModePaiementServeur()
-      .then((res) => setModeTestVirtuel(res.testToolsEnabled))
-      .catch(() => setModeTestVirtuel(false));
-  }, [userId, posteurActif]);
 
   // 📡 Temps réel : n'ouvrir le canal dédié qu'une fois le posteur actif (zéro WebSocket inutile sur compte neuf)
   const realtimeTimerRef = useRef<any>(null);
@@ -677,31 +666,6 @@ export default function EcranEspacePosteur() {
               </Text>
             </TouchableOpacity>
 
-            {modeTestVirtuel && (
-              <TouchableOpacity
-                style={styles.boutonTestVirtuel}
-                disabled={creditTestEnCours}
-                onPress={async () => {
-                  if (creditTestEnCours) return;
-                  setCreditTestEnCours(true);
-                  const res = await executerOutilTestVirtuel('test_credit_poster_balance', 5000);
-                  setCreditTestEnCours(false);
-                  afficherToast(res.message, res.success ? 'Mode Test Virtuel 🧪' : 'Erreur', res.success ? 'succes' : 'erreur');
-                  if (res.success) charger(true);
-                }}
-                activeOpacity={0.85}
-              >
-                {creditTestEnCours ? (
-                  <ActivityIndicator size="small" color="#B45309" />
-                ) : (
-                  <>
-                    <Ionicons name="flask-outline" size={15} color="#B45309" />
-                    <Text style={styles.boutonTestVirtuelTxt}>+5 000 FCFA (Crédit test virtuel)</Text>
-                  </>
-                )}
-              </TouchableOpacity>
-            )}
-
             {/* ACCORDÉON HISTORIQUE FINANCIER & PREUVES COMPTABLES */}
             <TouchableOpacity
               style={styles.historiqueToggle}
@@ -1174,8 +1138,6 @@ const getStyles = (c: any) =>
     soldeInfoTxt: { fontSize: 12, fontWeight: '700', lineHeight: 17 },
     boutonRetrait: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 13, borderRadius: 14 },
     boutonRetraitTxt: { color: '#FFFFFF', fontSize: 13.5, fontWeight: '800' },
-    boutonTestVirtuel: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 10, borderRadius: 12, borderWidth: 1.2, borderColor: 'rgba(217,119,6,0.45)', backgroundColor: 'rgba(245,158,11,0.12)' },
-    boutonTestVirtuelTxt: { color: '#B45309', fontSize: 12.5, fontWeight: '800' },
     historiqueToggle: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: 10, borderTopWidth: 1, borderTopColor: c.bordure },
     historiqueToggleTxt: { fontSize: 12.5, fontWeight: '800', color: c.texte },
     historiqueListe: { gap: 8, marginTop: 4 },

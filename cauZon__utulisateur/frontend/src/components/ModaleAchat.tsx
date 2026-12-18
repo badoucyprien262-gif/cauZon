@@ -22,8 +22,6 @@ import {
   initierPaiementFeexPay,
   attendreConfirmationPaiement,
   verifierStatutPaiementIntent,
-  confirmerPaiementVirtuel,
-  refuserPaiementVirtuel,
   TARIFS_OFFICIELS_FCFA,
   FeexPayOperateur,
 } from '../services/payment/feexpay';
@@ -108,15 +106,13 @@ export default function ModaleAchat({
   );
 
   const [selectedOption, setSelectedOption] = useState<'single' | 'vip'>('single');
-  const [etape, setEtape] = useState<'choix' | 'operateur' | 'checkout' | 'virtual_checkout' | 'erreur_reseau'>('choix');
+  const [etape, setEtape] = useState<'choix' | 'operateur' | 'checkout' | 'erreur_reseau'>('choix');
   const [messageErreurReseau, setMessageErreurReseau] = useState<string>('');
   const [dernierOperateur, setDernierOperateur] = useState<FeexPayOperateur>('WEB');
   const [telephone, setTelephone] = useState('');
   const [chargement, setChargement] = useState(false);
   const [checkoutUrl, setCheckoutUrl] = useState<string | null>(null);
   const [intentId, setIntentId] = useState<string | null>(null);
-  const [montantServeur, setMontantServeur] = useState<number | null>(null);
-  const [descriptionVirtuelle, setDescriptionVirtuelle] = useState<string>('');
   const cancelWaitRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
@@ -128,8 +124,6 @@ export default function ModaleAchat({
       setTelephone('');
       setCheckoutUrl(null);
       setIntentId(null);
-      setMontantServeur(null);
-      setDescriptionVirtuelle('');
       setChargement(false);
       setMessageErreurReseau('');
     }
@@ -270,9 +264,7 @@ export default function ModaleAchat({
     });
     setTelephone('');
 
-    const estModeVirtuel = initRes.mode === 'virtual_test';
-
-    if (!initRes.success || !initRes.intent_id || (!estModeVirtuel && !initRes.checkout_url)) {
+    if (!initRes.success || !initRes.intent_id || !initRes.checkout_url) {
       setChargement(false);
       if (initRes.code === 'NETWORK_OFFLINE') {
         setMessageErreurReseau(
@@ -303,17 +295,7 @@ export default function ModaleAchat({
     }
 
     setIntentId(initRes.intent_id);
-    setMontantServeur(initRes.expected_amount ?? null);
-    setDescriptionVirtuelle(initRes.description || '');
-
-    if (estModeVirtuel) {
-      setCheckoutUrl(null);
-      setEtape('virtual_checkout');
-      setChargement(false);
-      return;
-    }
-
-    setCheckoutUrl(initRes.checkout_url || null);
+    setCheckoutUrl(initRes.checkout_url);
     setEtape('checkout');
     setChargement(false);
 
@@ -339,41 +321,6 @@ export default function ModaleAchat({
     }
   };
 
-  const validerPaiementVirtuel = async () => {
-    if (!intentId || chargement) return;
-    setChargement(true);
-    const res = await confirmerPaiementVirtuel(intentId);
-    setChargement(false);
-
-    if (res.success && res.confirmed) {
-      await rafraichirDroitsUtilisateur();
-      onSuccess(selectedOption === 'vip' ? 'vip' : 'permanent');
-      fermerProprement();
-    } else if (res.statut === 'network_error') {
-      setMessageErreurReseau(res.message);
-      setEtape('erreur_reseau');
-    } else if (
-      /retiré du catalogue|n'existe plus|n'est plus disponible/i.test(res.message || '')
-    ) {
-      purgerDocsIndisponiblesEtFermer(
-        isLotMode && documentsLot ? documentsLot.map((d) => d.id) : [documentId],
-        res.message
-      );
-    } else {
-      afficherToast(res.message, 'Paiement non validé', 'erreur');
-    }
-  };
-
-  const simulerRefusVirtuel = async () => {
-    if (!intentId || chargement) return;
-    setChargement(true);
-    const res = await refuserPaiementVirtuel(intentId);
-    setChargement(false);
-    setIntentId(null);
-    afficherToast(res.message, 'Paiement refusé', 'erreur');
-    setEtape('operateur');
-  };
-
   const verifierManuellement = async () => {
     if (!intentId) return;
     setChargement(true);
@@ -394,7 +341,6 @@ export default function ModaleAchat({
 
   const montantActuel =
     selectedOption === 'vip' ? TARIFS_OFFICIELS_FCFA.abonnement_vip : prixTotalActe;
-  const montantAfficheVirtuel = montantServeur ?? montantActuel;
 
   return (
     <>
@@ -406,8 +352,6 @@ export default function ModaleAchat({
                 <Text style={styles.title}>
                   {etape === 'erreur_reseau'
                     ? 'Connexion insuffisante'
-                    : etape === 'virtual_checkout'
-                    ? 'Validation virtuelle (Test)'
                     : etape === 'checkout'
                     ? 'Validation du paiement'
                     : etape === 'operateur'
@@ -477,45 +421,6 @@ export default function ModaleAchat({
                     <Text style={styles.secondaryBtnTxt}>Changer</Text>
                   </TouchableOpacity>
                 </View>
-              </View>
-            ) : etape === 'virtual_checkout' ? (
-              <View style={styles.virtualBox}>
-                <View style={styles.virtualBadge}>
-                  <Ionicons name="flask-outline" size={14} color="#B45309" />
-                  <Text style={styles.virtualBadgeTxt}>MODE TEST VIRTUEL · AUCUN DÉBIT RÉEL</Text>
-                </View>
-                <Text style={styles.virtualAmount}>
-                  {montantAfficheVirtuel.toLocaleString('fr-FR')} FCFA
-                </Text>
-                <Text style={styles.virtualDesc}>
-                  {descriptionVirtuelle ||
-                    (selectedOption === 'vip'
-                      ? 'Pass VIP cauZon (30 jours · 10 acquisitions)'
-                      : documentTitle)}{' '}
-                  · Opérateur : {dernierOperateur}
-                </Text>
-                <TouchableOpacity
-                  style={[styles.primaryBtn, { width: '100%', backgroundColor: '#10B981' }]}
-                  onPress={validerPaiementVirtuel}
-                  disabled={chargement}
-                >
-                  {chargement ? (
-                    <ActivityIndicator color="#FFFFFF" size="small" />
-                  ) : (
-                    <>
-                      <Ionicons name="checkmark-circle" size={18} color="#FFFFFF" />
-                      <Text style={styles.primaryBtnTxt}>Confirmer le paiement virtuel</Text>
-                    </>
-                  )}
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[styles.dangerBtn, { width: '100%' }]}
-                  onPress={simulerRefusVirtuel}
-                  disabled={chargement}
-                >
-                  <Ionicons name="close-circle-outline" size={18} color="#DC2626" />
-                  <Text style={styles.dangerBtnTxt}>Simuler un refus / échec</Text>
-                </TouchableOpacity>
               </View>
             ) : etape === 'checkout' && checkoutUrl ? (
               <View style={styles.checkoutWrap}>
@@ -794,33 +699,6 @@ const getStyles = (c: any) =>
       borderColor: c.bordure,
     },
     secondaryBtnTxt: { color: c.texte, fontSize: 13, fontWeight: '700' },
-    dangerBtn: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: 8,
-      paddingVertical: 12,
-      borderRadius: 14,
-      borderWidth: 1.5,
-      borderColor: 'rgba(220,38,38,0.45)',
-      backgroundColor: 'rgba(220,38,38,0.08)',
-    },
-    dangerBtnTxt: { color: '#DC2626', fontSize: 13.5, fontWeight: '800' },
-    virtualBox: { alignItems: 'center', paddingVertical: 14, gap: 12 },
-    virtualBadge: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 6,
-      paddingHorizontal: 12,
-      paddingVertical: 5,
-      borderRadius: 20,
-      backgroundColor: 'rgba(245,158,11,0.16)',
-      borderWidth: 1,
-      borderColor: 'rgba(245,158,11,0.45)',
-    },
-    virtualBadgeTxt: { fontSize: 11, fontWeight: '800', color: '#B45309', letterSpacing: 0.3 },
-    virtualAmount: { fontSize: 28, fontWeight: '900', color: c.texte },
-    virtualDesc: { fontSize: 12.5, color: c.texteSecondaire, textAlign: 'center', lineHeight: 18 },
     footerNote: { fontSize: 11, color: c.texteSecondaire, textAlign: 'center', marginTop: 4 },
     alertBox: { alignItems: 'center', padding: 18, gap: 10 },
     alertTitle: { fontSize: 16, fontWeight: '800', color: c.texte, textAlign: 'center' },

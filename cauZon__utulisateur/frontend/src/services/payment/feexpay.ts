@@ -61,7 +61,7 @@ export interface InitPaiementResult {
   expected_amount?: number;
   feexpay_reference?: string | null;
   checkout_url?: string | null;
-  mode?: 'virtual_test' | 'sandbox' | 'live' | string;
+  mode?: 'sandbox' | 'live' | string;
   description?: string;
   propose_extension?: boolean;
   available_slots?: number;
@@ -69,21 +69,6 @@ export interface InitPaiementResult {
   library_count?: number;
   library_quota_limit?: number;
   document_ids?: string[] | null;
-}
-
-export interface ActionVirtuelleResult {
-  success: boolean;
-  confirmed?: boolean;
-  statut?: string;
-  reference?: string;
-  nouveau_solde?: number;
-  montant_credite?: number;
-  message: string;
-}
-
-export interface ModePaiementServeurResult {
-  mode: 'virtual_test' | 'sandbox' | 'live';
-  testToolsEnabled: boolean;
 }
 
 export interface StatutPaiementResult {
@@ -406,135 +391,4 @@ export function attendreConfirmationPaiement(
   };
 
   return { promise, cancel };
-}
-
-/**
- * Interroge le serveur pour savoir si le mode test virtuel (CAUZON_PAYMENT_MODE=virtual_test) est actif.
- * Ne se fie jamais à une variable client.
- */
-export async function obtenirModePaiementServeur(): Promise<ModePaiementServeurResult> {
-  try {
-    const { data, error } = await supabase.functions.invoke('feexpay-init-payment', {
-      body: { action: 'get_payment_mode' },
-    });
-    if (!error && data?.success) {
-      const mode =
-        data.mode === 'virtual_test' || data.mode === 'sandbox' ? data.mode : 'live';
-      return {
-        mode,
-        testToolsEnabled: mode === 'virtual_test',
-      };
-    }
-  } catch (_) {}
-  return { mode: 'live', testToolsEnabled: false };
-}
-
-/**
- * Confirme un paiement en mode test virtuel côté serveur (HTTP 403 hors virtual_test).
- * Exécute la même transaction serveur que les paiements réels.
- */
-export async function confirmerPaiementVirtuel(intentId: string): Promise<ActionVirtuelleResult> {
-  const enLigne = await estReseauDisponible();
-  if (!enLigne) {
-    return {
-      success: false,
-      statut: 'network_error',
-      message: 'Connexion insuffisante pour finaliser le paiement. Vérifiez votre réseau et réessayez.',
-    };
-  }
-  try {
-    const { data, error } = await supabase.functions.invoke('feexpay-init-payment', {
-      body: { action: 'confirm_virtual', intent_id: intentId },
-    });
-    if (error) {
-      let errPayload: any = null;
-      try {
-        const ctx: any = (error as any).context;
-        if (ctx?.json) errPayload = await ctx.json();
-      } catch (_) {}
-      return {
-        success: false,
-        message: errPayload?.message || 'Impossible de confirmer le paiement virtuel.',
-      };
-    }
-    return {
-      success: Boolean(data?.success),
-      confirmed: Boolean(data?.confirmed),
-      reference: data?.reference,
-      message: data?.message || 'Paiement virtuel confirmé !',
-    };
-  } catch (_) {
-    return {
-      success: false,
-      statut: 'network_error',
-      message: 'Connexion insuffisante pour finaliser le paiement.',
-    };
-  }
-}
-
-/**
- * Simule un refus / échec de paiement en mode test virtuel côté serveur (HTTP 403 hors virtual_test).
- */
-export async function refuserPaiementVirtuel(intentId: string): Promise<ActionVirtuelleResult> {
-  try {
-    const { data, error } = await supabase.functions.invoke('feexpay-init-payment', {
-      body: { action: 'reject_virtual', intent_id: intentId },
-    });
-    if (error) {
-      return {
-        success: false,
-        statut: 'failed',
-        message: "Paiement refusé (simulation test). Aucun accès n'a été activé.",
-      };
-    }
-    return {
-      success: Boolean(data?.success),
-      statut: data?.statut || 'failed',
-      message: data?.message || "Paiement refusé (simulation test). Aucun accès n'a été activé.",
-    };
-  } catch (_) {
-    return {
-      success: false,
-      statut: 'failed',
-      message: "Paiement annulé. Aucun accès n'a été activé.",
-    };
-  }
-}
-
-/**
- * Outils dédiés au mode test virtuel (inactifs et refusés en HTTP 403 en mode live) :
- * - 'test_expire_vip' : expire immédiatement le Pass VIP actif et verrouille les documents VIP
- * - 'test_credit_poster_balance' : crédite +5 000 FCFA virtuels sur le solde posteur
- */
-export async function executerOutilTestVirtuel(
-  action: 'test_expire_vip' | 'test_credit_poster_balance',
-  amount = 5000
-): Promise<ActionVirtuelleResult> {
-  try {
-    const { data, error } = await supabase.functions.invoke('feexpay-init-payment', {
-      body: action === 'test_credit_poster_balance' ? { action, amount } : { action },
-    });
-    if (error) {
-      let errPayload: any = null;
-      try {
-        const ctx: any = (error as any).context;
-        if (ctx?.json) errPayload = await ctx.json();
-      } catch (_) {}
-      return {
-        success: false,
-        message: errPayload?.message || 'Outil de test indisponible.',
-      };
-    }
-    return {
-      success: Boolean(data?.success),
-      nouveau_solde: data?.nouveau_solde,
-      montant_credite: data?.montant_credite,
-      message: data?.message || 'Opération de test exécutée.',
-    };
-  } catch (_) {
-    return {
-      success: false,
-      message: 'Connexion insuffisante pour exécuter cet outil de test.',
-    };
-  }
 }

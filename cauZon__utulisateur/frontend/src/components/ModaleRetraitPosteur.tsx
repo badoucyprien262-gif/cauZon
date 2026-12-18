@@ -17,7 +17,6 @@ import {
   demanderRetraitPosteur,
   genererCleIdempotenceRetrait,
 } from '../services/serviceEspacePosteur';
-import { obtenirModePaiementServeur } from '../services/payment/feexpay';
 
 interface Props {
   visible: boolean;
@@ -46,16 +45,12 @@ export default function ModaleRetraitPosteur({ visible, soldeRetirable, onClose,
   const [operateur, setOperateur] = useState<string>('WAVE_CI');
   const [telephone, setTelephone] = useState('');
   const [enCours, setEnCours] = useState(false);
-  const [modeVirtuelActif, setModeVirtuelActif] = useState(false);
   const cleRef = useRef<string>(genererCleIdempotenceRetrait());
 
   useEffect(() => {
     if (visible) {
       cleRef.current = genererCleIdempotenceRetrait();
       setMontantTexte(String(Math.floor(Math.max(0, soldeRetirable))));
-      obtenirModePaiementServeur()
-        .then((res) => setModeVirtuelActif(res.testToolsEnabled))
-        .catch(() => setModeVirtuelActif(false));
     } else {
       setTelephone('');
       setEnCours(false);
@@ -186,15 +181,6 @@ export default function ModaleRetraitPosteur({ visible, soldeRetirable, onClose,
             />
           </View>
 
-          {modeVirtuelActif && (
-            <View style={styles.virtualHint}>
-              <Ionicons name="flask-outline" size={14} color="#B45309" />
-              <Text style={styles.virtualHintTxt}>
-                Mode test virtuel : saisissez un numéro (ex: 0701020304) pour valider, ou 00000000 pour simuler un refus avec re-crédit automatique.
-              </Text>
-            </View>
-          )}
-
           <Text style={styles.note}>
             🔒 Déduction immédiate et sécurisée. Votre numéro n'est jamais enregistré.
           </Text>
@@ -243,8 +229,6 @@ const getStyles = (c: any) =>
     opLabel: { fontSize: 12, fontWeight: '800' },
     inputRow: { flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1.5, borderColor: c.bordure, borderRadius: 14, paddingHorizontal: 12, paddingVertical: Platform.OS === 'ios' ? 12 : 7, backgroundColor: c.fond },
     input: { flex: 1, fontSize: 14.5, fontWeight: '800', color: c.texte, padding: 0 },
-    virtualHint: { flexDirection: 'row', alignItems: 'flex-start', gap: 7, padding: 9, borderRadius: 10, backgroundColor: 'rgba(245,158,11,0.14)', borderWidth: 1, borderColor: 'rgba(245,158,11,0.4)' },
-    virtualHintTxt: { flex: 1, fontSize: 11, fontWeight: '700', color: '#B45309', lineHeight: 15 },
     note: { fontSize: 11, color: c.texteSecondaire },
     btn: { flexDirection: 'row', backgroundColor: '#10B981', borderRadius: 16, paddingVertical: 14, alignItems: 'center', justifyContent: 'center', marginTop: 4 },
     btnTxt: { color: '#FFFFFF', fontWeight: '800', fontSize: 14 },
