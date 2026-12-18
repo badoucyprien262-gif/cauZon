@@ -17,13 +17,33 @@ const FEEXPAY_SECRET_KEY = (Deno.env.get("FEEXPAY_SECRET_KEY") || "").trim();
 const FEEXPAY_SHOP_ID = (Deno.env.get("FEEXPAY_SHOP_ID") || "").trim();
 const ENV_PAYMENT_MODE = (Deno.env.get("CAUZON_PAYMENT_MODE") || "").trim().toLowerCase();
 const LEGACY_FEEXPAY_MODE = (Deno.env.get("FEEXPAY_MODE") || "live").trim().toLowerCase();
-const ENV_REQUEST_PAY_URL = (Deno.env.get("FEEXPAY_REQUEST_PAY_URL") || "").trim();
+const ENV_REQUEST_PAY_URL = (Deno.env.get("FEEXPAY_REQUEST_PAY_URL") || "").trim().replace(/\/+$/, "");
 const APP_BASE_URL = (Deno.env.get("APP_BASE_URL") || "https://app.cauzon.ci").trim().replace(/\/+$/, "");
 
-const DEFAULT_SANDBOX_REQUEST_PAY_URL =
-  "https://sandbox-api.feexpay.me/api/transactions/public/requesttopay/init";
-const DEFAULT_LIVE_REQUEST_PAY_URL =
-  "https://api.feexpay.me/api/transactions/public/requesttopay/integration";
+const SANDBOX_API_BASE = "https://sandbox-api.feexpay.me";
+const LIVE_API_BASE = "https://api.feexpay.me";
+
+const OPERATEUR_CANAL_FEEXPAY: Record<string, string> = {
+  WAVE_CI: "wave_ci",
+  MTN_CI: "mtn_ci",
+  ORANGE_CI: "orange_ci",
+  MOOV_CI: "moov_ci",
+  ORANGE_SN: "orange_sn",
+  WAVE_SN: "wave_sn",
+  FREE_SN: "free_sn",
+  MTN_BJ: "mtn_bj",
+  MOOV_BJ: "moov_bj",
+  CELTIS_BJ: "celtis_bj",
+  MOOV_TG: "moov_tg",
+  TOGOCOM_TG: "togocom_tg",
+};
+
+const PREFIXE_PAYS_OPERATEUR: Record<string, string> = {
+  CI: "225",
+  SN: "221",
+  BJ: "229",
+  TG: "228",
+};
 
 const supabaseAdmin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
 
@@ -120,9 +140,55 @@ async function resolvePaymentMode(): Promise<PaymentMode> {
   return LEGACY_FEEXPAY_MODE === "sandbox" ? "sandbox" : "live";
 }
 
-function resolveRequestPayUrl(mode: PaymentMode): string {
-  if (ENV_REQUEST_PAY_URL) return ENV_REQUEST_PAY_URL;
-  return mode === "sandbox" ? DEFAULT_SANDBOX_REQUEST_PAY_URL : DEFAULT_LIVE_REQUEST_PAY_URL;
+function resolveRequestPayUrl(mode: PaymentMode, operateur: string): string {
+  const canal = OPERATEUR_CANAL_FEEXPAY[operateur];
+  if (ENV_REQUEST_PAY_URL) {
+    if (ENV_REQUEST_PAY_URL.includes("{operator}") || ENV_REQUEST_PAY_URL.includes("{channel}")) {
+      return ENV_REQUEST_PAY_URL.replace(/\{operator\}|\{channel\}/g, canal || "init");
+    }
+    // Si l'opérateur est Mobile Money et que ENV_REQUEST_PAY_URL pointe sur .../requesttopay/init,
+    // router sur le canal dédié (.../requesttopay/wave_ci, mtn_ci, etc.)
+    if (canal && /\/requesttopay\/(init|integration)$/i.test(ENV_REQUEST_PAY_URL)) {
+      return ENV_REQUEST_PAY_URL.replace(/\/requesttopay\/(init|integration)$/i, `/requesttopay/${canal}`);
+    }
+    return ENV_REQUEST_PAY_URL;
+  }
+
+  const apiBase = mode === "sandbox" ? SANDBOX_API_BASE : LIVE_API_BASE;
+  if (canal) {
+    return `${apiBase}/api/transactions/public/requesttopay/${canal}`;
+  }
+  return `${apiBase}/api/transactions/public/requesttopay/init`;
+}
+
+function normaliserTelephoneFeexPay(rawPhone: string, operateur: string): string {
+  const digits = rawPhone.replace(/\D/g, "");
+  if (!digits) return "";
+  const suffix = operateur.includes("_") ? operateur.split("_")[1] : "";
+  const prefix = PREFIXE_PAYS_OPERATEUR[suffix];
+  if (!prefix) return digits;
+  if (digits.startsWith(prefix)) return digits;
+  // Numéro local ivoirien (10 chiffres commençant par 0) ou local SN/BJ/TG (8-9 chiffres)
+  if ((suffix === "CI" && digits.length === 10) || (suffix !== "CI" && digits.length >= 8 && digits.length <= 9)) {
+    return `${prefix}${digits}`;
+  }
+  return digits;
+}
+
+function validerCheckoutUrl(url: unknown): string | null {
+  if (typeof url !== "string") return null;
+  const trimmed = url.trim();
+  if (!trimmed.startsWith("https://")) return null;
+  try {
+    const parsed = new URL(trimmed);
+    // Garde stricte : bloquer l'ancien hôte inexistant sandbox.feexpay.me (NXDOMAIN)
+    if (parsed.hostname.toLowerCase() === "sandbox.feexpay.me") {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
 }
 
 serve(async (req: Request) => {
@@ -193,6 +259,19 @@ serve(async (req: Request) => {
     }
     if (!OPERATEURS_VALIDES.has(operateur)) {
       return json({ success: false, code: "INVALID_OPERATOR", message: "Opérateur Mobile Money non pris en charge." }, 400);
+    }
+
+    const estCanalMobileMoney = operateur in OPERATEUR_CANAL_FEEXPAY;
+    const normalizedPhone = normaliserTelephoneFeexPay(phone, operateur);
+    if (estCanalMobileMoney && normalizedPhone.length < 8) {
+      return json(
+        {
+          success: false,
+          code: "PHONE_REQUIRED",
+          message: "Saisissez votre numéro Mobile Money (ex. 0701020304) avant de choisir votre opérateur.",
+        },
+        400
+      );
     }
 
     if (!FEEXPAY_SECRET_KEY || !FEEXPAY_SHOP_ID) {
@@ -458,86 +537,140 @@ serve(async (req: Request) => {
       return json({ success: false, message: "Impossible de démarrer le paiement pour le moment. Réessayez." }, 500);
     }
 
-    // 6. Mode sandbox / live : appel API partenaire de paiement
+    // 6. Mode sandbox / live : appel API FeexPay (aucune URL de repli inventée / NXDOMAIN)
     const fullName = (profile?.nom_complet || profile?.username || user.user_metadata?.full_name || "Etudiant cauZon").trim();
     const nameParts = fullName.split(/\s+/);
     const firstname = nameParts[0] || "Etudiant";
     const lastname = nameParts.slice(1).join(" ") || "cauZon";
     const email = user.email || profile?.email || `${firstname.toLowerCase()}@cauzon.ci`;
+    const feexpayDescription = description.slice(0, 40);
 
-    let checkoutUrl: string | null = null;
-    let feexpayReference: string | null = null;
-
-    if (phone.length >= 8 && operateur !== "WEB" && operateur !== "CARD") {
-      const requestPayUrl = resolveRequestPayUrl(paymentMode);
-      try {
-        const apiRes = await fetch(requestPayUrl, {
-          method: "POST",
-          headers: {
-            "Authorization": `Bearer ${FEEXPAY_SECRET_KEY}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            shop: FEEXPAY_SHOP_ID,
-            amount: expectedAmount,
-            phoneNumber: phone,
-            operator: operateur,
-            firstName: firstname,
-            lastName: lastname,
-            email,
-            custom_id: idempotencyKey,
-            callback_info: idempotencyKey,
-            callback_url: webhookUrl,
-            return_url: `${returnUrl}?intent=${intent.id}`,
-            error_url: `${errorUrl}?intent=${intent.id}`,
-            description,
-          }),
-        });
-
-        const apiData = await apiRes.json().catch(() => ({}));
-        if (apiRes.ok) {
-          feexpayReference = apiData?.reference || apiData?.data?.reference || null;
-          checkoutUrl = apiData?.payment_url || apiData?.url || apiData?.data?.payment_url || null;
-          if (feexpayReference) {
-            await supabaseAdmin
-              .from("payment_intents")
-              .update({ feexpay_reference: feexpayReference, updated_at: new Date().toISOString() })
-              .eq("id", intent.id);
-          }
-        } else {
-          console.warn(
-            `⚠️ [feexpay-init-payment] API FeexPay (${paymentMode}) HTTP ${apiRes.status} sur ${requestPayUrl}`
-          );
-        }
-      } catch (errApi) {
-        console.warn("[feexpay-init-payment] Repli page de paiement suite erreur réseau :", errApi);
-      }
+    const requestPayUrl = resolveRequestPayUrl(paymentMode, operateur);
+    const feexpayPayload: Record<string, unknown> = {
+      shop: FEEXPAY_SHOP_ID,
+      amount: expectedAmount,
+      description: feexpayDescription,
+      first_name: firstname,
+      last_name: lastname,
+      firstName: firstname,
+      lastName: lastname,
+      email,
+      custom_id: idempotencyKey,
+      callback_info: idempotencyKey,
+      callback_url: webhookUrl,
+      return_url: `${returnUrl}?intent=${intent.id}`,
+      cancel_url: `${errorUrl}?intent=${intent.id}`,
+      error_url: `${errorUrl}?intent=${intent.id}`,
+      error_callback_url: `${errorUrl}?intent=${intent.id}`,
+    };
+    if (normalizedPhone.length >= 8) {
+      feexpayPayload.phoneNumber = normalizedPhone;
+    }
+    if (estCanalMobileMoney) {
+      feexpayPayload.operator = operateur;
     }
 
-    if (!checkoutUrl) {
-      const baseCheckout =
-        paymentMode === "sandbox" ? "https://sandbox.feexpay.me/pay" : "https://api.feexpay.me/pay";
+    let apiStatus = 0;
+    let apiData: Record<string, any> = {};
+    let apiNetworkError: string | null = null;
 
-      const params = new URLSearchParams({
-        shop: FEEXPAY_SHOP_ID,
-        shop_id: FEEXPAY_SHOP_ID,
-        amount: String(expectedAmount),
-        custom_id: idempotencyKey,
-        callback_info: idempotencyKey,
-        description,
-        firstname,
-        lastname,
-        email,
-        callback_url: webhookUrl,
-        return_url: `${returnUrl}?intent=${intent.id}`,
-        error_url: `${errorUrl}?intent=${intent.id}`,
-        mode: paymentMode,
+    try {
+      const apiRes = await fetch(requestPayUrl, {
+        method: "POST",
+        headers: {
+          "Authorization": `Bearer ${FEEXPAY_SECRET_KEY}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(feexpayPayload),
       });
-      if (phone.length >= 8) params.set("phone", phone);
-      if (operateur !== "WEB" && operateur !== "CARD") params.set("operator", operateur);
-
-      checkoutUrl = `${baseCheckout}?${params.toString()}`;
+      apiStatus = apiRes.status;
+      const rawText = await apiRes.text().catch(() => "");
+      try {
+        apiData = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        apiData = rawText ? { raw: rawText.slice(0, 300) } : {};
+      }
+    } catch (errApi) {
+      apiNetworkError = errApi instanceof Error ? errApi.message : "Erreur réseau FeexPay";
+      console.error(`💥 [feexpay-init-payment] Erreur réseau sur ${requestPayUrl} :`, apiNetworkError);
     }
+
+    const apiOk = apiStatus >= 200 && apiStatus < 300;
+    const feexpayReference: string | null =
+      apiData?.reference ||
+      apiData?.trans_id ||
+      apiData?.transaction_id ||
+      apiData?.data?.reference ||
+      apiData?.data?.trans_id ||
+      null;
+    const rawCheckoutUrl =
+      apiData?.payment_url ||
+      apiData?.checkout_url ||
+      apiData?.url ||
+      apiData?.data?.payment_url ||
+      apiData?.data?.checkout_url ||
+      apiData?.data?.url ||
+      null;
+    const checkoutUrl = validerCheckoutUrl(rawCheckoutUrl);
+
+    if (!apiOk || (!checkoutUrl && !feexpayReference)) {
+      const remoteDetail = String(
+        apiData?.message ||
+          apiData?.error ||
+          apiData?.detail ||
+          apiData?.data?.message ||
+          apiNetworkError ||
+          ""
+      ).trim();
+
+      console.error(
+        `🛑 [feexpay-init-payment] Échec FeexPay (${paymentMode}, HTTP ${apiStatus}) sur ${requestPayUrl} :`,
+        remoteDetail || JSON.stringify(apiData).slice(0, 300)
+      );
+
+      await supabaseAdmin
+        .from("payment_intents")
+        .update({
+          statut: "failed",
+          metadata: {
+            description,
+            mode: paymentMode,
+            ...(validLotIds ? { document_ids: validLotIds, count: validLotIds.length } : {}),
+            ...(resultEntryId ? { result_entry_id: resultEntryId } : {}),
+            feexpay_init_status: apiStatus,
+            feexpay_init_error: remoteDetail.slice(0, 240) || "EMPTY_RESPONSE",
+          },
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", intent.id);
+
+      const statusOut = apiStatus === 400 || apiStatus === 422 ? 400 : 502;
+      const userMessage =
+        apiStatus === 401 || apiStatus === 403
+          ? "Clé ou boutique FeexPay refusée par le fournisseur de paiement. Vérifiez la configuration."
+          : remoteDetail
+          ? `Le fournisseur de paiement a refusé l'initialisation : ${remoteDetail}`
+          : "Impossible d'initialiser la page de paiement auprès de FeexPay pour le moment. Réessayez.";
+
+      return json(
+        {
+          success: false,
+          code: "FEEXPAY_INIT_FAILED",
+          feexpay_status: apiStatus || undefined,
+          message: userMessage,
+        },
+        statusOut
+      );
+    }
+
+    if (feexpayReference) {
+      await supabaseAdmin
+        .from("payment_intents")
+        .update({ feexpay_reference: feexpayReference, updated_at: new Date().toISOString() })
+        .eq("id", intent.id);
+    }
+
+    const paymentFlow: "redirect" | "direct_push" = checkoutUrl ? "redirect" : "direct_push";
 
     return json({
       success: true,
@@ -546,6 +679,7 @@ serve(async (req: Request) => {
       expected_amount: intent.expected_amount,
       feexpay_reference: feexpayReference,
       checkout_url: checkoutUrl,
+      payment_flow: paymentFlow,
       mode: paymentMode,
       description,
       document_ids: validLotIds,

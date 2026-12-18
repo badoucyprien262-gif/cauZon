@@ -61,6 +61,7 @@ export interface InitPaiementResult {
   expected_amount?: number;
   feexpay_reference?: string | null;
   checkout_url?: string | null;
+  payment_flow?: 'redirect' | 'direct_push';
   mode?: 'sandbox' | 'live' | string;
   description?: string;
   propose_extension?: boolean;
@@ -78,6 +79,22 @@ export interface StatutPaiementResult {
 }
 
 export const formatPhoneFeexPay = (phone: string): string => phone.replace(/[^\d+]/g, '');
+
+function estUrlCheckoutFeexPayValide(url: unknown): url is string {
+  if (typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!trimmed.startsWith('https://')) return false;
+  try {
+    const parsed = new URL(trimmed);
+    // Bloquer l'ancien hôte inexistant sandbox.feexpay.me (DNS_PROBE_FINISHED_NXDOMAIN)
+    if (parsed.hostname.toLowerCase() === 'sandbox.feexpay.me') {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 async function estReseauDisponible(): Promise<boolean> {
   return verifierConnexionReseauPlateforme();
@@ -136,6 +153,15 @@ export async function initierPaiementFeexPay(
         const ctx: any = (error as any).context;
         if (ctx && typeof ctx.json === 'function') {
           errPayload = await ctx.json();
+        } else if (ctx && typeof ctx.text === 'function') {
+          const raw = await ctx.text();
+          if (raw) {
+            try {
+              errPayload = JSON.parse(raw);
+            } catch {
+              errPayload = { message: raw.slice(0, 220) };
+            }
+          }
         }
       } catch (_) {}
 
@@ -172,7 +198,27 @@ export async function initierPaiementFeexPay(
       };
     }
 
-    return data as InitPaiementResult;
+    const checkoutValide = estUrlCheckoutFeexPayValide(data.checkout_url) ? data.checkout_url.trim() : null;
+    const referenceValide =
+      typeof data.feexpay_reference === 'string' && data.feexpay_reference.trim().length > 0
+        ? data.feexpay_reference.trim()
+        : null;
+
+    if (!checkoutValide && !referenceValide) {
+      return {
+        success: false,
+        code: 'INVALID_CHECKOUT_URL',
+        message:
+          "Le fournisseur de paiement n'a pas renvoyé de lien de paiement valide. Vérifiez votre opérateur ou réessayez.",
+      };
+    }
+
+    return {
+      ...(data as InitPaiementResult),
+      checkout_url: checkoutValide,
+      feexpay_reference: referenceValide,
+      payment_flow: checkoutValide ? 'redirect' : 'direct_push',
+    };
   } catch (_) {
     return {
       success: false,

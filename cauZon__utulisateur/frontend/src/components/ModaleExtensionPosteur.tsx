@@ -97,7 +97,7 @@ export default function ModaleExtensionPosteur({ visible, quotaActuelMo, onClose
     });
     setTelephone('');
 
-    if (!res.success || !res.intent_id || !res.checkout_url) {
+    if (!res.success || !res.intent_id || (!res.checkout_url && !res.feexpay_reference)) {
       setChargement(false);
       if (res.code === 'NETWORK_OFFLINE') {
         setMessageErreurReseau(res.message || 'Connexion insuffisante pour finaliser le paiement.');
@@ -109,7 +109,7 @@ export default function ModaleExtensionPosteur({ visible, quotaActuelMo, onClose
     }
 
     setIntentId(res.intent_id);
-    setCheckoutUrl(res.checkout_url);
+    setCheckoutUrl(res.checkout_url || null);
     setEtape('checkout');
     setChargement(false);
 
@@ -197,24 +197,55 @@ export default function ModaleExtensionPosteur({ visible, quotaActuelMo, onClose
                   {chargement ? <ActivityIndicator color="#FFFFFF" /> : <Text style={styles.payTxt}>Réessayer</Text>}
                 </TouchableOpacity>
               </View>
-            ) : etape === 'checkout' && checkoutUrl ? (
-              Platform.OS === 'web' ? (
+            ) : etape === 'checkout' ? (
+              !checkoutUrl || Platform.OS === 'web' ? (
                 <View style={styles.waitBox}>
                   <ActivityIndicator size="large" color={couleurs.primaire} />
                   <Text style={styles.waitTitle}>Validation du paiement en cours…</Text>
                   <Text style={styles.waitDesc}>
-                    Votre capacité de publication passera automatiquement à {quotaActuelMo + EXTENSION_POSTEUR_MO} Mo dès confirmation.
+                    {checkoutUrl
+                      ? `Finalisez votre paiement dans la fenêtre FeexPay. Votre capacité de publication passera automatiquement à ${quotaActuelMo + EXTENSION_POSTEUR_MO} Mo dès confirmation.`
+                      : `Validez la demande Mobile Money sur votre téléphone. Votre capacité passera automatiquement à ${quotaActuelMo + EXTENSION_POSTEUR_MO} Mo dès confirmation.`}
                   </Text>
-                  <TouchableOpacity style={styles.universelBtn} onPress={() => Linking.openURL(checkoutUrl)}>
-                    <Text style={styles.universelTxt}>Rouvrir la fenêtre de paiement</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity style={styles.payBtn} onPress={verifierManuellement} disabled={chargement}>
+                  {checkoutUrl && (
+                    <TouchableOpacity style={[styles.universelBtn, { width: '100%' }]} onPress={() => Linking.openURL(checkoutUrl)}>
+                      <Text style={styles.universelTxt}>Rouvrir la fenêtre de paiement</Text>
+                    </TouchableOpacity>
+                  )}
+                  <TouchableOpacity style={[styles.payBtn, { width: '100%' }]} onPress={verifierManuellement} disabled={chargement}>
                     {chargement ? <ActivityIndicator color="#FFFFFF" /> : <Text style={styles.payTxt}>Vérifier mon paiement</Text>}
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.universelBtn, { width: '100%' }]}
+                    onPress={() => {
+                      cancelWaitRef.current?.();
+                      cancelWaitRef.current = null;
+                      setCheckoutUrl(null);
+                      setEtape('operateur');
+                    }}
+                  >
+                    <Text style={styles.universelTxt}>Changer d'opérateur</Text>
                   </TouchableOpacity>
                 </View>
               ) : (
                 <View style={styles.webviewBox}>
-                  <WebView source={{ uri: checkoutUrl }} javaScriptEnabled domStorageEnabled startInLoadingState />
+                  <WebView
+                    source={{ uri: checkoutUrl }}
+                    javaScriptEnabled
+                    domStorageEnabled
+                    startInLoadingState
+                    onError={() => {
+                      cancelWaitRef.current?.();
+                      cancelWaitRef.current = null;
+                      setCheckoutUrl(null);
+                      setEtape('operateur');
+                      afficherToast(
+                        'Impossible de charger la page de paiement FeexPay. Réessayez ou changez d’opérateur.',
+                        'Page de paiement inaccessible',
+                        'erreur'
+                      );
+                    }}
+                  />
                   <TouchableOpacity style={[styles.payBtn, { marginTop: 10 }]} onPress={verifierManuellement}>
                     <Text style={styles.payTxt}>Vérifier mon paiement</Text>
                   </TouchableOpacity>

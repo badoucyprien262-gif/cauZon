@@ -264,7 +264,8 @@ export default function ModaleAchat({
     });
     setTelephone('');
 
-    if (!initRes.success || !initRes.intent_id || !initRes.checkout_url) {
+    const aUnFluxValide = Boolean(initRes.checkout_url || initRes.feexpay_reference);
+    if (!initRes.success || !initRes.intent_id || !aUnFluxValide) {
       setChargement(false);
       if (initRes.code === 'NETWORK_OFFLINE') {
         setMessageErreurReseau(
@@ -295,7 +296,7 @@ export default function ModaleAchat({
     }
 
     setIntentId(initRes.intent_id);
-    setCheckoutUrl(initRes.checkout_url);
+    setCheckoutUrl(initRes.checkout_url || null);
     setEtape('checkout');
     setChargement(false);
 
@@ -422,19 +423,25 @@ export default function ModaleAchat({
                   </TouchableOpacity>
                 </View>
               </View>
-            ) : etape === 'checkout' && checkoutUrl ? (
+            ) : etape === 'checkout' ? (
               <View style={styles.checkoutWrap}>
-                {Platform.OS === 'web' ? (
+                {!checkoutUrl || Platform.OS === 'web' ? (
                   <View style={styles.webWaitBox}>
                     <ActivityIndicator size="large" color={couleurs.primaire} />
-                    <Text style={styles.webWaitTitle}>Fenêtre de paiement ouverte</Text>
-                    <Text style={styles.webWaitDesc}>
-                      Confirmez votre paiement Mobile Money. Dès validation, vos documents seront automatiquement disponibles avec ou sans connexion.
+                    <Text style={styles.webWaitTitle}>
+                      {checkoutUrl ? 'Fenêtre de paiement ouverte' : 'Validation Mobile Money en cours'}
                     </Text>
-                    <TouchableOpacity style={styles.secondaryBtn} onPress={() => Linking.openURL(checkoutUrl)}>
-                      <Ionicons name="open-outline" size={16} color={couleurs.primaire} />
-                      <Text style={styles.secondaryBtnTxt}>Rouvrir la fenêtre de paiement</Text>
-                    </TouchableOpacity>
+                    <Text style={styles.webWaitDesc}>
+                      {checkoutUrl
+                        ? 'Confirmez votre paiement dans la fenêtre FeexPay. Dès validation, vos documents seront automatiquement disponibles avec ou sans connexion.'
+                        : 'Validez la demande Mobile Money reçue sur votre téléphone. Vos documents seront débloqués automatiquement dès confirmation.'}
+                    </Text>
+                    {checkoutUrl && (
+                      <TouchableOpacity style={styles.secondaryBtn} onPress={() => Linking.openURL(checkoutUrl)}>
+                        <Ionicons name="open-outline" size={16} color={couleurs.primaire} />
+                        <Text style={styles.secondaryBtnTxt}>Rouvrir la fenêtre de paiement</Text>
+                      </TouchableOpacity>
+                    )}
                     <TouchableOpacity style={styles.primaryBtn} onPress={verifierManuellement} disabled={chargement}>
                       {chargement ? (
                         <ActivityIndicator color="#FFFFFF" size="small" />
@@ -442,10 +449,37 @@ export default function ModaleAchat({
                         <Text style={styles.primaryBtnTxt}>J'ai validé — Vérifier maintenant</Text>
                       )}
                     </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[styles.secondaryBtn, { width: '100%' }]}
+                      onPress={() => {
+                        cancelWaitRef.current?.();
+                        cancelWaitRef.current = null;
+                        setCheckoutUrl(null);
+                        setEtape('operateur');
+                      }}
+                    >
+                      <Text style={styles.secondaryBtnTxt}>Changer d'opérateur</Text>
+                    </TouchableOpacity>
                   </View>
                 ) : (
                   <View style={{ height: 470, borderRadius: 14, overflow: 'hidden' }}>
-                    <WebView source={{ uri: checkoutUrl }} javaScriptEnabled domStorageEnabled startInLoadingState />
+                    <WebView
+                      source={{ uri: checkoutUrl }}
+                      javaScriptEnabled
+                      domStorageEnabled
+                      startInLoadingState
+                      onError={() => {
+                        cancelWaitRef.current?.();
+                        cancelWaitRef.current = null;
+                        setCheckoutUrl(null);
+                        setEtape('operateur');
+                        afficherToast(
+                          'Impossible de charger la page de paiement FeexPay. Réessayez ou changez d’opérateur.',
+                          'Page de paiement inaccessible',
+                          'erreur'
+                        );
+                      }}
+                    />
                     <TouchableOpacity style={[styles.primaryBtn, { marginTop: 10 }]} onPress={verifierManuellement}>
                       <Text style={styles.primaryBtnTxt}>Vérifier mon paiement</Text>
                     </TouchableOpacity>
