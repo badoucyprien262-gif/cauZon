@@ -12,6 +12,7 @@ import {
   Linking,
 } from 'react-native';
 import { Ionicons } from './AppIcon';
+import ConteneurClavierAdaptatif from './ConteneurClavierAdaptatif';
 import { WebView } from 'react-native-webview';
 import { useApp } from '../store/ContexteApp';
 import ModaleConnexionRequise from './ModaleConnexionRequise';
@@ -231,7 +232,7 @@ export default function ModaleVip({ visible, onClose, onSuccess, motifOuverture 
   return (
     <>
       <Modal visible={visible} transparent animationType="slide" onRequestClose={fermer}>
-        <View style={styles.overlay}>
+        <ConteneurClavierAdaptatif style={styles.overlay}>
           <View style={styles.card}>
             <View style={styles.header}>
               <Text style={styles.title}>
@@ -250,7 +251,7 @@ export default function ModaleVip({ visible, onClose, onSuccess, motifOuverture 
               </TouchableOpacity>
             </View>
 
-            <ScrollView contentContainerStyle={{ gap: 12, paddingBottom: 10 }}>
+            <ScrollView contentContainerStyle={{ gap: 12, paddingBottom: 10 }} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
               {etape === 'erreur_reseau' ? (
                 <View style={styles.waitBox}>
                   <Ionicons name="cloud-offline-outline" size={38} color="#EF4444" />
@@ -414,7 +415,7 @@ export default function ModaleVip({ visible, onClose, onSuccess, motifOuverture 
               )}
             </ScrollView>
           </View>
-        </View>
+        </ConteneurClavierAdaptatif>
       </Modal>
 
       <ModaleConnexionRequise

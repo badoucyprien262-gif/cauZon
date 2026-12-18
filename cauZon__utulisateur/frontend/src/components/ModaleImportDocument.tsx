@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 
 import { Ionicons } from './AppIcon';
+import ConteneurClavierAdaptatif from './ConteneurClavierAdaptatif';
 import * as DocumentPicker from 'expo-document-picker';
 import { useApp } from '../store/ContexteApp';
 import { televerserDocumentCloud, stockerDansCoffreFortLocal } from '../services/serviceDocument';
@@ -224,7 +225,7 @@ export default function ModaleImportDocument({
       onRequestClose={onClose}
       statusBarTranslucent={true}
     >
-      <View style={styles.overlay}>
+      <ConteneurClavierAdaptatif style={styles.overlay}>
         <View style={styles.modalContainer}>
           {/* Entête fixe */}
           <View style={styles.header}>
@@ -248,7 +249,7 @@ export default function ModaleImportDocument({
             </TouchableOpacity>
           </View>
 
-          <ScrollView style={styles.scrollBody} contentContainerStyle={styles.scrollContent}>
+          <ScrollView style={styles.scrollBody} contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
             {/* ========================================================= */}
             {/* ÉCRAN 1 : SÉLECTION DU FICHIER SI AUCUN PDF CHOISI         */}
             {/* ========================================================= */}
@@ -499,7 +500,7 @@ export default function ModaleImportDocument({
             )}
           </View>
         </View>
-      </View>
+      </ConteneurClavierAdaptatif>
     </Modal>
   );
 }

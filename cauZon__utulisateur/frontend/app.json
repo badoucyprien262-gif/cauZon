@@ -62,6 +62,7 @@
       "googleServicesFile": "./google-services.json",
       "versionCode": 2,
       "allowBackup": false,
+      "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#6B1124"

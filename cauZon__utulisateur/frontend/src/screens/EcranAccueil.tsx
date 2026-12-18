@@ -1361,6 +1361,7 @@ export default function EcranAccueil() {
             <View style={styles.categoriesContainer} pointerEvents="auto">
               <ScrollView
                 horizontal
+                keyboardShouldPersistTaps="handled"
                 showsHorizontalScrollIndicator={false}
                 style={[
                   styles.categoryScroll,
@@ -1405,6 +1406,8 @@ export default function EcranAccueil() {
 
         {/* 3. Liste Défilante 100% Native & Fluide (Zéro Layout Shift, paddingTop calibré) */}
         <ScrollView 
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
           style={[
             { flex: 1 },
             Platform.OS === 'web' && ({
@@ -1749,6 +1752,7 @@ export default function EcranAccueil() {
                 ) : (
                   <FlatList
                     key={nombreColonnes}
+                    keyboardShouldPersistTaps="handled"
                     data={filteredDocuments}
                     extraData={{ modeSelection, selectedDocIds }}
                     renderItem={renderDocumentCard}

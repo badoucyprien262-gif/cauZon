@@ -27,6 +27,7 @@ import {
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from './AppIcon';
+import ConteneurClavierAdaptatif from './ConteneurClavierAdaptatif';
 import { useApp } from '../store/ContexteApp';
 import {
   chargerEntreesLotPourRectification,
@@ -291,7 +292,7 @@ export default function ModaleRectificationResultats({ visible, lot, onClose, on
 
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
-      <View style={styles.backdrop}>
+      <ConteneurClavierAdaptatif style={styles.backdrop}>
         <View style={styles.sheet}>
           {/* En-tête */}
           <View style={styles.header}>
@@ -378,7 +379,7 @@ export default function ModaleRectificationResultats({ visible, lot, onClose, on
               </TouchableOpacity>
             </View>
           ) : modeEdition === 'colonne' && hasMatieresNotes && matieresColonnes.length > 0 ? (
-            <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 20 }}>
+            <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 20 }} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
               {/* Sélecteur de matière/colonne */}
               <ScrollView
                 horizontal
@@ -432,7 +433,7 @@ export default function ModaleRectificationResultats({ visible, lot, onClose, on
             </ScrollView>
           ) : entreeActive ? (
             /* Édition détaillée d'un candidat (ligne + photo) */
-            <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 24, gap: 12 }}>
+            <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 24, gap: 12 }} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
               <TouchableOpacity
                 style={styles.backToListBtn}
                 onPress={() => setEntreeActiveId(null)}
@@ -534,7 +535,7 @@ export default function ModaleRectificationResultats({ visible, lot, onClose, on
             </ScrollView>
           ) : (
             /* Liste des candidats à rectifier */
-            <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 20, gap: 8 }}>
+            <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 20, gap: 8 }} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
               {entreesFiltrees.length === 0 ? (
                 <View style={styles.centre}>
                   <Text style={styles.centreTxt}>Aucun candidat trouvé pour cette recherche.</Text>
@@ -609,7 +610,7 @@ export default function ModaleRectificationResultats({ visible, lot, onClose, on
             </TouchableOpacity>
           </View>
         </View>
-      </View>
+      </ConteneurClavierAdaptatif>
     </Modal>
   );
 }

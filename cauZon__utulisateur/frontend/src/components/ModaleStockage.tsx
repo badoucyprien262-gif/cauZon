@@ -11,6 +11,7 @@ import {
   Linking,
 } from 'react-native';
 import { Ionicons } from './AppIcon';
+import ConteneurClavierAdaptatif from './ConteneurClavierAdaptatif';
 import { WebView } from 'react-native-webview';
 import { useApp } from '../store/ContexteApp';
 import ModaleConnexionRequise from './ModaleConnexionRequise';
@@ -212,7 +213,7 @@ export default function ModaleStockage({ visible, onClose, onSuccess }: StorageM
   return (
     <>
       <Modal visible={visible} transparent animationType="fade" onRequestClose={fermer}>
-        <View style={styles.overlay}>
+        <ConteneurClavierAdaptatif style={styles.overlay}>
           <View style={styles.card}>
             <View style={styles.header}>
               <Text style={styles.title}>
@@ -357,7 +358,7 @@ export default function ModaleStockage({ visible, onClose, onSuccess }: StorageM
               </View>
             )}
           </View>
-        </View>
+        </ConteneurClavierAdaptatif>
       </Modal>
 
       <ModaleConnexionRequise

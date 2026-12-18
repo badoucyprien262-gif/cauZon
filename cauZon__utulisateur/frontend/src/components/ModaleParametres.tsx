@@ -16,6 +16,7 @@ import {
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons } from './AppIcon';
+import ConteneurClavierAdaptatif from './ConteneurClavierAdaptatif';
 import { useNavigation } from '@react-navigation/native';
 import * as ImagePicker from 'expo-image-picker';
 import { useApp } from '../store/ContexteApp';
@@ -613,11 +614,8 @@ export default function ModaleParametres({ visible, onClose }: SettingsModalProp
       visible={visible}
       onRequestClose={onClose}
     >
-      <View style={styles.overlay}>
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          style={styles.keyboardContainer}
-        >
+      <ConteneurClavierAdaptatif style={styles.overlay}>
+        <View style={styles.keyboardContainer}>
           <View style={styles.modalContainer}>
             {/* Barre de drag sur mobile */}
             {Platform.OS !== 'web' && (
@@ -642,6 +640,7 @@ export default function ModaleParametres({ visible, onClose }: SettingsModalProp
               style={{ flex: 1, width: '100%' }}
               contentContainerStyle={[styles.scrollContent, { paddingBottom: Platform.OS === 'web' ? 24 : 45 }]}
               keyboardShouldPersistTaps="handled"
+              keyboardDismissMode="on-drag"
               bounces={true}
             >
               {/* Photo de profil interactive */}
@@ -1485,8 +1484,8 @@ export default function ModaleParametres({ visible, onClose }: SettingsModalProp
               </View>
             </ScrollView>
           </View>
-        </KeyboardAvoidingView>
-      </View>
+        </View>
+      </ConteneurClavierAdaptatif>
 
       {/* Modale VIP intégrée */}
       <ModaleVip

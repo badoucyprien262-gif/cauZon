@@ -92,6 +92,7 @@ if (fs.existsSync(htmlFile)) {
     ` --cauzon-duree-carte: 180ms;` +
     ` --cauzon-duree-page: 260ms;` +
     ` --cauzon-courbe-naturelle: cubic-bezier(0.22, 1, 0.36, 1);` +
+    ` --cauzon-kb-inset: 0px;` +
     `}` +
     `html, body {` +
     ` height: 100% !important;` +
@@ -165,6 +166,13 @@ if (fs.existsSync(htmlFile)) {
     ` backface-visibility: hidden !important;` +
     ` -webkit-backface-visibility: hidden !important;` +
     ` contain: layout paint !important;` +
+    `}` +
+    `/* Masquage fluide de la barre de navigation fixe quand le clavier virtuel PWA est ouvert */` +
+    `body.cauzon-kb-open nav[role="navigation"] {` +
+    ` opacity: 0 !important;` +
+    ` pointer-events: none !important;` +
+    ` transform: translateY(100%) !important;` +
+    ` -webkit-transform: translateY(100%) !important;` +
     `}` +
     `/* Accessibilité & Performance : respect strict de prefers-reduced-motion */` +
     `@media (prefers-reduced-motion: reduce) {` +

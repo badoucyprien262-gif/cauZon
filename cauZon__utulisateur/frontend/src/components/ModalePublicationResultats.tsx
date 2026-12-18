@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import * as DocumentPicker from 'expo-document-picker';
 import { Ionicons } from './AppIcon';
+import ConteneurClavierAdaptatif from './ConteneurClavierAdaptatif';
 import { useApp } from '../store/ContexteApp';
 import type { NaturePublication } from '../types';
 import {
@@ -727,7 +728,7 @@ export default function ModalePublicationResultats({
 
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={() => !publicationEnCours && onClose()}>
-      <View style={styles.backdrop}>
+      <ConteneurClavierAdaptatif style={styles.backdrop}>
         <View style={styles.sheet}>
           <View style={styles.header}>
             <View style={{ flex: 1 }}>
@@ -1564,7 +1565,7 @@ export default function ModalePublicationResultats({
             )}
           </ScrollView>
         </View>
-      </View>
+      </ConteneurClavierAdaptatif>
     </Modal>
   );
 }

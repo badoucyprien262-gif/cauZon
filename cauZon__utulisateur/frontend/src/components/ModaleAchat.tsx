@@ -12,6 +12,7 @@ import {
   ScrollView,
 } from 'react-native';
 import { Ionicons } from './AppIcon';
+import ConteneurClavierAdaptatif from './ConteneurClavierAdaptatif';
 import { WebView } from 'react-native-webview';
 import { useApp } from '../store/ContexteApp';
 import ModaleConnexionRequise, { MotifGating } from './ModaleConnexionRequise';
@@ -398,7 +399,7 @@ export default function ModaleAchat({
   return (
     <>
       <Modal visible={visible} transparent animationType="slide" onRequestClose={fermerProprement}>
-        <View style={styles.overlay}>
+        <ConteneurClavierAdaptatif style={styles.overlay}>
           <View style={styles.card}>
             <View style={styles.header}>
               <View style={{ flex: 1 }}>
@@ -596,7 +597,7 @@ export default function ModaleAchat({
                 </TouchableOpacity>
               </View>
             ) : (
-              <ScrollView contentContainerStyle={styles.body}>
+              <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
                 {isLotMode && lotCount >= 4 && (
                   <View style={styles.vipTipBox}>
                     <Ionicons name="sparkles" size={18} color="#D97706" />
@@ -689,7 +690,7 @@ export default function ModaleAchat({
               </ScrollView>
             )}
           </View>
-        </View>
+        </ConteneurClavierAdaptatif>
       </Modal>
 
       <ModaleConnexionRequise

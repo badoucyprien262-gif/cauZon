@@ -15,6 +15,7 @@ import {
 import { useNavigation } from '@react-navigation/native';
 import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '../components/AppIcon';
+import ConteneurClavierAdaptatif, { useHauteurClavier } from '../components/ConteneurClavierAdaptatif';
 import CouvertureDocument from '../components/CouvertureDocument';
 import { useApp } from '../store/ContexteApp';
 import { supabase } from '../lib/supabase';
@@ -78,6 +79,7 @@ const formaterDateCourte = (iso?: string | null) => {
 
 export default function EcranEspacePosteur() {
   const { couleurs, utilisateur, estConnecteGoogle, nomUtilisateur, photoProfil, definirPhotoProfilLocale, afficherToast, estEnLigne } = useApp();
+  const hauteurClavier = useHauteurClavier();
   const styles = getStyles(couleurs);
   const navigation = useNavigation<any>();
   const retour = useCallback(() => {
@@ -391,7 +393,12 @@ export default function EcranEspacePosteur() {
       <TransitionPage>
         <SafeAreaView style={styles.container}>
           <EnteteSousPage styles={styles} couleurs={couleurs} onRetour={retour} />
-          <ScrollView contentContainerStyle={{ padding: 20, paddingBottom: 120 }}>
+          <ConteneurClavierAdaptatif desactiverPaddingBas>
+          <ScrollView
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="on-drag"
+            contentContainerStyle={{ padding: 20, paddingBottom: 120 + hauteurClavier }}
+          >
             <View style={styles.activationCarte}>
               <TouchableOpacity onPress={choisirPhotoProfil} style={styles.avatarPickerWrap} activeOpacity={0.8}>
                 {avatarApercu ? (
@@ -439,6 +446,7 @@ export default function EcranEspacePosteur() {
             </View>
             <ReglesPublication styles={styles} couleurs={couleurs} />
           </ScrollView>
+          </ConteneurClavierAdaptatif>
         </SafeAreaView>
       </TransitionPage>
     );
@@ -470,7 +478,9 @@ export default function EcranEspacePosteur() {
       <SafeAreaView style={styles.container}>
         <EnteteSousPage styles={styles} couleurs={couleurs} onRetour={retour} />
         <ScrollView
-          contentContainerStyle={{ paddingBottom: 140 }}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          contentContainerStyle={{ paddingBottom: 140 + hauteurClavier }}
           refreshControl={
             <RefreshControl
               refreshing={rafraichissement}

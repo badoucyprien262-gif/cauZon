@@ -999,7 +999,7 @@ export default function EcranBibliotheque() {
 
       {/* 3. Contenu (Vue Dossiers ou Vue Catégorie) */}
       {selectedCategory === null ? (
-        <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent}>
+        <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={styles.scrollContent}>
           {/* Jauge de capacité */}
           <JaugeStockage 
             nombreDocuments={mesDocs.length} 
@@ -1062,7 +1062,7 @@ export default function EcranBibliotheque() {
         </ScrollView>
       ) : (
         /* Vue Contenu de la Catégorie */
-        <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent}>
+        <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={styles.scrollContent}>
           <View style={styles.folderHeader}>
             <TouchableOpacity 
               onPress={() => { setSelectedCategory(null); setSearchQuery(''); }} 

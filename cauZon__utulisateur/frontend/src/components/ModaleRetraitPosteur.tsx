@@ -10,6 +10,7 @@ import {
   ActivityIndicator,
 } from 'react-native';
 import { Ionicons } from './AppIcon';
+import ConteneurClavierAdaptatif from './ConteneurClavierAdaptatif';
 import { useApp } from '../store/ContexteApp';
 import {
   SEUIL_RETRAIT_FCFA,
@@ -106,7 +107,7 @@ export default function ModaleRetraitPosteur({ visible, soldeRetirable, onClose,
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={enCours ? undefined : onClose}>
-      <View style={styles.overlay}>
+      <ConteneurClavierAdaptatif style={styles.overlay}>
         <View style={styles.container}>
           <View style={styles.header}>
             <Text style={styles.title}>Retirer mes gains</Text>
@@ -217,7 +218,7 @@ export default function ModaleRetraitPosteur({ visible, soldeRetirable, onClose,
             </TouchableOpacity>
           )}
         </View>
-      </View>
+      </ConteneurClavierAdaptatif>
     </Modal>
   );
 }

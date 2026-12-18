@@ -17,6 +17,7 @@ import EcranChargementAuth from './src/components/EcranChargementAuth';
 import SasDesktopGatekeeper from './src/pwa/desktop/SasDesktopGatekeeper';
 import EcranLimiteAppareils from './src/components/EcranLimiteAppareils';
 import BanniereInstallationPwaTop from './src/pwa/mobile-android/BanniereInstallationPwaTop';
+import { initialiserGestionnaireClavierPwa } from './src/pwa/clavierVirtuelPwa';
 import ModaleMiseAJourApp from './src/components/ModaleMiseAJourApp';
 import { initialiserGestionnaireNotifications, synchroniserNotificationsManquees } from './src/services/serviceNotifications';
 import { prechargerDonneesAccueil } from './src/services/serviceDocument';
@@ -212,6 +213,12 @@ export default function App() {
   const notificationListener = useRef<Notifications.EventSubscription | undefined>(undefined);
   const responseListener = useRef<Notifications.EventSubscription | undefined>(undefined);
   const dernierAppuiRetourRef = useRef<number>(0);
+
+  // ⌨️ Adaptation clavier virtuel PWA mobile (visualViewport Android PWA & iOS Safari, inactif sur PC)
+  useEffect(() => {
+    if (Platform.OS !== 'web') return;
+    return initialiserGestionnaireClavierPwa();
+  }, []);
 
   // 🤖 Interception globale du bouton Retour sous Android (Conformité Play Store)
   useEffect(() => {

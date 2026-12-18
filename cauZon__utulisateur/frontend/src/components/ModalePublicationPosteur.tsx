@@ -14,6 +14,7 @@ import {
 import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from './AppIcon';
+import ConteneurClavierAdaptatif from './ConteneurClavierAdaptatif';
 import { useApp } from '../store/ContexteApp';
 import {
   publierDocumentPosteur,
@@ -385,7 +386,7 @@ export default function ModalePublicationPosteur({
 
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
-      <View style={styles.overlay}>
+      <ConteneurClavierAdaptatif style={styles.overlay}>
         <View style={styles.modalConteneur}>
           <View style={styles.entete}>
             <View>
@@ -399,7 +400,7 @@ export default function ModalePublicationPosteur({
             </TouchableOpacity>
           </View>
 
-          <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+          <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
             {/* 1. CHOIX OBLIGATOIRE : COMMERCIAL VS BÉNÉVOLE */}
             <Text style={styles.labelSection}>1. Nature de la publication (obligatoire) *</Text>
             <View style={styles.natureGrid}>
@@ -687,7 +688,7 @@ export default function ModalePublicationPosteur({
             </TouchableOpacity>
           </ScrollView>
         </View>
-      </View>
+      </ConteneurClavierAdaptatif>
     </Modal>
   );
 }

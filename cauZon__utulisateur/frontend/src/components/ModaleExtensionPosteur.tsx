@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { Ionicons } from './AppIcon';
+import ConteneurClavierAdaptatif from './ConteneurClavierAdaptatif';
 import { useApp } from '../store/ContexteApp';
 import ModaleConnexionRequise from './ModaleConnexionRequise';
 import {
@@ -207,7 +208,7 @@ export default function ModaleExtensionPosteur({ visible, quotaActuelMo, onClose
   return (
     <>
       <Modal visible={visible} transparent animationType="fade" onRequestClose={fermer}>
-        <View style={styles.overlay}>
+        <ConteneurClavierAdaptatif style={styles.overlay}>
           <View style={styles.container}>
             <View style={styles.header}>
               <Text style={styles.title}>
@@ -357,7 +358,7 @@ export default function ModaleExtensionPosteur({ visible, quotaActuelMo, onClose
 
             <Text style={styles.secure}>🔒 Paiement Mobile Money sécurisé. Aucun numéro n'est conservé.</Text>
           </View>
-        </View>
+        </ConteneurClavierAdaptatif>
       </Modal>
 
       <ModaleConnexionRequise
