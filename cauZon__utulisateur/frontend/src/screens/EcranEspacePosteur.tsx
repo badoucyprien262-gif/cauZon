@@ -22,6 +22,7 @@ import TransitionPage from '../components/TransitionPage';
 import ModaleExtensionPosteur from '../components/ModaleExtensionPosteur';
 import ModalePublicationPosteur from '../components/ModalePublicationPosteur';
 import ModalePublicationResultats from '../components/ModalePublicationResultats';
+import ModaleRectificationResultats from '../components/ModaleRectificationResultats';
 import ModaleRetraitPosteur from '../components/ModaleRetraitPosteur';
 import {
   listerMesLotsResultatsPosteur,
@@ -98,6 +99,7 @@ export default function EcranEspacePosteur() {
   const [docASupprimer, setDocASupprimer] = useState<PublicationPosteur | null>(null);
   const [lotsResultats, setLotsResultats] = useState<LotResultatPosteur[]>([]);
   const [lotResultatASupprimer, setLotResultatASupprimer] = useState<LotResultatPosteur | null>(null);
+  const [lotResultatARectifier, setLotResultatARectifier] = useState<LotResultatPosteur | null>(null);
 
   const [pseudo, setPseudo] = useState('');
   const [bio, setBio] = useState('');
@@ -186,6 +188,7 @@ export default function EcranEspacePosteur() {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'documents', filter: `author_id=eq.${userId}` }, planifierRefresh)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'demandes_retrait_posteurs', filter: `posteur_id=eq.${userId}` }, planifierRefresh)
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'ledger_transactions', filter: `posteur_id=eq.${userId}` }, planifierRefresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'exam_result_batches', filter: `author_id=eq.${userId}` }, planifierRefresh)
       .subscribe();
     return () => {
       if (realtimeTimerRef.current) clearTimeout(realtimeTimerRef.current);
@@ -959,13 +962,36 @@ export default function EcranEspacePosteur() {
                           </Text>
                         </View>
                       </View>
-                      <TouchableOpacity
-                        style={styles.btnSupprResultat}
-                        onPress={() => setLotResultatASupprimer(lot)}
-                        accessibilityLabel="Supprimer ce lot de résultats"
-                      >
-                        <Ionicons name="trash-outline" size={14} color="#FFFFFF" />
-                      </TouchableOpacity>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        <TouchableOpacity
+                          style={[
+                            styles.btnSupprResultat,
+                            { backgroundColor: couleurs.primaire },
+                            posteurBloque && { opacity: 0.45 },
+                          ]}
+                          onPress={() => {
+                            if (posteurBloque) {
+                              afficherToast(
+                                motifBlocagePosteur || "Votre espace posteur est bloqué par l'administration.",
+                                'Rectification bloquée',
+                                'erreur'
+                              );
+                              return;
+                            }
+                            setLotResultatARectifier(lot);
+                          }}
+                          accessibilityLabel="Rectifier les notes ou photos de ce lot"
+                        >
+                          <Ionicons name="create-outline" size={14} color="#FFFFFF" />
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={styles.btnSupprResultat}
+                          onPress={() => setLotResultatASupprimer(lot)}
+                          accessibilityLabel="Supprimer ce lot de résultats"
+                        >
+                          <Ionicons name="trash-outline" size={14} color="#FFFFFF" />
+                        </TouchableOpacity>
+                      </View>
                     </View>
 
                     <Text style={styles.docTitre} numberOfLines={2}>
@@ -1010,6 +1036,12 @@ export default function EcranEspacePosteur() {
         <ModalePublicationResultats
           visible={modaleResultats}
           onClose={() => setModaleResultats(false)}
+          onSuccess={() => charger(true)}
+        />
+        <ModaleRectificationResultats
+          visible={Boolean(lotResultatARectifier)}
+          lot={lotResultatARectifier}
+          onClose={() => setLotResultatARectifier(null)}
           onSuccess={() => charger(true)}
         />
         <ModaleExtensionPosteur

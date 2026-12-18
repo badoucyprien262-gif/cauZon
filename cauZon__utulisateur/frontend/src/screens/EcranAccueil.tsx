@@ -339,12 +339,56 @@ export default function EcranAccueil() {
     loadPromoConfig();
     loadAnnonces();
 
-    // 📡 SYNCHRONISATION EN TEMPS RÉEL (Supabase Realtime)
-    // Se déclenche instantanément dès qu'un posteur ou l'admin ajoute, modifie ou supprime un cours
-    const unsubscribe = souscrireChangementsDocuments(() => {
-      console.log('⚡ Mise à jour instantanée du feed suite à un changement catalogue.');
-      loadDocuments(true);
-      loadAnnonces();
+    // 📡 SYNCHRONISATION EN TEMPS RÉEL (Supabase Realtime ciblé + debouncé + patch 0 ms)
+    // Met à jour automatiquement les compteurs `downloads_count` et l'état des cours entre comptes
+    const unsubscribe = souscrireChangementsDocuments({
+      debounceMs: 450,
+      onDocumentPatch: ({ eventType, record, oldRecord }) => {
+        const targetId = record?.id || oldRecord?.id;
+        if (!targetId) return;
+
+        // Retrait immédiat si supprimé / soft-deleted / dépublié
+        if (
+          eventType === 'DELETE' ||
+          record?.deleted_at ||
+          (record?.status && record.status !== 'published')
+        ) {
+          setDocuments((prev) => prev.filter((d) => d.id !== targetId));
+          setSelectedDocIds((prev) => prev.filter((id) => id !== targetId));
+          return;
+        }
+
+        // Mise à jour en direct (0 ms) des compteurs d'acquisitions/achats et métadonnées
+        if (eventType === 'UPDATE' && record) {
+          setDocuments((prev) =>
+            prev.map((d) =>
+              d.id === targetId
+                ? {
+                    ...d,
+                    downloads_count:
+                      typeof record.downloads_count === 'number'
+                        ? record.downloads_count
+                        : d.downloads_count,
+                    titre: record.titre || d.titre,
+                    prix: typeof record.prix === 'number' ? record.prix : d.prix,
+                    coverUrl: record.cover_url || d.coverUrl,
+                    estCertifie:
+                      typeof record.est_certifie === 'boolean'
+                        ? record.est_certifie
+                        : d.estCertifie,
+                  }
+                : d
+            )
+          );
+        }
+      },
+      onChangementCatalogue: () => {
+        loadDocuments(true);
+      },
+      onChangementAnnonces: () => {
+        loadAnnonces();
+        loadPromoConfig();
+      },
     });
 
     // ⚡ SYNCHRONISATION LOCALE INSTANTANÉE (0 ms après suppression ou publication depuis Espace Posteur)
@@ -765,10 +809,10 @@ export default function EcranAccueil() {
         afficherToast(res.message || 'Impossible de générer le lien de partage.', 'Partage', 'erreur');
         return;
       }
-      // Pré-réchauffage instantané du cache Edge Vercel + couverture R2 pour un aperçu WhatsApp immédiat
+      // Pré-réchauffage instantané du cache Edge Vercel (`cauzon.ci` + `app.cauzon.ci`) + couverture R2
       await prechaufferApercuPartage(res.short_code || res.token, {
         coverUrl: doc.coverUrl || (doc as any).cover_url || null,
-        maxWaitMs: 350,
+        maxWaitMs: 650,
       });
       const extraitDesc = (doc.description || '').replace(/\s+/g, ' ').trim();
       const descCourte = extraitDesc
@@ -776,9 +820,10 @@ export default function EcranAccueil() {
           ? `${extraitDesc.slice(0, 89).trimEnd()}…`
           : extraitDesc
         : '';
+      // Lien seul sur sa propre ligne pour une détection OpenGraph immédiate côté WhatsApp & Facebook
       const messagePartage = descCourte
-        ? `📘 ${doc.titre}\n${descCourte}\n👉 ${res.share_url}`
-        : `📘 ${doc.titre} — Consulte ce cours sur cauZon :\n👉 ${res.share_url}`;
+        ? `📘 ${doc.titre}\n${descCourte}\n\n${res.share_url}`
+        : `📘 ${doc.titre} — Consulte ce cours sur cauZon :\n\n${res.share_url}`;
       let partageNatifEffectue = false;
       if (Platform.OS === 'web') {
         if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {

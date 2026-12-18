@@ -847,49 +847,76 @@ export const FournisseurApp: React.FC<{ children: React.ReactNode }> = ({ childr
     };
   }, [afficherToast, chargerAcquisitionsReelles, chargerStatutVIP, rafraichirDroitsUtilisateur, verifierAppareil]);
 
-  // ── 📡 Canal Supabase Realtime ACTIF (.subscribe()) filtré strictement par user_id ──
+  // ── 📡 Canal Supabase Realtime ACTIF (.subscribe()) filtré par user_id & debouncé (anti-rafale APK/PWA) ──
   useEffect(() => {
     const uid = utilisateur?.id;
     if (!uid) return;
+
+    let actif = true;
+    let timerDroits: ReturnType<typeof setTimeout> | null = null;
+    let timerAppareil: ReturnType<typeof setTimeout> | null = null;
+    let besoinBiblio = false;
+    let besoinVip = false;
+
+    const planifierRefreshDroits = (options: { vip?: boolean; biblio?: boolean }) => {
+      if (!actif) return;
+      if (options.vip) besoinVip = true;
+      if (options.biblio) besoinBiblio = true;
+      if (timerDroits) clearTimeout(timerDroits);
+      timerDroits = setTimeout(() => {
+        timerDroits = null;
+        if (!actif) return;
+        const doVip = besoinVip;
+        const doBiblio = besoinBiblio;
+        besoinVip = false;
+        besoinBiblio = false;
+        if (doVip && doBiblio) {
+          rafraichirDroitsUtilisateur().catch(() => {});
+        } else if (doVip) {
+          chargerStatutVIP().catch(() => {});
+        } else if (doBiblio) {
+          chargerAcquisitionsReelles().catch(() => {});
+        }
+      }, 350);
+    };
+
+    const planifierCheckAppareil = () => {
+      if (!actif) return;
+      if (timerAppareil) clearTimeout(timerAppareil);
+      timerAppareil = setTimeout(() => {
+        timerAppareil = null;
+        if (actif) verifierAppareil().catch(() => {});
+      }, 350);
+    };
 
     const channel = supabase
       .channel(`cauzon-user-realtime-${uid}`)
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'user_devices', filter: `user_id=eq.${uid}` },
-        () => {
-          verifierAppareil().catch(() => {});
-        }
+        planifierCheckAppareil
       )
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'profiles', filter: `id=eq.${uid}` },
-        () => {
-          chargerStatutVIP().catch(() => {});
-        }
+        () => planifierRefreshDroits({ vip: true })
       )
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'user_library_items', filter: `user_id=eq.${uid}` },
-        () => {
-          chargerAcquisitionsReelles().catch(() => {});
-          chargerStatutVIP().catch(() => {});
-        }
+        () => planifierRefreshDroits({ vip: true, biblio: true })
       )
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'abonnements_etudiants', filter: `user_id=eq.${uid}` },
-        () => {
-          chargerStatutVIP().catch(() => {});
-          chargerAcquisitionsReelles().catch(() => {});
-        }
+        () => planifierRefreshDroits({ vip: true, biblio: true })
       )
       .on(
         'postgres_changes',
         { event: 'UPDATE', schema: 'public', table: 'payment_intents', filter: `user_id=eq.${uid}` },
         (payload: any) => {
           if (payload?.new?.statut === 'succeeded') {
-            rafraichirDroitsUtilisateur().catch(() => {});
+            planifierRefreshDroits({ vip: true, biblio: true });
           }
         }
       )
@@ -897,12 +924,15 @@ export const FournisseurApp: React.FC<{ children: React.ReactNode }> = ({ childr
         'postgres_changes',
         { event: 'UPDATE', schema: 'public', table: 'feedbacks', filter: `user_id=eq.${uid}` },
         () => {
-          setAReponseNonLue(true);
+          if (actif) setAReponseNonLue(true);
         }
       )
       .subscribe();
 
     return () => {
+      actif = false;
+      if (timerDroits) clearTimeout(timerDroits);
+      if (timerAppareil) clearTimeout(timerAppareil);
       supabase.removeChannel(channel);
     };
   }, [utilisateur?.id, verifierAppareil, chargerStatutVIP, chargerAcquisitionsReelles, rafraichirDroitsUtilisateur]);

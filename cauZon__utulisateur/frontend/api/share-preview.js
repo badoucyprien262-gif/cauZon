@@ -101,8 +101,53 @@ function getQueryParam(req, key) {
   return String(raw || '').trim();
 }
 
-async function resolveSharedDocument(token) {
+// Cache mémoire d'instance ultra-court (15 s) pour absorber instantanément
+// la rafale pré-réchauffage -> WhatsApp -> Facebook sans compromettre l'invalidation des liens.
+const DOC_CACHE_TTL_MS = 15 * 1000;
+const docHotCache = new Map();
+
+// Cache court (5 min) de vérification d'accessibilité des couvertures publiques
+const COVER_PROBE_TTL_MS = 5 * 60 * 1000;
+const coverProbeCache = new Map();
+
+async function verifyCoverReachable(url, fallbackImage) {
+  if (!url || url === fallbackImage) return fallbackImage;
+  const now = Date.now();
+  const cached = coverProbeCache.get(url);
+  if (cached && now - cached.ts < COVER_PROBE_TTL_MS) {
+    return cached.ok ? url : fallbackImage;
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 900);
+  try {
+    const res = await fetch(url, { method: 'HEAD', redirect: 'follow', signal: controller.signal });
+    const ct = String(res.headers.get('content-type') || '').toLowerCase();
+    const ok = res.ok && (!ct || ct.startsWith('image/'));
+    coverProbeCache.set(url, { ok, ts: now });
+    if (coverProbeCache.size > 300) {
+      const firstKey = coverProbeCache.keys().next().value;
+      if (firstKey) coverProbeCache.delete(firstKey);
+    }
+    return ok ? url : fallbackImage;
+  } catch (_) {
+    // En cas de timeout réseau ponctuel sur la sonde, conserver l'URL publique HTTPS telle quelle
+    return url;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function resolveSharedDocument(token, bypassHotCache = false) {
   if (!token) return null;
+
+  const now = Date.now();
+  if (!bypassHotCache) {
+    const cached = docHotCache.get(token);
+    if (cached && now - cached.ts < DOC_CACHE_TTL_MS) {
+      return cached.doc;
+    }
+  }
 
   const supabaseUrl = (
     process.env.SUPABASE_URL ||
@@ -116,7 +161,7 @@ async function resolveSharedDocument(token) {
     DEFAULT_SUPABASE_ANON_KEY;
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 4000);
+  const timer = setTimeout(() => controller.abort(), 2800);
 
   try {
     const response = await fetch(`${supabaseUrl}/rest/v1/rpc/resoudre_lien_partage`, {
@@ -133,8 +178,15 @@ async function resolveSharedDocument(token) {
     if (!response.ok) return null;
     const payload = await response.json();
     if (payload && payload.success && payload.valid && payload.document) {
+      docHotCache.set(token, { doc: payload.document, ts: now });
+      if (docHotCache.size > 250) {
+        const firstKey = docHotCache.keys().next().value;
+        if (firstKey) docHotCache.delete(firstKey);
+      }
       return payload.document;
     }
+    // Lien révoqué / expiré : purger immédiatement du cache chaud
+    docHotCache.delete(token);
     return null;
   } catch (_) {
     return null;
@@ -208,8 +260,8 @@ module.exports = async function handler(req, res) {
   const lookupToken = code || legacyToken;
   const fallbackImage = fromSite ? FALLBACK_SITE_OG_IMAGE : FALLBACK_APP_OG_IMAGE;
 
-  const doc = lookupToken ? await resolveSharedDocument(lookupToken) : null;
   const isWarmRequest = String(req.headers['x-cauzon-warm'] || '') === '1';
+  const doc = lookupToken ? await resolveSharedDocument(lookupToken, isWarmRequest) : null;
 
   // 3. Lien expiré, remplacé par un nouveau partage ou invalide :
   //    - Navigateur humain : redirection directe 302 vers le catalogue cauZon
@@ -235,7 +287,9 @@ module.exports = async function handler(req, res) {
       : `${docTitle} — cauZon`
     : DEFAULT_TITLE;
   const description = buildDescription(doc, batchCount);
-  const imageUrl = doc ? sanitizeImageUrl(doc.cover_url, fallbackImage) : fallbackImage;
+  const rawCoverUrl = doc ? sanitizeImageUrl(doc.cover_url, fallbackImage) : fallbackImage;
+  const imageUrl = await verifyCoverReachable(rawCoverUrl, fallbackImage);
+  const isFallbackBanner = imageUrl === fallbackImage;
   const imageMime = guessImageMime(imageUrl);
   const imageAlt = docTitle
     ? `Couverture de ${docTitle} sur cauZon`
@@ -287,11 +341,12 @@ module.exports = async function handler(req, res) {
   <meta property="og:description" content="${safeDesc}" />
   <meta property="og:logo" content="${safeLogo}" />
   <meta property="og:image" content="${safeImage}" />
+  <meta property="og:image:url" content="${safeImage}" />
   <meta property="og:image:secure_url" content="${safeImage}" />
   <meta property="og:image:type" content="${safeImageMime}" />
-  <meta property="og:image:width" content="1200" />
-  <meta property="og:image:height" content="630" />
+  ${isFallbackBanner ? '<meta property="og:image:width" content="1200" />\n  <meta property="og:image:height" content="630" />' : ''}
   <meta property="og:image:alt" content="${safeImageAlt}" />
+  <meta itemprop="image" content="${safeImage}" />
 
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="${safeTitle}" />
@@ -415,9 +470,14 @@ module.exports = async function handler(req, res) {
   res.setHeader(
     'Cache-Control',
     doc
-      ? 'public, max-age=0, s-maxage=120, stale-while-revalidate=300'
+      ? 'public, max-age=0, s-maxage=60, stale-while-revalidate=180'
       : 'no-store, no-cache, must-revalidate'
   );
+  // Réponse ultra-rapide sur requête HEAD (sonde Facebook / WhatsApp)
+  if (req.method === 'HEAD') {
+    res.end();
+    return;
+  }
   // Pas de `Vary: User-Agent` sur lien valide : permet au pré-réchauffage de remplir
   // le cache Edge Vercel pour toutes les versions de WhatsApp / Telegram / Facebook.
   res.end(html);

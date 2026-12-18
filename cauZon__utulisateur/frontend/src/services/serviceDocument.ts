@@ -432,15 +432,82 @@ export const mapperDbDocVersDocument = (dbDoc: any): any => {
   };
 };
 
-export const souscrireChangementsDocuments = (onChangement: () => void) => {
+export interface EvenementRealtimeDocument {
+  eventType: 'INSERT' | 'UPDATE' | 'DELETE';
+  record: any;
+  oldRecord?: any;
+}
+
+export interface OptionsSouscriptionDocuments {
+  onChangementCatalogue?: () => void;
+  onChangementAnnonces?: () => void;
+  onDocumentPatch?: (evt: EvenementRealtimeDocument) => void;
+  debounceMs?: number;
+}
+
+/**
+ * Canal Supabase Realtime ciblé et debouncé (APK & Web/PWA) :
+ * - Patch optimiste 0 ms sur `documents` (compteur `downloads_count`, retrait `deleted_at`/`status`)
+ * - Rafraîchissement catalogue debouncé (450 ms) sans rafales réseau
+ * - Nettoyage strict des timers et du canal au démontage
+ */
+export const souscrireChangementsDocuments = (
+  onChangementOuOptions: (() => void) | OptionsSouscriptionDocuments
+) => {
+  const opts: OptionsSouscriptionDocuments =
+    typeof onChangementOuOptions === 'function'
+      ? { onChangementCatalogue: onChangementOuOptions, onChangementAnnonces: onChangementOuOptions }
+      : onChangementOuOptions;
+
+  const delayMs = opts.debounceMs ?? 450;
+  let timerCatalogue: ReturnType<typeof setTimeout> | null = null;
+  let timerAnnonces: ReturnType<typeof setTimeout> | null = null;
+  let estDetruit = false;
+
+  const planifierCatalogue = () => {
+    if (estDetruit || !opts.onChangementCatalogue) return;
+    if (timerCatalogue) clearTimeout(timerCatalogue);
+    timerCatalogue = setTimeout(() => {
+      timerCatalogue = null;
+      if (!estDetruit) opts.onChangementCatalogue?.();
+    }, delayMs);
+  };
+
+  const planifierAnnonces = () => {
+    if (estDetruit || !opts.onChangementAnnonces) return;
+    if (timerAnnonces) clearTimeout(timerAnnonces);
+    timerAnnonces = setTimeout(() => {
+      timerAnnonces = null;
+      if (!estDetruit) opts.onChangementAnnonces?.();
+    }, delayMs);
+  };
+
   const channel = supabase
-    .channel('cauzon-documents-realtime')
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'documents' }, () => onChangement())
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'annonces_bannieres' }, () => onChangement())
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'settings' }, () => onChangement())
+    .channel(`cauzon-documents-realtime-${Math.random().toString(36).slice(2, 8)}`)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'documents' }, (payload: any) => {
+      if (estDetruit) return;
+      const evtType = String(payload?.eventType || 'UPDATE').toUpperCase() as 'INSERT' | 'UPDATE' | 'DELETE';
+      if (opts.onDocumentPatch) {
+        try {
+          opts.onDocumentPatch({
+            eventType: evtType,
+            record: payload?.new ?? null,
+            oldRecord: payload?.old ?? null,
+          });
+        } catch (_) {}
+      }
+      // Sur INSERT ou changement structurel, revalider le feed debouncé ; sur simple incrément
+      // de downloads_count, le patch optimiste suffit et une revalidation légère suit en douceur.
+      planifierCatalogue();
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'annonces_bannieres' }, planifierAnnonces)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'settings' }, planifierAnnonces)
     .subscribe();
 
   return () => {
+    estDetruit = true;
+    if (timerCatalogue) clearTimeout(timerCatalogue);
+    if (timerAnnonces) clearTimeout(timerAnnonces);
     supabase.removeChannel(channel);
   };
 };
@@ -1639,16 +1706,21 @@ export const prechaufferApercuPartage = async (
     options?.batchCount && options.batchCount > 1
       ? `&n=${Math.min(50, Math.floor(options.batchCount))}`
       : '';
-  const previewUrl = `${SHARE_PREVIEW_WARM_BASE}?code=${encodeURIComponent(cleanCode)}&from=site${batchSuffix}`;
+  const previewAppUrl = `${SHARE_PREVIEW_WARM_BASE}?code=${encodeURIComponent(cleanCode)}&from=site${batchSuffix}`;
+  const previewSiteUrl = `${SHARE_BASE_URL}/c/${encodeURIComponent(cleanCode)}?preview=1${batchSuffix}`;
   const coverUrl =
     typeof options?.coverUrl === 'string' && /^https:\/\//i.test(options.coverUrl.trim())
       ? options.coverUrl.trim()
       : null;
 
   const warmPromise = Promise.allSettled([
-    fetch(previewUrl, {
+    fetch(previewAppUrl, {
       method: 'GET',
       headers: { 'x-cauzon-warm': '1' },
+    }).catch(() => {}),
+    fetch(previewSiteUrl, {
+      method: 'GET',
+      ...(Platform.OS === 'web' ? { mode: 'no-cors' as RequestMode } : {}),
     }).catch(() => {}),
     coverUrl
       ? fetch(coverUrl, {
@@ -1658,7 +1730,7 @@ export const prechaufferApercuPartage = async (
       : Promise.resolve(),
   ]);
 
-  const maxWaitMs = Math.max(0, options?.maxWaitMs ?? 350);
+  const maxWaitMs = Math.max(0, options?.maxWaitMs ?? 650);
   if (maxWaitMs === 0) return;
 
   await Promise.race([

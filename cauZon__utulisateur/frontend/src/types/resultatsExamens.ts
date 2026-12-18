@@ -162,3 +162,24 @@ export interface LotResultatPosteur {
   jours_avant_activation?: number;
   jours_restants: number;
 }
+
+export interface EntreeResultatRectifiable {
+  id: string;
+  matricule_raw: string;
+  matricule_norm: string;
+  nom_prenoms: string;
+  moyenne: string | null;
+  statut: string | null;
+  matieres_notes: MatiereNoteItem[] | null;
+  has_photo: boolean;
+}
+
+export interface RectificationEntreePayload {
+  entry_id?: string;
+  matricule_norm?: string;
+  moyenne?: string | null;
+  matieres_notes?: MatiereNoteItem[] | null;
+  matiere_patch?: { matiere: string; note: string };
+  photo_base64?: string | null;
+  remove_photo?: boolean;
+}

@@ -6,6 +6,8 @@
 //   - check_prefix        : vérifie la disponibilité de PREFIXE-ANNEE (actifs)
 //   - create_batch        : crée un lot (<= 45 jours) + insère les entrées validées
 //   - upload_photos_chunk : valide (magic bytes JPEG/PNG/WebP <= 2 Mo) et dépose sur R2 privé
+//   - get_batch_entries   : liste les lignes d'un lot actif pour son posteur originel (rectification)
+//   - rectify_batch_entries : rectifie uniquement notes/moyennes (ligne ou colonne/matière) et photos
 //   - sign_photo          : signe une URL courte (5 min) pour une photo candidat active
 //   - delete_batch        : supprime un lot du posteur + purge ses photos R2
 //   - purge_expired       : purge les lots expirés en base + supprime les photos R2 associées
@@ -585,6 +587,258 @@ serve(async (req: Request) => {
       }
 
       return json({ success: true, uploaded, skipped });
+    }
+
+    // 3c-bis. Lecture des entrées d'un lot par son posteur originel (pour rectification notes/photos)
+    if (action === "get_batch_entries") {
+      const batchId = String(body.batch_id || "").trim();
+      const searchRaw = String(body.search || "").trim().slice(0, 80);
+      const limit = Math.min(500, Math.max(1, Math.floor(Number(body.limit || 250))));
+      const offset = Math.max(0, Math.floor(Number(body.offset || 0)));
+
+      if (!batchId) {
+        return json({ success: false, message: "Lot manquant." }, 400);
+      }
+
+      const { data: batch } = await supabaseAdmin
+        .from("exam_result_batches")
+        .select("id, author_id, titre, etablissement, cle_campagne_norm, has_matieres_notes, total_candidats, activates_at, expires_at, status")
+        .eq("id", batchId)
+        .maybeSingle();
+
+      if (!batch || batch.author_id !== user.id) {
+        return json({ success: false, message: "Publication introuvable ou réservée au posteur originel." }, 403);
+      }
+      if (batch.status !== "active" || new Date(batch.expires_at).getTime() <= Date.now()) {
+        return json({ success: false, message: "Ce lot a expiré et ne peut plus être rectifié." }, 410);
+      }
+
+      let query = supabaseAdmin
+        .from("exam_result_entries")
+        .select("id, matricule_raw, matricule_norm, nom_prenoms, moyenne, statut, matieres_notes, photo_r2_key")
+        .eq("batch_id", batchId)
+        .order("matricule_norm", { ascending: true })
+        .range(offset, offset + limit - 1);
+
+      if (searchRaw) {
+        const safeLike = searchRaw.replace(/[%_,()]/g, " ").trim();
+        if (safeLike) {
+          query = query.or(`matricule_raw.ilike.%${safeLike}%,nom_prenoms.ilike.%${safeLike}%`);
+        }
+      }
+
+      const { data: rows, error: rowsErr } = await query;
+      if (rowsErr) {
+        return json({ success: false, message: rowsErr.message }, 500);
+      }
+
+      const matieresSet = new Set<string>();
+      const entries = (rows || []).map((r: any) => {
+        const mnList = Array.isArray(r.matieres_notes) ? r.matieres_notes : [];
+        for (const mn of mnList) {
+          const nomMat = String(mn?.matiere || "").trim();
+          if (nomMat) matieresSet.add(nomMat);
+        }
+        return {
+          id: r.id,
+          matricule_raw: r.matricule_raw,
+          matricule_norm: r.matricule_norm,
+          nom_prenoms: r.nom_prenoms,
+          moyenne: r.moyenne ?? null,
+          statut: r.statut ?? null,
+          matieres_notes: Array.isArray(r.matieres_notes) ? r.matieres_notes : null,
+          has_photo: Boolean(r.photo_r2_key),
+        };
+      });
+
+      return json({
+        success: true,
+        batch: {
+          id: batch.id,
+          titre: batch.titre,
+          etablissement: batch.etablissement,
+          cle_campagne_norm: batch.cle_campagne_norm,
+          has_matieres_notes: Boolean(batch.has_matieres_notes),
+          total_candidats: Number(batch.total_candidats) || entries.length,
+          activates_at: batch.activates_at,
+          expires_at: batch.expires_at,
+        },
+        entries,
+        matieres_colonnes: Array.from(matieresSet),
+      });
+    }
+
+    // 3c-ter. Rectification ciblée (UNIQUEMENT notes/moyennes et photos) par le posteur originel
+    if (action === "rectify_batch_entries") {
+      const batchId = String(body.batch_id || "").trim();
+      const updates: any[] = Array.isArray(body.updates) ? body.updates : [];
+
+      if (!batchId || updates.length === 0) {
+        return json({ success: false, message: "Aucune rectification à enregistrer." }, 400);
+      }
+      if (updates.length > 250) {
+        return json({ success: false, message: "Maximum 250 rectifications par envoi." }, 400);
+      }
+
+      const { data: batch } = await supabaseAdmin
+        .from("exam_result_batches")
+        .select("id, author_id, has_matieres_notes, status, expires_at")
+        .eq("id", batchId)
+        .maybeSingle();
+
+      if (!batch || batch.author_id !== user.id) {
+        return json({ success: false, message: "Seul le posteur originel peut rectifier ce lot." }, 403);
+      }
+      if (batch.status !== "active" || new Date(batch.expires_at).getTime() <= Date.now()) {
+        return json({ success: false, message: "Ce lot a expiré et ne peut plus être rectifié." }, 410);
+      }
+
+      let updatedCount = 0;
+      let photosUpdated = 0;
+      const oldPhotoKeysToDelete: string[] = [];
+      const rectifiedEntryIds: string[] = [];
+
+      for (const upd of updates) {
+        const entryId = String(upd?.entry_id || "").trim();
+        const matNorm = normaliserSegment(String(upd?.matricule_norm || ""));
+        if (!entryId && !matNorm) continue;
+
+        let findQuery = supabaseAdmin
+          .from("exam_result_entries")
+          .select("id, moyenne, matieres_notes, photo_r2_key")
+          .eq("batch_id", batchId);
+        findQuery = entryId ? findQuery.eq("id", entryId) : findQuery.eq("matricule_norm", matNorm);
+
+        const { data: current } = await findQuery.maybeSingle();
+        if (!current) continue;
+
+        const patch: Record<string, unknown> = {};
+
+        // 1. Rectification de la moyenne (optionnelle)
+        if (Object.prototype.hasOwnProperty.call(upd, "moyenne")) {
+          const valMoy = upd.moyenne === null || upd.moyenne === undefined ? "" : String(upd.moyenne).trim();
+          patch.moyenne = valMoy ? valMoy.slice(0, 40) : null;
+        }
+
+        // 2. Rectification des matières & notes (par ligne complète OU par colonne/matière)
+        if (upd.matiere_patch && typeof upd.matiere_patch === "object") {
+          const targetMatiere = String(upd.matiere_patch.matiere || "").trim().slice(0, 80);
+          const nextNote = String(upd.matiere_patch.note ?? "").trim().slice(0, 32);
+          if (!targetMatiere || !nextNote) {
+            return json(
+              { success: false, message: "Chaque matière rectifiée doit conserver une note valide." },
+              400
+            );
+          }
+          const existingList: Array<{ matiere: string; note: string }> = Array.isArray(current.matieres_notes)
+            ? current.matieres_notes.map((m: any) => ({
+                matiere: String(m?.matiere || "").trim(),
+                note: String(m?.note ?? "").trim(),
+              }))
+            : [];
+          const idx = existingList.findIndex(
+            (m) => m.matiere.toLowerCase() === targetMatiere.toLowerCase()
+          );
+          if (idx >= 0) {
+            existingList[idx] = { matiere: existingList[idx].matiere, note: nextNote };
+          } else {
+            existingList.push({ matiere: targetMatiere, note: nextNote });
+          }
+          patch.matieres_notes = existingList;
+        } else if (Object.prototype.hasOwnProperty.call(upd, "matieres_notes")) {
+          const arr = Array.isArray(upd.matieres_notes) ? upd.matieres_notes : [];
+          const cleanArr = arr
+            .map((mn: any) => ({
+              matiere: String(mn?.matiere || "").trim().slice(0, 80),
+              note: String(mn?.note ?? "").trim().slice(0, 32),
+            }))
+            .filter((mn: { matiere: string; note: string }) => mn.matiere.length > 0 && mn.note.length > 0);
+
+          if (batch.has_matieres_notes && cleanArr.length === 0) {
+            return json(
+              {
+                success: false,
+                message: "Impossible de vider toutes les matières/notes d'un lot où le détail par matière est actif.",
+              },
+              400
+            );
+          }
+          patch.matieres_notes = cleanArr.length > 0 ? cleanArr : null;
+        }
+
+        // 3. Rectification ou suppression de la photo associée sur R2 privé
+        if (upd.remove_photo === true) {
+          if (current.photo_r2_key) {
+            oldPhotoKeysToDelete.push(String(current.photo_r2_key));
+          }
+          patch.photo_r2_key = null;
+          photosUpdated += 1;
+        } else if (typeof upd.photo_base64 === "string" && upd.photo_base64.trim().length > 32) {
+          const bytes = base64ToBytes(upd.photo_base64.trim());
+          const detected = detectImageTypeByMagicBytes(bytes);
+          if (!detected) {
+            return json(
+              { success: false, message: "Photo refusée : format JPEG/PNG/WebP valide requis (2 Mo maximum)." },
+              400
+            );
+          }
+          const newKey = `exam-results/${batchId}/${crypto.randomUUID()}.${detected.ext}`;
+          const uploadedOk = await putObjectR2(newKey, bytes, detected.mime);
+          if (!uploadedOk) {
+            return json(
+              { success: false, message: "Échec d'enregistrement de la photo rectifiée sur le stockage sécurisé." },
+              502
+            );
+          }
+          if (current.photo_r2_key) {
+            oldPhotoKeysToDelete.push(String(current.photo_r2_key));
+          }
+          patch.photo_r2_key = newKey;
+          photosUpdated += 1;
+        }
+
+        if (Object.keys(patch).length === 0) continue;
+
+        const { error: updErr } = await supabaseAdmin
+          .from("exam_result_entries")
+          .update(patch)
+          .eq("id", current.id)
+          .eq("batch_id", batchId);
+
+        if (updErr) {
+          return json({ success: false, message: `Échec de rectification : ${updErr.message}` }, 500);
+        }
+
+        updatedCount += 1;
+        rectifiedEntryIds.push(current.id);
+      }
+
+      // Réinitialiser uniquement `downloaded_at` pour les candidats rectifiés afin qu'ils puissent
+      // retélécharger immédiatement le PDF d'une page mis à jour (sans jamais repayer ni reperdre leurs droits).
+      if (rectifiedEntryIds.length > 0) {
+        try {
+          await supabaseAdmin
+            .from("exam_result_access")
+            .update({ downloaded_at: null })
+            .in("entry_id", rectifiedEntryIds);
+        } catch (_) {}
+      }
+
+      if (oldPhotoKeysToDelete.length > 0) {
+        await deleteObjectsR2(oldPhotoKeysToDelete);
+      }
+
+      return json({
+        success: true,
+        updated_count: updatedCount,
+        photos_updated: photosUpdated,
+        message:
+          updatedCount > 0
+            ? `${updatedCount} candidat${updatedCount > 1 ? "s" : ""} rectifié${updatedCount > 1 ? "s" : ""}${
+                photosUpdated > 0 ? ` (${photosUpdated} photo${photosUpdated > 1 ? "s" : ""})` : ""
+              }. Le PDF d'une page est immédiatement à jour.`
+            : "Aucune modification appliquée.",
+      });
     }
 
     // 3d. Suppression anticipée d'un lot + nettoyage R2

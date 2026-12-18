@@ -261,10 +261,10 @@ export default function EcranBibliotheque() {
       afficherToast(res.message || "Ce document n'est plus partageable (retiré du catalogue).", 'Partage', 'info');
       return;
     }
-    // Pré-réchauffage instantané du cache Edge Vercel + couverture R2 pour un aperçu WhatsApp immédiat
+    // Pré-réchauffage instantané du cache Edge Vercel (`cauzon.ci` + `app.cauzon.ci`) + couverture R2
     await prechaufferApercuPartage(res.short_code || res.token, {
       coverUrl: doc.coverUrl || (doc as any).cover_url || null,
-      maxWaitMs: 350,
+      maxWaitMs: 650,
     });
     const extraitDesc = (doc.description || '').replace(/\s+/g, ' ').trim();
     const descCourte = extraitDesc
@@ -273,8 +273,8 @@ export default function EcranBibliotheque() {
         : extraitDesc
       : '';
     const messagePartage = descCourte
-      ? `📘 ${doc.titre}\n${descCourte}\n👉 ${res.share_url}`
-      : `📘 ${doc.titre} — Consulte ce cours sur cauZon :\n👉 ${res.share_url}`;
+      ? `📘 ${doc.titre}\n${descCourte}\n\n${res.share_url}`
+      : `📘 ${doc.titre} — Consulte ce cours sur cauZon :\n\n${res.share_url}`;
     let partageNatifEffectue = false;
     if (Platform.OS === 'web') {
       if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -371,7 +371,7 @@ export default function EcranBibliotheque() {
       await prechaufferApercuPartage(premier.res.short_code || premier.res.token, {
         batchCount: valides.length,
         coverUrl: premier.doc.coverUrl || (premier.doc as any).cover_url || null,
-        maxWaitMs: 350,
+        maxWaitMs: 650,
       });
 
       // Le 1er lien embarque `?n=N` pour que WhatsApp affiche la couverture du 1er document + le total de la sélection

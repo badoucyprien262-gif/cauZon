@@ -11,8 +11,10 @@
 import { supabase } from '../lib/supabase';
 import type { NaturePublication } from '../types';
 import type {
+  EntreeResultatRectifiable,
   LigneResultatImportee,
   LotResultatPosteur,
+  RectificationEntreePayload,
   ResultatExamenDebloque,
   ResultatExamenNeutre,
 } from '../types/resultatsExamens';
@@ -443,5 +445,92 @@ export async function supprimerLotResultatsPosteur(
   return {
     success: Boolean(res?.success),
     message: res?.message || (res?.success ? 'Publication supprimée.' : 'Échec de suppression.'),
+  };
+}
+
+/**
+ * Charge les entrées d'un lot actif appartenant au posteur originel
+ * afin de rectifier uniquement les notes/moyennes (par ligne ou colonne) et les photos.
+ */
+export async function chargerEntreesLotPourRectification(
+  batchId: string,
+  search = '',
+  limit = 250,
+  offset = 0
+): Promise<{
+  success: boolean;
+  entries: EntreeResultatRectifiable[];
+  matieresColonnes: string[];
+  hasMatieresNotes: boolean;
+  message?: string;
+}> {
+  const res = await appelerExamManager({
+    action: 'get_batch_entries',
+    batch_id: batchId,
+    search: search.trim(),
+    limit,
+    offset,
+  });
+
+  if (!res?.success) {
+    return {
+      success: false,
+      entries: [],
+      matieresColonnes: [],
+      hasMatieresNotes: false,
+      message: res?.message || 'Impossible de charger les candidats de ce lot.',
+    };
+  }
+
+  return {
+    success: true,
+    entries: Array.isArray(res.entries) ? (res.entries as EntreeResultatRectifiable[]) : [],
+    matieresColonnes: Array.isArray(res.matieres_colonnes) ? res.matieres_colonnes : [],
+    hasMatieresNotes: Boolean(res.batch?.has_matieres_notes),
+  };
+}
+
+/**
+ * Enregistre des rectifications ciblées (notes/moyennes et/ou photos) par le posteur originel.
+ * Met immédiatement à jour la base + R2 et réinitialise `downloaded_at` pour les candidats
+ * rectifiés afin qu'ils puissent retélécharger le PDF d'une page mis à jour sans repayer.
+ */
+export async function rectifierLotResultatsPosteur(
+  batchId: string,
+  updates: RectificationEntreePayload[]
+): Promise<{
+  success: boolean;
+  updatedCount: number;
+  photosUpdated: number;
+  message: string;
+}> {
+  if (!batchId || !Array.isArray(updates) || updates.length === 0) {
+    return {
+      success: false,
+      updatedCount: 0,
+      photosUpdated: 0,
+      message: 'Aucune rectification sélectionnée.',
+    };
+  }
+
+  const res = await appelerExamManager(
+    {
+      action: 'rectify_batch_entries',
+      batch_id: batchId,
+      updates,
+    },
+    true,
+    45000
+  );
+
+  return {
+    success: Boolean(res?.success),
+    updatedCount: Number(res?.updated_count || 0),
+    photosUpdated: Number(res?.photos_updated || 0),
+    message:
+      res?.message ||
+      (res?.success
+        ? 'Rectifications enregistrées. Le PDF d’une page est immédiatement à jour.'
+        : 'Impossible d’enregistrer les rectifications.'),
   };
 }
