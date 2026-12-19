@@ -27,7 +27,7 @@ const formatOperationLabel = (typeOp?: string | null, docTitle?: string | null):
       return docTitle ? `📄 ${docTitle}` : "📄 Achat Cours à l'acte (200 F)";
     case 'abonnement_vip':
       return '👑 Abonnement Pass VIP (1 000 F / 30j)';
-    case 'extension_bibliotheque':
+    case 'extension_lambda':
       return '📦 Extension Bibliothèque (+21 docs / 1 500 F)';
     case 'extension_posteur':
       return '🚀 Extension Stockage Posteur (+400 Mo / 1 500 F)';
@@ -92,7 +92,7 @@ export const fetchFinancialData = async (): Promise<FinancialStats> => {
       const typeOp = String(tx.type_operation || 'achat_acte');
       const montantBrut = Number(tx.montant_brut ?? 0);
       const partPosteur = Number(tx.part_posteur ?? 0);
-      const partCauzon = Number(tx.part_cauzon ?? 0);
+      const partCauzon = Number(tx.part_cauzon_nette ?? 0);
       const userId = (tx.user_id as string) || (tx.posteur_id as string) || null;
       const docId = (tx.document_id as string) || null;
       const profile = userId ? profilesMap.get(userId) : undefined;
@@ -100,7 +100,7 @@ export const fetchFinancialData = async (): Promise<FinancialStats> => {
 
       if (typeOp === 'achat_acte') countCours++;
       else if (typeOp === 'abonnement_vip') countVip++;
-      else if (typeOp === 'extension_bibliotheque') countStockage++;
+      else if (typeOp === 'extension_lambda') countStockage++;
       else if (typeOp === 'extension_posteur') countPosteur++;
 
       const isWithdrawal = typeOp === 'retrait_posteur';
@@ -268,7 +268,7 @@ export const fetchHistoriqueTransactionsAdmin = async (
         type_achat: typeOp,
         montant: Number(t.montant_brut ?? 0),
         part_posteur: Number(t.part_posteur ?? 0),
-        part_cauzon: Number(t.part_cauzon ?? 0),
+        part_cauzon: Number(t.part_cauzon_nette ?? 0),
         devise: 'XOF',
         operateur: typeOp === 'retrait_posteur' ? 'FeexPay Payout' : 'FeexPay',
         statut: 'completed',

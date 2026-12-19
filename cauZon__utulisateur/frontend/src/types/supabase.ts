@@ -1,4 +1,4 @@
-﻿export type Json =
+export type Json =
   | string
   | number
   | boolean
@@ -35,6 +35,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           acquisitions_utilisees?: number
           created_at?: string
@@ -97,6 +98,7 @@ export type Database = {
           updated_at: string | null
           user_id: string | null
         }
+        ComputedFields: never
         Insert: {
           acquisition_type?: string | null
           created_at?: string
@@ -152,6 +154,7 @@ export type Database = {
           type_importance: string | null
           updated_at: string | null
         }
+        ComputedFields: never
         Insert: {
           ciblage_role?: string | null
           contenu_detaille?: string | null
@@ -205,8 +208,11 @@ export type Database = {
           id: string
           idempotency_key: string
           montant: number
+          montant_net: number | null
           motif_rejet: string | null
           operateur: string
+          payout_fee_platform_borne: number
+          payout_fee_poster_borne: number
           posteur_id: string
           reference_feexpay_payout: string | null
           statut: string
@@ -214,13 +220,17 @@ export type Database = {
           traite_par: string | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
           idempotency_key: string
           montant: number
+          montant_net?: number | null
           motif_rejet?: string | null
           operateur: string
+          payout_fee_platform_borne?: number
+          payout_fee_poster_borne?: number
           posteur_id: string
           reference_feexpay_payout?: string | null
           statut?: string
@@ -233,8 +243,11 @@ export type Database = {
           id?: string
           idempotency_key?: string
           montant?: number
+          montant_net?: number | null
           motif_rejet?: string | null
           operateur?: string
+          payout_fee_platform_borne?: number
+          payout_fee_poster_borne?: number
           posteur_id?: string
           reference_feexpay_payout?: string | null
           statut?: string
@@ -244,6 +257,39 @@ export type Database = {
         }
         Relationships: []
       }
+      device_revocation_events: {
+        Row: {
+          device_id: string | null
+          device_name: string | null
+          id: string
+          revoked_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          device_id?: string | null
+          device_name?: string | null
+          id?: string
+          revoked_at?: string
+          user_id: string
+        }
+        Update: {
+          device_id?: string | null
+          device_name?: string | null
+          id?: string
+          revoked_at?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "device_revocation_events_device_id_fkey"
+            columns: ["device_id"]
+            isOneToOne: false
+            referencedRelation: "user_devices"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       document_share_links: {
         Row: {
           created_at: string
@@ -251,15 +297,18 @@ export type Database = {
           id: string
           is_active: boolean
           revoked_at: string | null
+          short_code: string | null
           token: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           document_id: string
           id?: string
           is_active?: boolean
           revoked_at?: string | null
+          short_code?: string | null
           token: string
           user_id: string
         }
@@ -269,6 +318,7 @@ export type Database = {
           id?: string
           is_active?: boolean
           revoked_at?: string | null
+          short_code?: string | null
           token?: string
           user_id?: string
         }
@@ -310,12 +360,14 @@ export type Database = {
           id: string
           importance_level: string | null
           is_active: boolean | null
+          is_optimized: boolean
           limite_apercu_pages: number | null
           limite_apercu_type: string | null
           limite_apercu_valeur: number | null
           nature_publication: string
           nombre_pages: number | null
           pages_gratuites: number
+          preview_file_key: string | null
           prix: number | null
           scheduled_at: string | null
           status: string | null
@@ -325,6 +377,7 @@ export type Database = {
           titre: string | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           author_avatar_url?: string | null
           author_id?: string | null
@@ -345,12 +398,14 @@ export type Database = {
           id?: string
           importance_level?: string | null
           is_active?: boolean | null
+          is_optimized?: boolean
           limite_apercu_pages?: number | null
           limite_apercu_type?: string | null
           limite_apercu_valeur?: number | null
           nature_publication?: string
           nombre_pages?: number | null
           pages_gratuites?: number
+          preview_file_key?: string | null
           prix?: number | null
           scheduled_at?: string | null
           status?: string | null
@@ -380,12 +435,14 @@ export type Database = {
           id?: string
           importance_level?: string | null
           is_active?: boolean | null
+          is_optimized?: boolean
           limite_apercu_pages?: number | null
           limite_apercu_type?: string | null
           limite_apercu_valeur?: number | null
           nature_publication?: string
           nombre_pages?: number | null
           pages_gratuites?: number
+          preview_file_key?: string | null
           prix?: number | null
           scheduled_at?: string | null
           status?: string | null
@@ -396,6 +453,189 @@ export type Database = {
           updated_at?: string
         }
         Relationships: []
+      }
+      exam_result_accesses: {
+        Row: {
+          access_mode: string
+          batch_id: string
+          download_count: number
+          downloaded_at: string | null
+          entry_id: string
+          id: string
+          payment_intent_id: string | null
+          unlocked_at: string
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          access_mode: string
+          batch_id: string
+          download_count?: number
+          downloaded_at?: string | null
+          entry_id: string
+          id?: string
+          payment_intent_id?: string | null
+          unlocked_at?: string
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          access_mode?: string
+          batch_id?: string
+          download_count?: number
+          downloaded_at?: string | null
+          entry_id?: string
+          id?: string
+          payment_intent_id?: string | null
+          unlocked_at?: string
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "exam_result_accesses_batch_id_fkey"
+            columns: ["batch_id"]
+            isOneToOne: false
+            referencedRelation: "exam_result_batches"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "exam_result_accesses_entry_id_fkey"
+            columns: ["entry_id"]
+            isOneToOne: false
+            referencedRelation: "exam_result_entries"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "exam_result_accesses_payment_intent_id_fkey"
+            columns: ["payment_intent_id"]
+            isOneToOne: false
+            referencedRelation: "payment_intents"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      exam_result_batches: {
+        Row: {
+          activates_at: string
+          annee: number
+          author_id: string
+          cle_campagne_norm: string
+          created_at: string
+          downloads_count: number
+          duree_jours: number
+          est_gratuit: boolean
+          etablissement: string | null
+          expires_at: string
+          has_matieres_notes: boolean
+          id: string
+          nature_publication: string
+          prefixe_norm: string
+          prefixe_raw: string
+          prix_fcfa: number
+          status: string
+          titre: string
+          total_candidats: number
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          activates_at?: string
+          annee: number
+          author_id: string
+          cle_campagne_norm: string
+          created_at?: string
+          downloads_count?: number
+          duree_jours?: number
+          est_gratuit?: boolean
+          etablissement?: string | null
+          expires_at: string
+          has_matieres_notes?: boolean
+          id?: string
+          nature_publication?: string
+          prefixe_norm: string
+          prefixe_raw: string
+          prix_fcfa?: number
+          status?: string
+          titre: string
+          total_candidats?: number
+          updated_at?: string
+        }
+        Update: {
+          activates_at?: string
+          annee?: number
+          author_id?: string
+          cle_campagne_norm?: string
+          created_at?: string
+          downloads_count?: number
+          duree_jours?: number
+          est_gratuit?: boolean
+          etablissement?: string | null
+          expires_at?: string
+          has_matieres_notes?: boolean
+          id?: string
+          nature_publication?: string
+          prefixe_norm?: string
+          prefixe_raw?: string
+          prix_fcfa?: number
+          status?: string
+          titre?: string
+          total_candidats?: number
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      exam_result_entries: {
+        Row: {
+          batch_id: string
+          created_at: string
+          id: string
+          lookup_key_norm: string
+          matieres_notes: Json | null
+          matricule_norm: string
+          matricule_raw: string
+          moyenne: string | null
+          nom_prenoms: string
+          photo_r2_key: string | null
+          statut: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          batch_id: string
+          created_at?: string
+          id?: string
+          lookup_key_norm: string
+          matieres_notes?: Json | null
+          matricule_norm: string
+          matricule_raw: string
+          moyenne?: string | null
+          nom_prenoms: string
+          photo_r2_key?: string | null
+          statut?: string | null
+        }
+        Update: {
+          batch_id?: string
+          created_at?: string
+          id?: string
+          lookup_key_norm?: string
+          matieres_notes?: Json | null
+          matricule_norm?: string
+          matricule_raw?: string
+          moyenne?: string | null
+          nom_prenoms?: string
+          photo_r2_key?: string | null
+          statut?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "exam_result_entries_batch_id_fkey"
+            columns: ["batch_id"]
+            isOneToOne: false
+            referencedRelation: "exam_result_batches"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       feedbacks: {
         Row: {
@@ -413,6 +653,7 @@ export type Database = {
           user_id: string | null
           username: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string | null
           device_id: string
@@ -457,12 +698,15 @@ export type Database = {
           part_cauzon_brute: number
           part_cauzon_nette: number
           part_posteur: number
+          payout_fee_platform_borne: number
+          payout_fee_poster_borne: number
           posteur_id: string | null
           reference_externe: string | null
           statut: string
           type_operation: string
           user_id: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           document_id?: string | null
@@ -474,6 +718,8 @@ export type Database = {
           part_cauzon_brute?: number
           part_cauzon_nette?: number
           part_posteur?: number
+          payout_fee_platform_borne?: number
+          payout_fee_poster_borne?: number
           posteur_id?: string | null
           reference_externe?: string | null
           statut?: string
@@ -491,6 +737,8 @@ export type Database = {
           part_cauzon_brute?: number
           part_cauzon_nette?: number
           part_posteur?: number
+          payout_fee_platform_borne?: number
+          payout_fee_poster_borne?: number
           posteur_id?: string | null
           reference_externe?: string | null
           statut?: string
@@ -518,26 +766,31 @@ export type Database = {
         Row: {
           created_at: string
           document_id: string | null
+          document_ids: string[] | null
           expected_amount: number
           feexpay_reference: string | null
           id: string
           idempotency_key: string
-          metadata: Json
+          metadata: NonNullable<Json>
           operateur: string | null
+          result_entry_id: string | null
           statut: string
           type_operation: string
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           document_id?: string | null
+          document_ids?: string[] | null
           expected_amount: number
           feexpay_reference?: string | null
           id?: string
           idempotency_key: string
-          metadata?: Json
+          metadata?: NonNullable<Json>
           operateur?: string | null
+          result_entry_id?: string | null
           statut?: string
           type_operation: string
           updated_at?: string
@@ -546,12 +799,14 @@ export type Database = {
         Update: {
           created_at?: string
           document_id?: string | null
+          document_ids?: string[] | null
           expected_amount?: number
           feexpay_reference?: string | null
           id?: string
           idempotency_key?: string
-          metadata?: Json
+          metadata?: NonNullable<Json>
           operateur?: string | null
+          result_entry_id?: string | null
           statut?: string
           type_operation?: string
           updated_at?: string
@@ -572,16 +827,26 @@ export type Database = {
             referencedRelation: "documents"
             referencedColumns: ["id"]
           },
+          {
+            foreignKeyName: "payment_intents_result_entry_id_fkey"
+            columns: ["result_entry_id"]
+            isOneToOne: false
+            referencedRelation: "exam_result_entries"
+            referencedColumns: ["id"]
+          },
         ]
       }
       posteurs_wallets: {
         Row: {
           avatar_url: string | null
           bio_createur: string | null
+          bloque_le: string | null
           created_at: string | null
           cumul_gains_historique: number | null
           espace_utilise_mo: number | null
+          est_bloque: boolean
           est_posteur_actif: boolean | null
+          motif_blocage: string | null
           pseudo_createur: string | null
           quota_stockage_mo: number | null
           seuil_alerte_stockage_mo: number
@@ -590,13 +855,17 @@ export type Database = {
           updated_at: string | null
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           avatar_url?: string | null
           bio_createur?: string | null
+          bloque_le?: string | null
           created_at?: string | null
           cumul_gains_historique?: number | null
           espace_utilise_mo?: number | null
+          est_bloque?: boolean
           est_posteur_actif?: boolean | null
+          motif_blocage?: string | null
           pseudo_createur?: string | null
           quota_stockage_mo?: number | null
           seuil_alerte_stockage_mo?: number
@@ -608,10 +877,13 @@ export type Database = {
         Update: {
           avatar_url?: string | null
           bio_createur?: string | null
+          bloque_le?: string | null
           created_at?: string | null
           cumul_gains_historique?: number | null
           espace_utilise_mo?: number | null
+          est_bloque?: boolean
           est_posteur_actif?: boolean | null
+          motif_blocage?: string | null
           pseudo_createur?: string | null
           quota_stockage_mo?: number | null
           seuil_alerte_stockage_mo?: number
@@ -644,6 +916,7 @@ export type Database = {
           username: string | null
           vip_expiration_date: string | null
         }
+        ComputedFields: never
         Insert: {
           avatar_url?: string | null
           ban_reason?: string | null
@@ -698,6 +971,7 @@ export type Database = {
           updated_at: string
           user_id: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           device_id: string
@@ -723,6 +997,7 @@ export type Database = {
           key: string
           value: Json | null
         }
+        ComputedFields: never
         Insert: {
           key: string
           value?: Json | null
@@ -746,6 +1021,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           device_fingerprint: string
@@ -785,6 +1061,7 @@ export type Database = {
           title: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           bucket?: string
           cloud_path?: string | null
@@ -829,6 +1106,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           abonnement_id?: string | null
           created_at?: string
@@ -902,6 +1180,7 @@ export type Database = {
           status: string | null
           titre: string | null
         }
+        ComputedFields: never
         Insert: {
           author_id?: string | null
           author_pseudo?: string | null
@@ -938,6 +1217,7 @@ export type Database = {
           total_acquisitions_recues: number | null
           user_id: string | null
         }
+        ComputedFields: never
         Insert: {
           avatar_url?: string | null
           bio_createur?: string | null
@@ -972,13 +1252,26 @@ export type Database = {
           total_retraits_verses: number | null
           total_transactions_ventes: number | null
         }
+        ComputedFields: never
         Relationships: []
       }
     }
     Functions: {
       acquerir_document_vip: { Args: { p_document_id: string }; Returns: Json }
+      acquerir_resultat_examen_vip: {
+        Args: { p_entry_id: string }
+        Returns: Json
+      }
       activer_espace_posteur: {
         Args: { p_avatar_url?: string; p_bio?: string; p_pseudo?: string }
+        Returns: Json
+      }
+      admin_set_posteur_lock: {
+        Args: {
+          p_est_bloque: boolean
+          p_motif?: string
+          p_target_user_id: string
+        }
         Returns: Json
       }
       admin_set_user_ban: {
@@ -990,12 +1283,26 @@ export type Database = {
         }
         Returns: Json
       }
+      confirmer_telechargement_resultat: {
+        Args: { p_entry_id: string }
+        Returns: Json
+      }
       demander_retrait_posteur: {
         Args: {
           p_idempotency_key: string
           p_montant: number
           p_operateur: string
           p_posteur_id: string
+        }
+        Returns: Json
+      }
+      demander_retrait_posteur_v2: {
+        Args: {
+          p_fee_rate?: number
+          p_idempotency_key: string
+          p_montant_net: number
+          p_operateur: string
+          p_telephone: string
         }
         Returns: Json
       }
@@ -1008,7 +1315,15 @@ export type Database = {
         }
         Returns: Json
       }
+      generer_code_partage_court: {
+        Args: { p_length?: number }
+        Returns: string
+      }
       generer_lien_partage: { Args: { p_document_id: string }; Returns: Json }
+      get_device_management_status: {
+        Args: Record<PropertyKey, never>
+        Returns: Json
+      }
       get_historique_financier_posteur: {
         Args: { p_limit?: number }
         Returns: Json
@@ -1040,12 +1355,14 @@ export type Database = {
           id: string
           importance_level: string | null
           is_active: boolean | null
+          is_optimized: boolean
           limite_apercu_pages: number | null
           limite_apercu_type: string | null
           limite_apercu_valeur: number | null
           nature_publication: string
           nombre_pages: number | null
           pages_gratuites: number
+          preview_file_key: string | null
           prix: number | null
           scheduled_at: string | null
           status: string | null
@@ -1062,8 +1379,14 @@ export type Database = {
           isSetofReturn: true
         }
       }
-      get_user_library_status: { Args: never; Returns: Json }
-      get_vue_comptable_cauzon: { Args: never; Returns: Json }
+      get_user_library_status: {
+        Args: Record<PropertyKey, never>
+        Returns: Json
+      }
+      get_vue_comptable_cauzon: {
+        Args: Record<PropertyKey, never>
+        Returns: Json
+      }
       importer_document_personnel: {
         Args: {
           p_file_size_bytes?: number
@@ -1074,7 +1397,21 @@ export type Database = {
         }
         Returns: Json
       }
-      is_admin: { Args: never; Returns: boolean }
+      is_admin: { Args: Record<PropertyKey, never>; Returns: boolean }
+      lister_mes_lots_resultats: {
+        Args: Record<PropertyKey, never>
+        Returns: Json
+      }
+      normaliser_segment_resultat: { Args: { p_val: string }; Returns: string }
+      obtenir_resultat_examen_debloque: {
+        Args: { p_entry_id: string }
+        Returns: Json
+      }
+      purger_resultats_examens_expires: {
+        Args: Record<PropertyKey, never>
+        Returns: Json
+      }
+      rechercher_resultat_examen: { Args: { p_query: string }; Returns: Json }
       register_or_verify_device: {
         Args: {
           p_device_fingerprint: string
@@ -1093,6 +1430,11 @@ export type Database = {
         Args: { p_document_id: string }
         Returns: Json
       }
+      supprimer_documents_bibliotheque_lot: {
+        Args: { p_item_ids: string[] }
+        Returns: Json
+      }
+      supprimer_lot_resultats: { Args: { p_batch_id: string }; Returns: Json }
       traiter_paiement_feexpay_valide: {
         Args: {
           p_document_id?: string
@@ -1238,4 +1580,3 @@ export const Constants = {
     Enums: {},
   },
 } as const
-

@@ -19,6 +19,8 @@ const DEFAULT_SANDBOX_STATUS_BASE_URL =
   "https://sandbox-api.feexpay.me/api/transactions/public/single/status";
 const DEFAULT_LIVE_STATUS_BASE_URL =
   "https://api.feexpay.me/api/transactions/status";
+const WEBHOOK_TIMESTAMP_MAX_SKEW_SECONDS = 300;
+const S2S_VERIFY_TIMEOUT_MS = 15_000;
 
 const supabaseAdmin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
 
@@ -97,18 +99,47 @@ async function computeHmacSha256Hex(secret: string, payload: string): Promise<st
 }
 
 /**
+ * Vérifie la fenêtre anti-replay (±300s) sur `x-feexpay-timestamp` lorsque le header est fourni.
+ * Supporte les timestamps Unix (secondes ou millisecondes) ainsi que le format ISO-8601.
+ */
+function verifierFenetreTimestamp(
+  timestampHeader: string,
+  maxSkewSeconds = WEBHOOK_TIMESTAMP_MAX_SKEW_SECONDS
+): boolean {
+  const ts = timestampHeader.trim();
+  if (!ts) return true;
+
+  let tsMs: number;
+  if (/^\d+(\.\d+)?$/.test(ts)) {
+    const num = Number(ts);
+    if (!Number.isFinite(num) || num <= 0) return false;
+    tsMs = num > 1e12 ? num : num * 1000;
+  } else {
+    const parsed = Date.parse(ts);
+    if (Number.isNaN(parsed)) return false;
+    tsMs = parsed;
+  }
+
+  return Math.abs(Date.now() - tsMs) <= maxSkewSeconds * 1000;
+}
+
+/**
  * Vérifie la signature HMAC-SHA256 FeexPay :
  *   1. Format officiel versionné : `x-feexpay-signature: v1=<hex>` (peut contenir plusieurs paires séparées par `,` ou espace)
  *      calculé sur `${x-feexpay-timestamp}.${x-feexpay-delivery-id}.${rawBody}`.
  *   2. Format historique simple : `sha256=<hex>` ou `<hex>` calculé directement sur `rawBody`.
+ * Fail-closed en mode live : refuse systématiquement si FEEXPAY_WEBHOOK_SECRET est absent.
  */
 async function verifierSignatureHmac(
   rawBody: string,
   signatureHeader: string,
   timestampHeader: string,
-  deliveryIdHeader: string
+  deliveryIdHeader: string,
+  paymentMode: PaymentMode
 ): Promise<boolean> {
-  if (!FEEXPAY_WEBHOOK_SECRET) return true;
+  if (!FEEXPAY_WEBHOOK_SECRET) {
+    return paymentMode !== "live";
+  }
   if (!signatureHeader) return false;
 
   const tokens = signatureHeader
@@ -188,13 +219,33 @@ serve(async (req: Request) => {
       return json({ error: "Service de paiement temporairement indisponible." }, 503);
     }
 
+    const paymentMode = await resolvePaymentMode();
+
+    // Fail-closed strict en mode live : refus si le secret HMAC webhook est absent
+    if (paymentMode === "live" && !FEEXPAY_WEBHOOK_SECRET) {
+      console.error("🛑 [feexpay-webhook] FEEXPAY_WEBHOOK_SECRET manquante en mode live (fail-closed).");
+      return json({ error: "Configuration webhook invalide." }, 503);
+    }
+
     const rawBody = await req.text();
 
-    // 1. Vérification signature HMAC si secret configuré (support v1= officiel + sha256= historique)
+    // 1. Fenêtre anti-replay (300s) sur x-feexpay-timestamp si fourni + vérification HMAC
     const sigHeader = (req.headers.get("x-feexpay-signature") || "").trim();
     const tsHeader = (req.headers.get("x-feexpay-timestamp") || "").trim();
     const deliveryIdHeader = (req.headers.get("x-feexpay-delivery-id") || "").trim();
-    const sigOk = await verifierSignatureHmac(rawBody, sigHeader, tsHeader, deliveryIdHeader);
+
+    if (tsHeader && !verifierFenetreTimestamp(tsHeader, WEBHOOK_TIMESTAMP_MAX_SKEW_SECONDS)) {
+      console.warn("⚠️ [feexpay-webhook] Rejet anti-replay : x-feexpay-timestamp hors fenêtre ±300s.");
+      return json({ error: "Horodatage webhook expiré ou invalide." }, 401);
+    }
+
+    const sigOk = await verifierSignatureHmac(
+      rawBody,
+      sigHeader,
+      tsHeader,
+      deliveryIdHeader,
+      paymentMode
+    );
     if (!sigOk) {
       return json({ error: "Signature invalide." }, 401);
     }
@@ -255,33 +306,34 @@ serve(async (req: Request) => {
       return json({ success: true, already_processed: true, intent_id: intent.id });
     }
 
-    if (STATUTS_ECHEC.has(statusRaw)) {
-      await supabaseAdmin
-        .from("payment_intents")
-        .update({
-          statut: statusRaw.includes("CANCEL") ? "cancelled" : "failed",
-          feexpay_reference: reference,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", intent.id);
-
-      return json({ success: true, statut: statusRaw, intent_id: intent.id });
-    }
-
-    if (!STATUTS_SUCCES.has(statusRaw)) {
+    // Aucune mutation de payment_intents (ni failed ni cancelled) avant confirmation S2S FeexPay
+    if (!STATUTS_SUCCES.has(statusRaw) && !STATUTS_ECHEC.has(statusRaw)) {
       return json({ success: true, ignored: true, statut: statusRaw });
     }
 
     // 3. Vérification obligatoire serveur-à-serveur auprès de l'API FeexPay (sandbox ou live)
-    const paymentMode = await resolvePaymentMode();
     const statusBaseUrl = resolveStatusBaseUrl(paymentMode);
-    const verifyRes = await fetch(`${statusBaseUrl}/${encodeURIComponent(reference)}`, {
-      method: "GET",
-      headers: {
-        "Authorization": `Bearer ${FEEXPAY_SECRET_KEY}`,
-        "Content-Type": "application/json",
-      },
-    });
+    const verifyController = new AbortController();
+    const verifyTimeoutId = setTimeout(() => verifyController.abort(), S2S_VERIFY_TIMEOUT_MS);
+    let verifyRes: Response;
+    try {
+      verifyRes = await fetch(`${statusBaseUrl}/${encodeURIComponent(reference)}`, {
+        method: "GET",
+        signal: verifyController.signal,
+        headers: {
+          "Authorization": `Bearer ${FEEXPAY_SECRET_KEY}`,
+          "Content-Type": "application/json",
+        },
+      });
+    } catch (verifyErr) {
+      console.warn(
+        `⚠️ [feexpay-webhook] Erreur réseau/timeout vérification S2S (${paymentMode}) sur ${statusBaseUrl} :`,
+        verifyErr instanceof Error ? verifyErr.message : String(verifyErr)
+      );
+      return json({ error: "Impossible de confirmer le paiement pour l'instant." }, 502);
+    } finally {
+      clearTimeout(verifyTimeoutId);
+    }
 
     if (!verifyRes.ok) {
       console.warn(
@@ -293,20 +345,67 @@ serve(async (req: Request) => {
     const remoteJson = await verifyRes.json().catch(() => ({}));
     const remoteObj = remoteJson?.data || remoteJson;
     const remoteStatus = String(remoteObj?.status || "").toUpperCase().trim();
-    const remoteAmount = Number(remoteObj?.amount ?? dataObj?.amount ?? 0);
+
+    if (STATUTS_ECHEC.has(remoteStatus)) {
+      await supabaseAdmin
+        .from("payment_intents")
+        .update({
+          statut: remoteStatus.includes("CANCEL") ? "cancelled" : "failed",
+          feexpay_reference: reference,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", intent.id)
+        .neq("statut", "succeeded");
+
+      return json({ success: true, statut: remoteStatus, intent_id: intent.id });
+    }
 
     if (!STATUTS_SUCCES.has(remoteStatus)) {
       return json({ error: "Transaction non confirmée." }, 400);
     }
 
-    // 4. Contrôle anti-tampering du montant
+    // 4. Contrôle strict S2S de la devise (XOF si retournée) et du montant (aucun fallback dataObj?.amount)
+    const rawRemoteCurrency =
+      remoteObj?.currency ??
+      remoteObj?.devise ??
+      remoteObj?.currency_code ??
+      null;
+    if (
+      rawRemoteCurrency !== null &&
+      rawRemoteCurrency !== undefined &&
+      String(rawRemoteCurrency).trim() !== ""
+    ) {
+      const normalizedCurrency = String(rawRemoteCurrency).toUpperCase().trim();
+      if (normalizedCurrency !== "XOF") {
+        await supabaseAdmin
+          .from("payment_intents")
+          .update({
+            statut: "failed",
+            feexpay_reference: reference,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", intent.id)
+          .neq("statut", "succeeded");
+        return json({ error: `Devise non supportée (${normalizedCurrency}).` }, 400);
+      }
+    }
+
+    const rawRemoteAmount = remoteObj?.amount ?? remoteObj?.montant ?? null;
+    const remoteAmount =
+      rawRemoteAmount !== null &&
+      rawRemoteAmount !== undefined &&
+      String(rawRemoteAmount).trim() !== ""
+        ? Number(rawRemoteAmount)
+        : NaN;
+
     const expectedAmount = Number(intent.expected_amount);
-    if (!Number.isFinite(remoteAmount) || remoteAmount < expectedAmount) {
+    if (!Number.isFinite(remoteAmount) || remoteAmount <= 0 || remoteAmount < expectedAmount) {
       await supabaseAdmin
         .from("payment_intents")
         .update({ statut: "failed", feexpay_reference: reference, updated_at: new Date().toISOString() })
-        .eq("id", intent.id);
-      return json({ error: "Montant réglé insuffisant." }, 400);
+        .eq("id", intent.id)
+        .neq("statut", "succeeded");
+      return json({ error: "Montant confirmé par FeexPay manquant ou insuffisant." }, 400);
     }
 
     // 5. Validation atomique & idempotente

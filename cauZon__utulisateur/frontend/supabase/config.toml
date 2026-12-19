@@ -389,8 +389,9 @@ verify_jwt = false
 [functions.r2-signed-url]
 verify_jwt = false
 
+# get_payment_mode est public ; action = "init" vérifie strictement le JWT via supabaseAdmin.auth.getUser(token)
 [functions.feexpay-init-payment]
-verify_jwt = true
+verify_jwt = false
 
 [functions.feexpay-payout]
 verify_jwt = true

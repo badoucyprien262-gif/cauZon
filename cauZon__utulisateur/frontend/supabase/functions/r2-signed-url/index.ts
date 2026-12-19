@@ -1079,16 +1079,9 @@ serve(async (req: Request): Promise<Response> => {
       ) {
         accessLevel = "full";
       } else if (docIsActiveInCatalog) {
-        const { data: activeVip } = await supabaseAdmin
-          .from("abonnements_etudiants")
-          .select("id")
-          .eq("user_id", user.id)
-          .eq("statut", "actif")
-          .gt("date_fin", new Date().toISOString())
-          .limit(1)
-          .maybeSingle();
-
-        accessLevel = activeVip ? "full" : "preview";
+        // Option A : aucun accès complet direct par simple statut VIP actif sans entrée
+        // `user_library_items`. L'abonné doit passer par `acquerir_document_vip` (+50 FCFA posteur).
+        accessLevel = "preview";
       }
     } else if (docIsActiveInCatalog) {
       accessLevel = "preview";

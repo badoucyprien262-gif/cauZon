@@ -14,6 +14,11 @@ import ConteneurClavierAdaptatif from './ConteneurClavierAdaptatif';
 import { useApp } from '../store/ContexteApp';
 import {
   SEUIL_RETRAIT_FCFA,
+  SEUIL_SOLDE_RETRAIT_MIN_FCFA,
+  TAUX_FRAIS_RETRAIT_DEFAUT,
+  calculerFraisRetraitEstimes,
+  calculerTotalDebiteRetrait,
+  calculerMontantNetMaxRetirable,
   demanderRetraitPosteur,
   genererCleIdempotenceRetrait,
 } from '../services/serviceEspacePosteur';
@@ -33,41 +38,87 @@ const OPERATEURS = [
 ];
 
 /**
- * Retrait Mobile Money : montant libre m tel que 5 000 FCFA <= m <= solde_retirable,
- * avec raccourci « Tout retirer ». Le numéro n'est jamais persisté.
+ * Retrait Mobile Money : montant net >= 5 000 FCFA avec frais estimés (1,5 %) à la charge
+ * du posteur (solde >= montant_net + frais_estimes). Le numéro n'est jamais persisté.
  */
 export default function ModaleRetraitPosteur({ visible, soldeRetirable, onClose, onRetraitTermine }: Props) {
   const { couleurs, afficherToast } = useApp();
   const styles = getStyles(couleurs);
 
   const soldeMax = Math.floor(Math.max(0, soldeRetirable));
-  const [montantTexte, setMontantTexte] = useState<string>(String(soldeMax));
+  const montantNetMax = calculerMontantNetMaxRetirable(soldeMax, TAUX_FRAIS_RETRAIT_DEFAUT);
+  const soldeCouvreSeuilMin = soldeMax >= SEUIL_SOLDE_RETRAIT_MIN_FCFA;
+  const [montantTexte, setMontantTexte] = useState<string>(
+    String(montantNetMax >= SEUIL_RETRAIT_FCFA ? montantNetMax : SEUIL_RETRAIT_FCFA)
+  );
   const [operateur, setOperateur] = useState<string>('WAVE_CI');
   const [telephone, setTelephone] = useState('');
   const [enCours, setEnCours] = useState(false);
+  const enCoursRef = useRef<boolean>(false);
   const cleRef = useRef<string>(genererCleIdempotenceRetrait());
 
   useEffect(() => {
     if (visible) {
       cleRef.current = genererCleIdempotenceRetrait();
-      setMontantTexte(String(Math.floor(Math.max(0, soldeRetirable))));
+      enCoursRef.current = false;
+      const netInitial = calculerMontantNetMaxRetirable(
+        Math.floor(Math.max(0, soldeRetirable)),
+        TAUX_FRAIS_RETRAIT_DEFAUT
+      );
+      setMontantTexte(String(netInitial >= SEUIL_RETRAIT_FCFA ? netInitial : SEUIL_RETRAIT_FCFA));
     } else {
       setTelephone('');
       setEnCours(false);
+      enCoursRef.current = false;
     }
   }, [visible, soldeRetirable]);
 
   const montantNumerique = Math.floor(Number(montantTexte.replace(/[^\d]/g, '')) || 0);
-  const montantValide = montantNumerique >= SEUIL_RETRAIT_FCFA && montantNumerique <= soldeMax;
+  const fraisEstimes = calculerFraisRetraitEstimes(montantNumerique, TAUX_FRAIS_RETRAIT_DEFAUT);
+  const totalDebite = calculerTotalDebiteRetrait(montantNumerique, TAUX_FRAIS_RETRAIT_DEFAUT);
+  const montantValide =
+    montantNumerique >= SEUIL_RETRAIT_FCFA && totalDebite > 0 && totalDebite <= soldeMax;
+
+  const messageErreurMontant = (() => {
+    if (!soldeCouvreSeuilMin) {
+      const fraisMin = calculerFraisRetraitEstimes(SEUIL_RETRAIT_FCFA, TAUX_FRAIS_RETRAIT_DEFAUT);
+      return `Solde insuffisant : au moins ${SEUIL_SOLDE_RETRAIT_MIN_FCFA.toLocaleString('fr-FR')} FCFA requis (${SEUIL_RETRAIT_FCFA.toLocaleString('fr-FR')} FCFA net + ${fraisMin.toLocaleString('fr-FR')} FCFA de frais estimés).`;
+    }
+    if (montantTexte.length === 0) return null;
+    if (montantNumerique < SEUIL_RETRAIT_FCFA) {
+      return `Le montant net minimum est de ${SEUIL_RETRAIT_FCFA.toLocaleString('fr-FR')} FCFA (+ frais estimés à votre charge).`;
+    }
+    if (totalDebite > soldeMax) {
+      return `Solde insuffisant : ${totalDebite.toLocaleString('fr-FR')} FCFA requis (${montantNumerique.toLocaleString('fr-FR')} FCFA net + ${fraisEstimes.toLocaleString('fr-FR')} FCFA de frais). Max net retirable : ${montantNetMax.toLocaleString('fr-FR')} FCFA.`;
+    }
+    return null;
+  })();
 
   const confirmer = async () => {
-    if (enCours) return;
-    if (montantNumerique < SEUIL_RETRAIT_FCFA) {
-      afficherToast(`Le montant minimum de retrait est de ${SEUIL_RETRAIT_FCFA.toLocaleString('fr-FR')} FCFA.`, 'Seuil minimum', 'erreur');
+    // Verrou synchrone anti-double-clic (immédiat, avant tout re-render React)
+    if (enCoursRef.current || enCours) return;
+    if (!soldeCouvreSeuilMin) {
+      afficherToast(
+        `Un solde minimum de ${SEUIL_SOLDE_RETRAIT_MIN_FCFA.toLocaleString('fr-FR')} FCFA est requis (${SEUIL_RETRAIT_FCFA.toLocaleString('fr-FR')} FCFA net + frais estimés).`,
+        'Solde insuffisant',
+        'erreur'
+      );
       return;
     }
-    if (montantNumerique > soldeMax) {
-      afficherToast(`Le montant demandé dépasse votre solde disponible (${soldeMax.toLocaleString('fr-FR')} FCFA).`, 'Solde insuffisant', 'erreur');
+    if (montantNumerique < SEUIL_RETRAIT_FCFA) {
+      afficherToast(
+        `Le montant net minimum de retrait est de ${SEUIL_RETRAIT_FCFA.toLocaleString('fr-FR')} FCFA (+ frais estimés).`,
+        'Seuil minimum',
+        'erreur'
+      );
+      return;
+    }
+    if (totalDebite > soldeMax) {
+      afficherToast(
+        `Votre solde (${soldeMax.toLocaleString('fr-FR')} FCFA) doit couvrir ${montantNumerique.toLocaleString('fr-FR')} FCFA net + ${fraisEstimes.toLocaleString('fr-FR')} FCFA de frais estimés (${totalDebite.toLocaleString('fr-FR')} FCFA).`,
+        'Solde insuffisant',
+        'erreur'
+      );
       return;
     }
     if (telephone.replace(/\D/g, '').length < 8) {
@@ -75,28 +126,37 @@ export default function ModaleRetraitPosteur({ visible, soldeRetirable, onClose,
       return;
     }
 
+    enCoursRef.current = true;
     setEnCours(true);
-    const res = await demanderRetraitPosteur({
-      montant: montantNumerique,
-      operateur,
-      telephone,
-      idempotencyKey: cleRef.current,
-    });
-    setTelephone('');
-    setEnCours(false);
+    try {
+      const res = await demanderRetraitPosteur({
+        montant: montantNumerique,
+        operateur,
+        telephone,
+        idempotencyKey: cleRef.current,
+      });
+      setTelephone('');
 
-    if (res.success) {
-      afficherToast(
-        res.message || `${montantNumerique.toLocaleString('fr-FR')} FCFA envoyés sur votre compte Mobile Money.`,
-        res.statut === 'en_traitement' ? 'Virement en cours ⏳' : 'Retrait effectué 💸',
-        'succes'
-      );
-      onRetraitTermine();
-      onClose();
-    } else {
-      cleRef.current = genererCleIdempotenceRetrait();
-      afficherToast(res.message, 'Retrait impossible', 'erreur');
-      onRetraitTermine();
+      if (res.success) {
+        afficherToast(
+          res.message || `${montantNumerique.toLocaleString('fr-FR')} FCFA net envoyés sur votre compte Mobile Money.`,
+          res.statut === 'en_traitement' ? 'Virement en cours ⏳' : 'Retrait effectué 💸',
+          'succes'
+        );
+        onRetraitTermine();
+        onClose();
+      } else {
+        // Ne régénérer la clé d'idempotence QUE sur rejet métier définitif confirmé
+        // (jamais sur timeout ou erreur réseau afin d'empêcher tout double débit au retry).
+        if (res.rejetDefinitif) {
+          cleRef.current = genererCleIdempotenceRetrait();
+        }
+        afficherToast(res.message, 'Retrait impossible', 'erreur');
+        onRetraitTermine();
+      }
+    } finally {
+      enCoursRef.current = false;
+      setEnCours(false);
     }
   };
 
@@ -117,17 +177,21 @@ export default function ModaleRetraitPosteur({ visible, soldeRetirable, onClose,
           </View>
 
           <View style={styles.labelRow}>
-            <Text style={styles.label}>Montant à retirer (min. 5 000 FCFA)</Text>
+            <Text style={styles.label}>Montant net souhaité (min. 5 000 FCFA)</Text>
             <TouchableOpacity
-              onPress={() => setMontantTexte(String(soldeMax))}
-              disabled={enCours}
-              style={styles.toutBtn}
+              onPress={() => {
+                if (montantNetMax >= SEUIL_RETRAIT_FCFA) {
+                  setMontantTexte(String(montantNetMax));
+                }
+              }}
+              disabled={enCours || !soldeCouvreSeuilMin}
+              style={[styles.toutBtn, !soldeCouvreSeuilMin && { opacity: 0.45 }]}
             >
               <Text style={styles.toutBtnTxt}>Tout retirer</Text>
             </TouchableOpacity>
           </View>
 
-          <View style={[styles.inputRow, !montantValide && montantTexte.length > 0 && { borderColor: '#EF4444' }]}>
+          <View style={[styles.inputRow, Boolean(messageErreurMontant) && { borderColor: '#EF4444' }]}>
             <Ionicons name="cash-outline" size={18} color="#10B981" />
             <TextInput
               style={styles.input}
@@ -138,13 +202,28 @@ export default function ModaleRetraitPosteur({ visible, soldeRetirable, onClose,
               keyboardType="numeric"
               editable={!enCours}
             />
-            <Text style={styles.deviseTxt}>FCFA</Text>
+            <Text style={styles.deviseTxt}>FCFA net</Text>
           </View>
 
-          {!montantValide && montantTexte.length > 0 && (
-            <Text style={styles.errTxt}>
-              Choisissez un montant entre {SEUIL_RETRAIT_FCFA.toLocaleString('fr-FR')} et {soldeMax.toLocaleString('fr-FR')} FCFA.
-            </Text>
+          <View style={styles.recapBox}>
+            <View style={styles.recapLigne}>
+              <Text style={styles.recapLabel}>Montant net reçu</Text>
+              <Text style={styles.recapVal}>{montantNumerique.toLocaleString('fr-FR')} FCFA</Text>
+            </View>
+            <View style={styles.recapLigne}>
+              <Text style={styles.recapLabel}>Frais estimés (à votre charge · 1,5 %)</Text>
+              <Text style={styles.recapVal}>{fraisEstimes.toLocaleString('fr-FR')} FCFA</Text>
+            </View>
+            <View style={[styles.recapLigne, styles.recapTotalLigne]}>
+              <Text style={styles.recapTotalLabel}>Total débité du solde</Text>
+              <Text style={[styles.recapTotalVal, totalDebite > soldeMax && { color: '#EF4444' }]}>
+                {totalDebite.toLocaleString('fr-FR')} FCFA
+              </Text>
+            </View>
+          </View>
+
+          {messageErreurMontant && (
+            <Text style={styles.errTxt}>{messageErreurMontant}</Text>
           )}
 
           <Text style={styles.label}>Opérateur de réception</Text>
@@ -182,7 +261,7 @@ export default function ModaleRetraitPosteur({ visible, soldeRetirable, onClose,
           </View>
 
           <Text style={styles.note}>
-            🔒 Déduction immédiate et sécurisée. Votre numéro n'est jamais enregistré.
+            🔒 Seuil : 5 000 FCFA net + frais estimés à la charge du posteur. Votre numéro n'est jamais enregistré.
           </Text>
 
           {enCours ? (
@@ -194,12 +273,14 @@ export default function ModaleRetraitPosteur({ visible, soldeRetirable, onClose,
             <TouchableOpacity
               style={[styles.btn, !montantValide && { opacity: 0.45 }]}
               onPress={confirmer}
-              disabled={!montantValide}
+              disabled={!montantValide || enCours}
               activeOpacity={0.85}
             >
               <Ionicons name="cash-outline" size={18} color="#FFFFFF" style={{ marginRight: 8 }} />
               <Text style={styles.btnTxt}>
-                Retirer {montantNumerique > 0 ? `${montantNumerique.toLocaleString('fr-FR')} FCFA` : ''}
+                {montantValide
+                  ? `Retirer ${montantNumerique.toLocaleString('fr-FR')} FCFA net (débit ${totalDebite.toLocaleString('fr-FR')} F)`
+                  : 'Retirer mes gains'}
               </Text>
             </TouchableOpacity>
           )}
@@ -223,7 +304,14 @@ const getStyles = (c: any) =>
     toutBtn: { backgroundColor: 'rgba(16,185,129,0.14)', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 10 },
     toutBtnTxt: { fontSize: 11.5, fontWeight: '800', color: '#10B981' },
     deviseTxt: { fontSize: 12, fontWeight: '800', color: c.texteSecondaire },
-    errTxt: { fontSize: 11.5, color: '#EF4444', fontWeight: '700', marginTop: -4 },
+    recapBox: { borderRadius: 12, backgroundColor: c.fond, borderWidth: 1, borderColor: c.bordure, paddingHorizontal: 12, paddingVertical: 8, gap: 4 },
+    recapLigne: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+    recapLabel: { fontSize: 11.5, color: c.texteSecondaire, fontWeight: '600' },
+    recapVal: { fontSize: 12, color: c.texte, fontWeight: '700' },
+    recapTotalLigne: { borderTopWidth: 1, borderTopColor: c.bordure, paddingTop: 5, marginTop: 2 },
+    recapTotalLabel: { fontSize: 12, color: c.texte, fontWeight: '800' },
+    recapTotalVal: { fontSize: 13, color: '#10B981', fontWeight: '900' },
+    errTxt: { fontSize: 11.5, color: '#EF4444', fontWeight: '700', marginTop: -2 },
     grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, justifyContent: 'space-between' },
     opBtn: { width: '48%', borderWidth: 1.8, borderRadius: 14, paddingVertical: 10, alignItems: 'center', gap: 2 },
     opLabel: { fontSize: 12, fontWeight: '800' },

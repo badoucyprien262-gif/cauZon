@@ -15,6 +15,39 @@ import type {
 } from '../types';
 
 export const SEUIL_RETRAIT_FCFA = 5000;
+export const TAUX_FRAIS_RETRAIT_DEFAUT = 0.015;
+export const calculerFraisRetraitEstimes = (
+  montantNet: number,
+  taux: number = TAUX_FRAIS_RETRAIT_DEFAUT
+): number => {
+  const net = Math.floor(Number(montantNet) || 0);
+  if (net <= 0) return 0;
+  return Math.max(0, Math.ceil(net * taux));
+};
+export const calculerTotalDebiteRetrait = (
+  montantNet: number,
+  taux: number = TAUX_FRAIS_RETRAIT_DEFAUT
+): number => {
+  const net = Math.floor(Number(montantNet) || 0);
+  if (net <= 0) return 0;
+  return net + calculerFraisRetraitEstimes(net, taux);
+};
+export const SEUIL_SOLDE_RETRAIT_MIN_FCFA = calculerTotalDebiteRetrait(SEUIL_RETRAIT_FCFA);
+export const calculerMontantNetMaxRetirable = (
+  soldeDisponible: number,
+  taux: number = TAUX_FRAIS_RETRAIT_DEFAUT
+): number => {
+  const solde = Math.floor(Math.max(0, Number(soldeDisponible) || 0));
+  if (solde <= 0) return 0;
+  let net = Math.floor(solde / (1 + taux));
+  while (calculerTotalDebiteRetrait(net + 1, taux) <= solde) {
+    net += 1;
+  }
+  while (net > 0 && calculerTotalDebiteRetrait(net, taux) > solde) {
+    net -= 1;
+  }
+  return net;
+};
 export const GAIN_PAR_ACQUISITION_FCFA = 50;
 export const QUOTA_POSTEUR_BASE_MO = 400;
 export const SEUIL_ALERTE_POSTEUR_BASE_MO = 380;
@@ -244,7 +277,7 @@ export const genererCleIdempotenceRetrait = (): string =>
   `payout_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 
 /**
- * Demande de retrait Mobile Money (montant libre partiel ou total >= 5 000 FCFA).
+ * Demande de retrait Mobile Money (montant net >= 5 000 FCFA, frais estimés à la charge du posteur).
  * Le numéro n'est jamais stocké : envoyé une seule fois à `feexpay-payout` puis effacé.
  */
 export const demanderRetraitPosteur = async (params: {
@@ -254,22 +287,30 @@ export const demanderRetraitPosteur = async (params: {
   idempotencyKey: string;
 }): Promise<{
   success: boolean;
+  code?: string;
+  rejetDefinitif?: boolean;
   statut?: 'valide' | 'en_traitement' | 'rejete' | string;
   solde_retirable?: number;
+  montant_net?: number;
+  payout_fee_poster_borne?: number;
+  montant_total_debite?: number;
   reference_payout?: string | null;
   message: string;
 }> => {
-  const montantEntier = Math.floor(Number(params.montant));
-  if (!Number.isFinite(montantEntier) || montantEntier < SEUIL_RETRAIT_FCFA) {
+  const montantNetEntier = Math.floor(Number(params.montant));
+  if (!Number.isFinite(montantNetEntier) || montantNetEntier < SEUIL_RETRAIT_FCFA) {
     return {
       success: false,
-      message: `Le montant minimum de retrait est de ${SEUIL_RETRAIT_FCFA.toLocaleString('fr-FR')} FCFA.`,
+      code: 'SEUIL',
+      rejetDefinitif: true,
+      message: `Le montant net minimum de retrait est de ${SEUIL_RETRAIT_FCFA.toLocaleString('fr-FR')} FCFA (+ frais estimés à votre charge).`,
     };
   }
 
   const { data, error } = await supabase.functions.invoke('feexpay-payout', {
     body: {
-      montant: montantEntier,
+      montant_net: montantNetEntier,
+      montant: montantNetEntier,
       operateur: params.operateur,
       telephone: params.telephone,
       idempotencyKey: params.idempotencyKey,
@@ -278,22 +319,61 @@ export const demanderRetraitPosteur = async (params: {
 
   if (error) {
     let payload: any = null;
+    let httpStatus: number | null = null;
     try {
       const ctx: any = (error as any).context;
+      if (typeof ctx?.status === 'number') httpStatus = ctx.status;
       if (ctx?.json) payload = await ctx.json();
     } catch (_) {}
+
+    const codeErreur = typeof payload?.code === 'string' ? payload.code : undefined;
+    const codesRejetMetier = new Set([
+      'SEUIL',
+      'SOLDE_INSUFFISANT',
+      'OPERATEUR',
+      'TELEPHONE',
+      'ACCOUNT_BANNED',
+      'POSTER_LOCKED',
+      'STATUT',
+      'IDEMPOTENCE',
+      'BELOW_MIN_THRESHOLD',
+      'INSUFFICIENT_BALANCE_WITH_FEES',
+    ]);
+    // Rejet définitif uniquement si confirmé par un payload structuré du serveur
+    // (jamais sur timeout, coupure réseau ou erreur 500/503/504 sans rejet explicite).
+    const rejetDefinitif = Boolean(
+      payload &&
+        (payload.statut === 'rejete' ||
+          (codeErreur && codesRejetMetier.has(codeErreur)) ||
+          (httpStatus !== null && httpStatus >= 400 && httpStatus < 500 && httpStatus !== 408 && httpStatus !== 429))
+    );
+
     return {
       success: false,
-      statut: payload?.statut || 'rejete',
+      code: codeErreur,
+      rejetDefinitif,
+      statut: payload?.statut || (rejetDefinitif ? 'rejete' : 'inconnu'),
       solde_retirable: payload?.solde_retirable,
-      message: payload?.message || error.message || 'Retrait refusé.',
+      montant_net: payload?.montant_net,
+      payout_fee_poster_borne: payload?.payout_fee_poster_borne,
+      montant_total_debite: payload?.required_total_fcfa ?? payload?.montant_total_debite,
+      message:
+        payload?.message ||
+        (rejetDefinitif
+          ? error.message || 'Retrait refusé.'
+          : 'Connexion instable ou délai dépassé. Vérifiez votre historique avant de réessayer.'),
     };
   }
 
   return {
     success: Boolean(data?.success),
+    code: data?.code,
+    rejetDefinitif: data?.success ? false : Boolean(data?.statut === 'rejete'),
     statut: data?.statut,
     solde_retirable: data?.solde_retirable ?? data?.nouveau_solde_retirable,
+    montant_net: data?.montant_net,
+    payout_fee_poster_borne: data?.payout_fee_poster_borne,
+    montant_total_debite: data?.montant_total_debite ?? data?.montant_retire,
     reference_payout: data?.reference_payout ?? null,
     message: data?.message || 'Retrait traité.',
   };

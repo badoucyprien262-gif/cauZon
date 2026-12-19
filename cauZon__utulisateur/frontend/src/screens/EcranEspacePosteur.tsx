@@ -46,6 +46,8 @@ import {
   mettreAJourProfilPosteur,
   supprimerPublicationPosteur,
   SEUIL_RETRAIT_FCFA,
+  calculerFraisRetraitEstimes,
+  calculerTotalDebiteRetrait,
   GAIN_PAR_ACQUISITION_FCFA,
   QUOTA_POSTEUR_BASE_MO,
   SEUIL_ALERTE_POSTEUR_BASE_MO,
@@ -450,11 +452,13 @@ export default function EcranEspacePosteur() {
   const espacePlein = utilise >= quota;
 
   const solde = Number(fin?.solde_retirable ?? wallet?.solde_retirable ?? 0);
-  const seuilRetrait = Number(fin?.seuil_retrait ?? SEUIL_RETRAIT_FCFA);
-  const retraitAutorise = Boolean(fin ? fin.retrait_autorise : solde >= seuilRetrait);
-  const manque = Number(fin?.manque_pour_retrait ?? Math.max(0, seuilRetrait - solde));
+  const seuilRetraitNet = Math.max(SEUIL_RETRAIT_FCFA, Number(fin?.seuil_retrait ?? SEUIL_RETRAIT_FCFA));
+  const fraisSeuilMin = calculerFraisRetraitEstimes(seuilRetraitNet);
+  const seuilSoldeMin = calculerTotalDebiteRetrait(seuilRetraitNet);
+  const retraitAutorise = solde >= seuilSoldeMin;
+  const manque = Math.max(0, seuilSoldeMin - solde);
   const couleurSolde = retraitAutorise ? '#10B981' : '#EF4444';
-  const pctSeuil = Math.min(100, (solde / seuilRetrait) * 100);
+  const pctSeuil = Math.min(100, (solde / seuilSoldeMin) * 100);
 
   const nomAffiche = wallet?.pseudo_createur || nomUtilisateur;
   const avatar = avatarPerso || wallet?.avatar_url || photoProfil;
@@ -632,7 +636,7 @@ export default function EcranEspacePosteur() {
               >
                 <Ionicons name={retraitAutorise ? 'checkmark-circle' : 'lock-closed'} size={13} color="#FFFFFF" />
                 <Text style={styles.seuilBadgeTxt}>
-                  {retraitAutorise ? 'Retrait disponible' : `Seuil ${fcfa(seuilRetrait)}`}
+                  {retraitAutorise ? 'Retrait disponible' : `Min. ${fcfa(seuilSoldeMin)}`}
                 </Text>
               </View>
             </View>
@@ -643,8 +647,8 @@ export default function EcranEspacePosteur() {
 
             <Text style={[styles.soldeInfoTxt, { color: retraitAutorise ? '#059669' : '#DC2626' }]}>
               {retraitAutorise
-                ? `Vous pouvez retirer tout ou partie de votre solde (minimum ${fcfa(seuilRetrait)}) instantanément par Mobile Money.`
-                : `Il vous manque ${fcfa(manque)} pour atteindre le seuil minimum de retrait (${fcfa(seuilRetrait)}).`}
+                ? `Vous pouvez retirer dès ${fcfa(seuilRetraitNet)} net (+ ${fcfa(fraisSeuilMin)} de frais estimés à votre charge) par Mobile Money.`
+                : `Il vous manque ${fcfa(manque)} pour atteindre le seuil minimum (${fcfa(seuilRetraitNet)} net + ${fcfa(fraisSeuilMin)} de frais estimés, soit ${fcfa(seuilSoldeMin)}).`}
             </Text>
 
             <TouchableOpacity
@@ -662,7 +666,7 @@ export default function EcranEspacePosteur() {
                   ? 'Retrait bloqué par l’administration'
                   : retraitAutorise
                     ? 'Retirer mes gains via Mobile Money'
-                    : 'Seuil de 5 000 FCFA non atteint'}
+                    : `Seuil de ${fcfa(seuilRetraitNet)} net + frais non atteint`}
               </Text>
             </TouchableOpacity>
 

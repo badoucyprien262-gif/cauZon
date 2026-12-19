@@ -156,11 +156,11 @@ export default function EcranLecteurDocument() {
     (estAuTitreVip && estAbonneVIPReel)
   );
 
-  // Tant que le Pass VIP du compte courant est actif (ou propre publication), le défilement est libre ; sinon aperçu verrouillé
+  // Aperçu verrouillé tant que le document n'est pas réellement acquis (achat permanent, acquisition VIP ou propre publication)
   const estVerrouille =
     !estAuteurDuDocument &&
     !(estDocumentImporte && estSessionAuthentifiee) &&
-    (estVipExpire || (document.prix > 0 && !estDejaAcquis && !estAbonneVIPReel));
+    (estVipExpire || (document.prix > 0 && !estDejaAcquis));
   const afficherBanniereAcquisition = !estDejaAcquis && !estAuteurDuDocument;
 
   const idDocumentCourant = getCleCacheDocument({
@@ -209,9 +209,12 @@ export default function EcranLecteurDocument() {
         debloquerDocument(document.id);
         (document as any).is_vip_consultation = true;
         (document as any).estVerrouille = false;
+        derniereCleResolueRef.current = '';
+        if (cleCacheScope) sourceCacheMemoire.delete(cleCacheScope);
+        import('../services/serviceR2').then((m) => m.viderCacheR2()).catch(() => {});
+        await rafraichirDroitsUtilisateur();
         setCleRechargement((prev) => prev + 1);
         if (onUnlock) onUnlock(document.id);
-        await rafraichirDroitsUtilisateur();
         afficherToast(
           res.message || 'Document ajouté à votre bibliothèque VIP. Consultable avec ou sans connexion.',
           'Acquisition Réussie ✨',
@@ -308,7 +311,7 @@ export default function EcranLecteurDocument() {
   // ou un micro-changement d'état ne relance `preparerSource()` en plein chargement PDF.
   const niveauAccesVoulu = estVipExpire
     ? 'expired'
-    : (estDejaAcquis || estAbonneVIPReel)
+    : estDejaAcquis
       ? 'full'
       : 'preview';
   const cleResolutionSource = `${idDocumentCourant || cheminBrut}|${utilisateur?.id || 'anon'}|${niveauAccesVoulu}|${estDocumentImporte ? 'imp' : 'cat'}|${cleRechargement}`;
@@ -479,7 +482,7 @@ export default function EcranLecteurDocument() {
                 });
               }
             } else if (data.type === 'buy') {
-              ouvrirModaleAchatSecurisee(estAbonneVIPReel);
+              ouvrirModaleAchatSecurisee(false);
             } else if (data.type === 'vip') {
               ouvrirModaleVipSecurisee();
             }
@@ -582,6 +585,9 @@ export default function EcranLecteurDocument() {
 
   const handleUnlockSuccess = async () => {
     debloquerDocument(document.id);
+    derniereCleResolueRef.current = '';
+    if (cleCacheScope) sourceCacheMemoire.delete(cleCacheScope);
+    import('../services/serviceR2').then((m) => m.viderCacheR2()).catch(() => {});
     await rafraichirDroitsUtilisateur();
     setCleRechargement((prev) => prev + 1);
     if (onUnlock) {
@@ -747,7 +753,7 @@ export default function EcranLecteurDocument() {
               estAbonneVIP={estAbonneVIPReel}
               creditsAbonnementRestants={estAbonneVIPReel ? creditsAbonnementRestants : 0}
               onAcquerir={gererAcquisitionAbonnement}
-              onAcheter={() => ouvrirModaleAchatSecurisee(estAbonneVIPReel)}
+              onAcheter={() => ouvrirModaleAchatSecurisee(false)}
               onVip={ouvrirModaleVipSecurisee}
               onFermer={handleBack}
               onPageChange={(current, total) => {
@@ -976,11 +982,11 @@ export default function EcranLecteurDocument() {
               </Text>
               <Text style={styles.lockSubtitle}>
                 {estAbonneVIPReel && creditsAbonnementRestants > 0
-                  ? `Feuilletage libre actif · ${creditsAbonnementRestants} crédit${creditsAbonnementRestants > 1 ? 's' : ''} restant${creditsAbonnementRestants > 1 ? 's' : ''} sur 10`
+                  ? `Aperçu limité (${limiteApercuPages} p.) · Acquérir pour débloquer (${creditsAbonnementRestants} crédit${creditsAbonnementRestants > 1 ? 's' : ''} sur 10)`
                   : estAbonneVIPReel && chargementVip
-                    ? 'Feuilletage libre actif · Vérification de vos crédits VIP…'
+                    ? `Aperçu limité (${limiteApercuPages} p.) · Vérification de vos crédits VIP…`
                     : estAbonneVIPReel && creditsAbonnementRestants <= 0
-                      ? 'Feuilletage libre actif · Achetez ce cours à vie ou renouvelez votre Pass VIP.'
+                      ? `Aperçu limité (${limiteApercuPages} p.) · Achetez ce cours à vie ou renouvelez votre Pass VIP.`
                       : !estSessionAuthentifiee
                         ? `Connectez-vous pour acquérir ou acheter ce cours (${nombrePagesReel} pages).`
                         : `Débloquez le cours complet de ${nombrePagesReel} pages.`}
