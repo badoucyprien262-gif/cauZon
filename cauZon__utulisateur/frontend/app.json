@@ -11,7 +11,7 @@
       "enabled": true,
       "checkAutomatically": "ON_LOAD",
       "fallbackToCacheTimeout": 3000,
-      "url": "https://u.expo.dev/335cc81a-ec34-448a-b599-513211fcbc45"
+      "url": "https://u.expo.dev/8bf68898-d1e1-4a72-9317-827af406386f"
     },
     "orientation": "default",
     "icon": "./assets/icon.png",
@@ -78,9 +78,53 @@
         "android.permission.POST_NOTIFICATIONS",
         "android.permission.VIBRATE",
         "android.permission.RECEIVE_BOOT_COMPLETED",
-        "android.permission.REQUEST_INSTALL_PACKAGES"
+        "android.permission.REQUEST_INSTALL_PACKAGES",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.DOWNLOAD_WITHOUT_NOTIFICATION",
+        "android.permission.INTERNET",
+        "android.permission.ACCESS_NETWORK_STATE",
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.VIBRATE",
+        "android.permission.RECEIVE_BOOT_COMPLETED",
+        "android.permission.REQUEST_INSTALL_PACKAGES",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.DOWNLOAD_WITHOUT_NOTIFICATION"
       ],
       "intentFilters": [
+        {
+          "action": "VIEW",
+          "autoVerify": true,
+          "data": [
+            {
+              "scheme": "https",
+              "host": "cauzon.ci",
+              "pathPrefix": "/c/"
+            },
+            {
+              "scheme": "https",
+              "host": "cauzon.ci",
+              "pathPrefix": "/share/"
+            },
+            {
+              "scheme": "https",
+              "host": "app.cauzon.ci",
+              "pathPrefix": "/c/"
+            },
+            {
+              "scheme": "https",
+              "host": "app.cauzon.ci",
+              "pathPrefix": "/share/"
+            }
+          ],
+          "category": [
+            "BROWSABLE",
+            "DEFAULT"
+          ]
+        },
         {
           "action": "VIEW",
           "autoVerify": true,
@@ -135,9 +179,9 @@
       "EXPO_PUBLIC_FEEXPAY_WEBHOOK_URL": "https://wdipnxewpmhdksrlisix.supabase.co/functions/v1/feexpay-webhook",
       "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "843173177415-rsjoi9cto15k6kfh80ko94g5uhqrghdj.apps.googleusercontent.com",
       "eas": {
-        "projectId": "335cc81a-ec34-448a-b599-513211fcbc45"
+        "projectId": "8bf68898-d1e1-4a72-9317-827af406386f"
       }
     },
-    "owner": "cyprien-dev2s-team"
+    "owner": "cyprien45"
   }
 }
