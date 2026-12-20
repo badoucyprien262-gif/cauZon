@@ -14,6 +14,8 @@ import type {
 
 export type { PlateformeAppareil, ParametresConnexionGooglePlateforme };
 
+let configuredWebClientId: string | null = null;
+
 export function completerSessionAuthInitiale(): void {}
 
 export function obtenirUrlRedirectionOAuthPlateforme(_customRedirect?: string): string {
@@ -38,10 +40,22 @@ export async function executerConnexionGooglePlateforme(
 ): Promise<{ success: boolean; error?: string }> {
   try {
     if (Platform.OS === 'android') {
-      GoogleSignin.configure({
-        webClientId: params.googleWebClientId,
-        scopes: ['email', 'profile'],
-      });
+      const webClientId = (params.googleWebClientId || '').trim();
+      if (!webClientId) {
+        return {
+          success: false,
+          error: 'Configuration Google Sign-In incomplète (webClientId manquant).',
+        };
+      }
+
+      if (configuredWebClientId !== webClientId) {
+        GoogleSignin.configure({
+          webClientId,
+          offlineAccess: false,
+          scopes: ['email', 'profile'],
+        });
+        configuredWebClientId = webClientId;
+      }
 
       await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
       const response = await GoogleSignin.signIn();
@@ -152,6 +166,19 @@ export async function executerConnexionGooglePlateforme(
       return {
         success: false,
         error: 'Les services Google Play sont indisponibles ou obsolètes sur votre appareil.',
+      };
+    }
+    if (
+      String(error?.code) === '10' ||
+      error?.message?.toUpperCase?.().includes('DEVELOPER_ERROR')
+    ) {
+      console.error(
+        '❌ [GoogleSignin] DEVELOPER_ERROR (code 10) — Vérifiez que le client OAuth Android (package com.cauzon.app + SHA-1 du keystore EAS @cyprien45/cauzon) est bien enregistré dans le même projet Google Cloud que webClientId (843173177415-...).'
+      );
+      return {
+        success: false,
+        error:
+          "Connexion Google temporairement indisponible sur cette version de l'application (configuration OAuth Android / SHA-1 à synchroniser).",
       };
     }
 

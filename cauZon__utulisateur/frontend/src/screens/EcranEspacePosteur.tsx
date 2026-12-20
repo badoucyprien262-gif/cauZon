@@ -12,7 +12,7 @@ import {
   SafeAreaView,
   RefreshControl,
 } from 'react-native';
-import { useNavigation } from '@react-navigation/native';
+import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '../components/AppIcon';
 import ConteneurClavierAdaptatif, { useHauteurClavier } from '../components/ConteneurClavierAdaptatif';
@@ -76,6 +76,31 @@ const formaterDateCourte = (iso?: string | null) => {
   } catch {
     return iso;
   }
+};
+
+const formaterStatutMouvement = (statut?: string | null): string => {
+  switch ((statut || '').toLowerCase()) {
+    case 'complete':
+    case 'valide':
+      return 'Validé';
+    case 'en_traitement':
+      return 'En cours';
+    case 'en_attente':
+      return 'En attente';
+    case 'rejete':
+      return 'Rejeté';
+    default:
+      return statut || '—';
+  }
+};
+
+const formaterLibelleMouvement = (categorie: string, details?: string | null): string => {
+  if (categorie === 'retrait') return `Retrait ${details || 'Mobile Money'}`;
+  if (categorie === 'vente_acte') return `Vente directe : ${details || 'Document commercial'}`;
+  if (categorie === 'acquisition_vip') return `Acquisition VIP : ${details || 'Document commercial'}`;
+  if (categorie === 'vente_resultat') return `Vente résultat : ${details || "Résultat d'examen"}`;
+  if (categorie === 'acquisition_vip_resultat') return `Résultat VIP : ${details || "Résultat d'examen"}`;
+  return details || 'Document commercial';
 };
 
 export default function EcranEspacePosteur() {
@@ -164,6 +189,20 @@ export default function EcranEspacePosteur() {
   useEffect(() => {
     charger();
   }, [charger]);
+
+  // Rafraîchit silencieusement le solde & l'historique dès que le posteur revient sur l'écran
+  const premierFocusRef = useRef(true);
+  useFocusEffect(
+    useCallback(() => {
+      if (premierFocusRef.current) {
+        premierFocusRef.current = false;
+        return;
+      }
+      if (userId) {
+        charger(true);
+      }
+    }, [userId, charger])
+  );
 
   // 📡 Temps réel : n'ouvrir le canal dédié qu'une fois le posteur actif (zéro WebSocket inutile sur compte neuf)
   const realtimeTimerRef = useRef<any>(null);
@@ -707,14 +746,10 @@ export default function EcranEspacePosteur() {
                       <View key={`${m.categorie}-${m.id}`} style={styles.historiqueItem}>
                         <View style={{ flex: 1 }}>
                           <Text style={styles.historiqueTitre} numberOfLines={1}>
-                            {estRetrait
-                              ? `Retrait ${m.details || 'Mobile Money'}`
-                              : m.categorie === 'vente_acte'
-                              ? `Vente : ${m.details || 'Document commercial'}`
-                              : `Acquisition VIP : ${m.details || 'Document commercial'}`}
+                            {formaterLibelleMouvement(m.categorie, m.details)}
                           </Text>
                           <Text style={styles.historiqueMeta}>
-                            {formaterDateCourte(m.date_operation)} · Statut : {m.statut}
+                            {formaterDateCourte(m.date_operation)} · Statut : {formaterStatutMouvement(m.statut)}
                             {m.reference_paiement ? ` · Réf: ${m.reference_paiement.slice(0, 16)}` : ''}
                           </Text>
                           {m.motif ? <Text style={styles.historiqueMotif}>Note : {m.motif}</Text> : null}

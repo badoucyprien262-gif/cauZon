@@ -25,6 +25,12 @@ const formatOperationLabel = (typeOp?: string | null, docTitle?: string | null):
   switch (typeOp) {
     case 'achat_acte':
       return docTitle ? `📄 ${docTitle}` : "📄 Achat Cours à l'acte (200 F)";
+    case 'part_posteur_vip':
+      return docTitle ? `👑 Part Posteur VIP (+50 F) — ${docTitle}` : '👑 Part Posteur VIP (+50 F)';
+    case 'achat_resultat_examen':
+      return docTitle ? `🎓 ${docTitle}` : "🎓 Achat Résultat d'examen (200 F)";
+    case 'vip_resultat_examen':
+      return docTitle ? `👑 Résultat VIP (+50 F) — ${docTitle}` : "👑 Résultat d'examen VIP (+50 F)";
     case 'abonnement_vip':
       return '👑 Abonnement Pass VIP (1 000 F / 30j)';
     case 'extension_lambda':

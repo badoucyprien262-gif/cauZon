@@ -154,7 +154,13 @@ export interface LibraryStatus {
 
 export interface MouvementFinancierPosteur {
   id: string;
-  categorie: 'vente_acte' | 'acquisition_vip' | 'retrait' | string;
+  categorie:
+    | 'vente_acte'
+    | 'acquisition_vip'
+    | 'vente_resultat'
+    | 'acquisition_vip_resultat'
+    | 'retrait'
+    | string;
   montant: number;
   statut: string;
   reference_paiement: string | null;
@@ -168,6 +174,7 @@ export interface HistoriqueFinancierPosteur {
   est_posteur_actif: boolean;
   solde_retirable: number;
   seuil_retrait: number;
+  seuil_solde_minimum?: number;
   couleur_solde: 'vert' | 'rouge';
   retrait_autorise: boolean;
   manque_pour_retrait: number;

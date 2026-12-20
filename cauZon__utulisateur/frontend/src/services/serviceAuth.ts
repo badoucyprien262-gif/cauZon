@@ -46,9 +46,10 @@ export const extraireParamsDepuisUrl = (url: string): { [key: string]: string } 
   return params;
 };
 
-export const GOOGLE_WEB_CLIENT_ID =
+export const GOOGLE_WEB_CLIENT_ID = (
   process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID ||
-  '843173177415-rsjoi9cto15k6kfh80ko94g5uhqrghdj.apps.googleusercontent.com';
+  '843173177415-rsjoi9cto15k6kfh80ko94g5uhqrghdj.apps.googleusercontent.com'
+).trim();
 
 export const seConnecterAvecGoogleWeb = async (
   customRedirectUrl?: string

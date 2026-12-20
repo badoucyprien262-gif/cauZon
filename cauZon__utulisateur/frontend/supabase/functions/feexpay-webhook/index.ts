@@ -431,16 +431,18 @@ serve(async (req: Request) => {
     }
 
     // 6. Push ciblé aux posteurs commerciaux uniquement (+50 F)
+    let totalPartPosteurCreditee = 0;
     if (!rpcRes.already_processed) {
       if (
         (rpcRes.type_operation === "achat_acte" || rpcRes.type_operation === "achat_resultat_examen") &&
         rpcRes.posteur_id &&
         Number(rpcRes.part_posteur) > 0
       ) {
+        totalPartPosteurCreditee = Number(rpcRes.part_posteur);
         await notifierPosteur(
           rpcRes.posteur_id,
           rpcRes.document_titre || "votre publication",
-          Number(rpcRes.part_posteur),
+          totalPartPosteurCreditee,
           rpcRes.document_id || rpcRes.result_entry_id || ""
         );
       } else if (
@@ -449,6 +451,7 @@ serve(async (req: Request) => {
       ) {
         for (const notif of rpcRes.poster_notifications) {
           if (notif?.posteur_id && Number(notif?.part_posteur) > 0) {
+            totalPartPosteurCreditee += Number(notif.part_posteur);
             await notifierPosteur(
               notif.posteur_id,
               notif.document_titre || "votre document",
@@ -465,6 +468,7 @@ serve(async (req: Request) => {
       intent_id: intent.id,
       type_operation: intent.type_operation,
       already_processed: Boolean(rpcRes.already_processed),
+      part_posteur_creditee: totalPartPosteurCreditee,
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "Erreur interne";

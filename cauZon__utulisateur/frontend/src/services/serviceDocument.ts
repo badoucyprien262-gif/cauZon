@@ -1026,6 +1026,7 @@ export const acquerirDocumentVIP = async (
   message: string;
   documentsRestants?: number;
   proposeExtension?: boolean;
+  partPosteurCreditee?: number;
 }> => {
   try {
     const { data, error } = await supabase.rpc('acquerir_document_vip', {
@@ -1045,6 +1046,8 @@ export const acquerirDocumentVIP = async (
       message: data?.message || 'Document ajouté à votre bibliothèque VIP.',
       documentsRestants: data?.acquisitions_restantes,
       proposeExtension: Boolean(data?.propose_extension),
+      partPosteurCreditee:
+        typeof data?.part_posteur_creditee === 'number' ? data.part_posteur_creditee : undefined,
     };
   } catch (err: any) {
     return {
