@@ -220,6 +220,10 @@ export default function EcranLecteurDocument() {
           'Acquisition Réussie ✨',
           'succes'
         );
+      } else if (res.code === 'ALREADY_IN_LIBRARY') {
+        await rafraichirDroitsUtilisateur();
+        setCleRechargement((prev) => prev + 1);
+        afficherToast(res.message || 'Ce document est déjà présent dans votre bibliothèque.', 'Déjà acquis', 'info');
       } else {
         afficherToast(res.message || "Impossible d'acquérir ce document.", 'Information', 'erreur');
         if (res.proposeExtension) {

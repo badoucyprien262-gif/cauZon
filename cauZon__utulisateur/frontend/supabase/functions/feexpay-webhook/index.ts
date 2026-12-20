@@ -303,7 +303,12 @@ serve(async (req: Request) => {
     }
 
     if (intent.statut === "succeeded") {
-      return json({ success: true, already_processed: true, intent_id: intent.id });
+      return json({
+        success: true,
+        already_processed: true,
+        intent_id: intent.id,
+        part_posteur_creditee: 0,
+      });
     }
 
     // Aucune mutation de payment_intents (ni failed ni cancelled) avant confirmation S2S FeexPay

@@ -170,6 +170,12 @@ export default function ModaleAchat({
       onSuccess('vip');
       fermerProprement();
     } else {
+      if (res.code === 'ALREADY_IN_LIBRARY') {
+        await rafraichirDroitsUtilisateur();
+        afficherToast(res.message || 'Ce document est déjà présent dans votre bibliothèque.', 'Déjà acquis', 'info');
+        fermerProprement();
+        return;
+      }
       if (res.code === 'DOCUMENT_NOT_FOUND' || res.code === 'DOCUMENT_UNAVAILABLE') {
         purgerDocsIndisponiblesEtFermer([documentId], res.message);
         return;

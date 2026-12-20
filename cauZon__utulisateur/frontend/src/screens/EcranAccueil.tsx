@@ -1158,6 +1158,9 @@ export default function EcranAccueil() {
           'Ajouté à votre bibliothèque VIP 👑',
           `"${docCible?.titre || 'Ce document'}" est prêt, consultable avec ou sans connexion.`
         );
+      } else if (result.code === 'ALREADY_IN_LIBRARY') {
+        await rafraichirDroitsUtilisateur();
+        afficherToast(result.message || 'Ce document est déjà présent dans votre bibliothèque.', 'Déjà acquis', 'info');
       } else if (result.proposeExtension) {
         afficherToast(result.message, 'Bibliothèque pleine 📦', 'erreur');
         setStorageModalVisible(true);
