@@ -7,6 +7,7 @@ import type {
   AdminTransactionDetail,
   PaginatedTransactionsResult,
   VueComptableCauzon,
+  AdminPayoutRequest,
 } from '../types';
 
 const CONFIG_KEY = 'global_config';
@@ -292,4 +293,180 @@ export const fetchHistoriqueTransactionsAdmin = async (
     console.error('Erreur fetchHistoriqueTransactionsAdmin :', err);
     return { data: [], total: 0, page, limit, totalPages: 1 };
   }
+};
+
+/**
+ * Liste les demandes de retrait des posteurs (pour suivi, réconciliation S2S et clôture manuelle).
+ */
+export const fetchDemandesRetraitAdmin = async (
+  statutFilter?: string
+): Promise<AdminPayoutRequest[]> => {
+  let query = supabase
+    .from('demandes_retrait_posteurs')
+    .select(
+      'id, posteur_id, montant, montant_net, payout_fee_poster_borne, payout_fee_platform_borne, operateur, statut, idempotency_key, reference_feexpay_payout, motif_rejet, traite_par, traite_le, created_at, updated_at'
+    )
+    .order('created_at', { ascending: false })
+    .limit(200);
+
+  if (statutFilter && statutFilter !== 'tous') {
+    query = query.eq('statut', statutFilter);
+  }
+
+  const { data: rows, error } = await query;
+  if (error) throw error;
+  if (!rows || rows.length === 0) return [];
+
+  const posteurIds = Array.from(new Set(rows.map((r) => r.posteur_id).filter(Boolean)));
+  const [profsRes, walletsRes] = await Promise.allSettled([
+    posteurIds.length > 0
+      ? supabase.from('profiles').select('id, username, nom_complet, email, avatar_url').in('id', posteurIds)
+      : Promise.resolve({ data: [] }),
+    posteurIds.length > 0
+      ? supabase.from('posteurs_wallets').select('user_id, pseudo_createur').in('user_id', posteurIds)
+      : Promise.resolve({ data: [] }),
+  ]);
+
+  const profsMap = new Map<string, { nom: string; email: string | null; avatar: string | null }>();
+  if (profsRes.status === 'fulfilled' && profsRes.value.data) {
+    for (const p of profsRes.value.data as Record<string, unknown>[]) {
+      profsMap.set(String(p.id), {
+        nom: String(p.nom_complet || p.username || 'Posteur cauZon').trim(),
+        email: (p.email as string) || null,
+        avatar: (p.avatar_url as string) || null,
+      });
+    }
+  }
+
+  const pseudoMap = new Map<string, string>();
+  if (walletsRes.status === 'fulfilled' && walletsRes.value.data) {
+    for (const w of walletsRes.value.data as Record<string, unknown>[]) {
+      if (w.user_id && w.pseudo_createur) {
+        pseudoMap.set(String(w.user_id), String(w.pseudo_createur));
+      }
+    }
+  }
+
+  return rows.map((r) => {
+    const prof = profsMap.get(r.posteur_id);
+    const pseudo = pseudoMap.get(r.posteur_id);
+    const totalDebite = Number(r.montant ?? 0);
+    const feePoster = Number(r.payout_fee_poster_borne ?? 0);
+    const feePlatform = Number(r.payout_fee_platform_borne ?? 0);
+    const montantNet = r.montant_net != null ? Number(r.montant_net) : Math.max(0, totalDebite - feePoster);
+
+    return {
+      id: r.id,
+      posteur_id: r.posteur_id,
+      posteur_nom: pseudo || prof?.nom || 'Posteur cauZon',
+      posteur_email: prof?.email || null,
+      posteur_avatar: prof?.avatar || null,
+      montant: totalDebite,
+      montant_net: montantNet,
+      payout_fee_poster_borne: feePoster,
+      payout_fee_platform_borne: feePlatform,
+      operateur: r.operateur,
+      statut: r.statut,
+      idempotency_key: r.idempotency_key,
+      reference_feexpay_payout: r.reference_feexpay_payout ?? null,
+      motif_rejet: r.motif_rejet ?? null,
+      traite_par: r.traite_par ?? null,
+      traite_le: r.traite_le ?? null,
+      created_at: r.created_at,
+      updated_at: r.updated_at,
+    };
+  });
+};
+
+async function extrairePayloadErreurFonction(error: unknown): Promise<Record<string, unknown> | null> {
+  try {
+    const ctx = (error as { context?: { json?: () => Promise<Record<string, unknown>> } })?.context;
+    if (ctx && typeof ctx.json === 'function') {
+      return await ctx.json();
+    }
+  } catch {
+    // Ignore parse errors
+  }
+  return null;
+}
+
+/**
+ * Interroge l'API FeexPay S2S côté serveur pour une demande de retrait en attente/traitement
+ * et clôture automatiquement si FeexPay renvoie un statut terminal clair.
+ */
+export const verifierRetraitS2SAdmin = async (
+  demandeId: string,
+  autoFinalize: boolean = true
+): Promise<{
+  success: boolean;
+  checked?: boolean;
+  finalized?: boolean;
+  statut?: string;
+  remote_status?: string;
+  message: string;
+}> => {
+  const { data, error } = await supabase.functions.invoke('feexpay-payout', {
+    body: {
+      action: 'admin_verify_s2s',
+      demande_id: demandeId,
+      auto_finalize: autoFinalize,
+    },
+  });
+
+  if (error) {
+    const payload = await extrairePayloadErreurFonction(error);
+    return {
+      success: false,
+      message: String(payload?.message || error.message || 'Erreur lors de la vérification S2S FeexPay.'),
+    };
+  }
+
+  return {
+    success: Boolean(data?.success),
+    checked: Boolean(data?.checked),
+    finalized: Boolean(data?.finalized),
+    statut: data?.statut,
+    remote_status: data?.remote_status,
+    message: String(data?.message || 'Vérification S2S terminée.'),
+  };
+};
+
+/**
+ * Clôture ou rejette manuellement une demande de retrait (avec recrédit atomique du wallet en cas de rejet).
+ */
+export const finaliserRetraitAdmin = async (params: {
+  demandeId: string;
+  succes: boolean;
+  referencePayout?: string;
+  motif?: string;
+}): Promise<{
+  success: boolean;
+  statut?: string;
+  solde_retirable?: number;
+  message: string;
+}> => {
+  const { data, error } = await supabase.functions.invoke('feexpay-payout', {
+    body: {
+      action: 'admin_finalize',
+      demande_id: params.demandeId,
+      succes: params.succes,
+      reference_payout: params.referencePayout?.trim() || undefined,
+      motif: params.motif?.trim() || undefined,
+    },
+  });
+
+  if (error) {
+    const payload = await extrairePayloadErreurFonction(error);
+    return {
+      success: false,
+      message: String(payload?.message || error.message || 'Impossible de finaliser cette demande de retrait.'),
+    };
+  }
+
+  return {
+    success: Boolean(data?.success),
+    statut: data?.statut,
+    solde_retirable: data?.solde_retirable,
+    message: String(data?.message || 'Demande mise à jour.'),
+  };
 };

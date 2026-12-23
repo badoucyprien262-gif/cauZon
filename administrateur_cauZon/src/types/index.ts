@@ -183,5 +183,28 @@ export interface GlobalConfig {
   bannerRedirectUrl: string;
 }
 
+export type StatutDemandeRetrait = 'en_attente' | 'en_traitement' | 'valide' | 'rejete';
+
+export interface AdminPayoutRequest {
+  id: string;
+  posteur_id: string;
+  posteur_nom: string;
+  posteur_email: string | null;
+  posteur_avatar: string | null;
+  montant: number;
+  montant_net: number;
+  payout_fee_poster_borne: number;
+  payout_fee_platform_borne: number;
+  operateur: string;
+  statut: StatutDemandeRetrait | string;
+  idempotency_key: string;
+  reference_feexpay_payout: string | null;
+  motif_rejet: string | null;
+  traite_par: string | null;
+  traite_le: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export type ActiveView = 'dashboard' | 'catalog' | 'studio' | 'messaging' | 'settings';
 export type BanDuration = '1d' | '3d' | '7d' | '14d' | '30d' | 'permanent';

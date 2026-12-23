@@ -14,17 +14,20 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.0";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
-const SUPABASE_ANON_KEY = (Deno.env.get("SUPABASE_ANON_KEY") || "").trim();
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
 const FEEXPAY_SECRET_KEY = (Deno.env.get("FEEXPAY_SECRET_KEY") || "").trim();
 const FEEXPAY_SHOP_ID = (Deno.env.get("FEEXPAY_SHOP_ID") || "").trim();
 const ENV_PAYOUT_URL = (Deno.env.get("FEEXPAY_PAYOUT_URL") || "").trim().replace(/\/+$/, "");
+const ENV_PAYOUT_STATUS_URL = (Deno.env.get("FEEXPAY_PAYOUT_STATUS_URL") || "").trim().replace(/\/+$/, "");
 const ENV_PAYMENT_MODE = (Deno.env.get("CAUZON_PAYMENT_MODE") || "").trim().toLowerCase();
 const LEGACY_FEEXPAY_MODE = (Deno.env.get("FEEXPAY_MODE") || "live").trim().toLowerCase();
 
 const DEFAULT_SANDBOX_PAYOUT_BASE_URL = "https://sandbox-api.feexpay.me/api/payouts/public";
+const DEFAULT_SANDBOX_PAYOUT_STATUS_URL = "https://sandbox-api.feexpay.me/api/payouts/status/public";
+const DEFAULT_LIVE_PAYOUT_STATUS_URL = "https://api.feexpay.me/api/payouts/status/public";
 const PAYOUT_MOTIF_MAX_30 = "Retrait gains posteur cauZon"; // 28 caractères (<= 30 requis par FeexPay MTN/Moov)
 const PAYOUT_FETCH_TIMEOUT_MS = 20_000;
+const S2S_STATUS_TIMEOUT_MS = 15_000;
 
 const OPERATEUR_CANAL_FEEXPAY: Record<string, string> = {
   WAVE_CI: "wave_ci",
@@ -140,18 +143,245 @@ function resolvePayoutEndpoint(mode: PaymentMode, operateur: string): string | n
   return null;
 }
 
+function resolvePayoutStatusBaseUrl(mode: PaymentMode): string {
+  if (ENV_PAYOUT_STATUS_URL) return ENV_PAYOUT_STATUS_URL;
+  return mode === "sandbox" ? DEFAULT_SANDBOX_PAYOUT_STATUS_URL : DEFAULT_LIVE_PAYOUT_STATUS_URL;
+}
+
 serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "POST") return json({ success: false, message: "Méthode non autorisée." }, 405);
 
   try {
-    // 1. Authentification JWT du posteur
+    // 1. Authentification JWT stricte (posteur ou administrateur)
     const token = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "").trim();
     if (!token) return json({ success: false, message: "Session requise." }, 401);
 
     const { data: userData, error: authErr } = await admin.auth.getUser(token);
     if (authErr || !userData?.user) return json({ success: false, message: "Session invalide." }, 401);
     const posteurId = userData.user.id;
+
+    const body = await req.json().catch(() => ({}));
+    const action = String(body.action || "request").trim().toLowerCase();
+    const paymentMode = await resolvePaymentMode();
+
+    // =========================================================================
+    // 1a. ACTIONS ADMINISTRATEUR : RÉCONCILIATION S2S & CLÔTURE MANUELLE
+    // =========================================================================
+    if (action === "admin_verify_s2s" || action === "admin_finalize") {
+      const { data: adminProf } = await admin
+        .from("profiles")
+        .select("role")
+        .eq("id", posteurId)
+        .maybeSingle();
+
+      if (adminProf?.role !== "admin") {
+        return json({ success: false, code: "ADMIN_REQUIRED", message: "Accès réservé aux administrateurs cauZon." }, 403);
+      }
+
+      const demandeId = String(body.demande_id || "").trim();
+      if (!demandeId) {
+        return json({ success: false, code: "MISSING_DEMANDE_ID", message: "Identifiant de demande manquant." }, 400);
+      }
+
+      const { data: demandeRow } = await admin
+        .from("demandes_retrait_posteurs")
+        .select("id, posteur_id, montant, montant_net, payout_fee_poster_borne, operateur, statut, reference_feexpay_payout, motif_rejet")
+        .eq("id", demandeId)
+        .maybeSingle();
+
+      if (!demandeRow) {
+        return json({ success: false, code: "NOT_FOUND", message: "Demande de retrait introuvable." }, 404);
+      }
+
+      if (action === "admin_finalize") {
+        const succes = Boolean(body.succes);
+        const refPayout = typeof body.reference_payout === "string" ? body.reference_payout.trim() : "";
+        const motif = typeof body.motif === "string" ? body.motif.trim() : "";
+
+        if (!succes && !motif) {
+          return json(
+            { success: false, code: "MOTIF_REQUIRED", message: "Un motif de rejet est obligatoire pour recréditer le posteur." },
+            400
+          );
+        }
+
+        const { data: finRes, error: finErr } = await admin.rpc("finaliser_retrait_posteur", {
+          p_demande_id: demandeId,
+          p_succes: succes,
+          p_reference_payout: refPayout || demandeRow.reference_feexpay_payout || null,
+          p_motif: succes ? null : motif,
+          p_traite_par: posteurId,
+        });
+
+        if (finErr || !finRes?.success) {
+          return json(
+            { success: false, message: finRes?.message || finErr?.message || "Impossible de finaliser la demande." },
+            500
+          );
+        }
+
+        return json({
+          success: true,
+          demande_id: demandeId,
+          deja_traite: Boolean(finRes.deja_traite),
+          statut: finRes.statut,
+          solde_retirable: finRes.solde_retirable,
+          message: succes
+            ? "Retrait validé et comptabilisé dans le ledger."
+            : "Retrait rejeté et solde intégralement recrédité au posteur.",
+        });
+      }
+
+      // action === "admin_verify_s2s"
+      if (demandeRow.statut !== "en_attente" && demandeRow.statut !== "en_traitement") {
+        return json({
+          success: true,
+          already_final: true,
+          demande_id: demandeId,
+          statut: demandeRow.statut,
+          message: `Cette demande est déjà clôturée (${demandeRow.statut}).`,
+        });
+      }
+
+      const refToCheck = String(demandeRow.reference_feexpay_payout || "").trim();
+      if (!refToCheck) {
+        return json({
+          success: true,
+          checked: false,
+          finalized: false,
+          demande_id: demandeId,
+          statut: demandeRow.statut,
+          message:
+            "Aucune référence FeexPay n'a été retournée avant l'expiration du délai. Vérifiez votre tableau de bord FeexPay puis utilisez « Valider » ou « Rejeter & recréditer ».",
+        });
+      }
+
+      if (!FEEXPAY_SECRET_KEY) {
+        return json({ success: false, code: "GATEWAY_UNAVAILABLE", message: "FEEXPAY_SECRET_KEY manquante." }, 503);
+      }
+
+      const statusBaseUrl = resolvePayoutStatusBaseUrl(paymentMode);
+      const statusUrl = `${statusBaseUrl}/${encodeURIComponent(refToCheck)}`;
+      const s2sController = new AbortController();
+      const s2sTimeoutId = setTimeout(() => s2sController.abort(), S2S_STATUS_TIMEOUT_MS);
+
+      try {
+        const s2sRes = await fetch(statusUrl, {
+          method: "GET",
+          signal: s2sController.signal,
+          headers: {
+            "Authorization": `Bearer ${FEEXPAY_SECRET_KEY}`,
+            "Content-Type": "application/json",
+          },
+        });
+        const s2sPayload = await s2sRes.json().catch(() => ({}));
+        const remoteObj = s2sPayload?.data || s2sPayload;
+        const remoteStatus = String(remoteObj?.status || "").toUpperCase().trim();
+        const remoteDetail = String(remoteObj?.message || remoteObj?.error || "").trim();
+        const remoteRef = String(remoteObj?.reference || refToCheck).trim();
+        const autoFinalize = body.auto_finalize !== false;
+
+        if (s2sRes.ok && STATUTS_VALIDE.has(remoteStatus)) {
+          if (autoFinalize) {
+            const { data: finRes, error: finErr } = await admin.rpc("finaliser_retrait_posteur", {
+              p_demande_id: demandeId,
+              p_succes: true,
+              p_reference_payout: remoteRef,
+              p_motif: null,
+              p_traite_par: posteurId,
+            });
+            if (finErr || !finRes?.success) {
+              return json({ success: false, message: finRes?.message || finErr?.message || "Erreur clôture SQL." }, 500);
+            }
+            return json({
+              success: true,
+              checked: true,
+              finalized: true,
+              statut: "valide",
+              remote_status: remoteStatus,
+              reference_payout: remoteRef,
+              message: `Confirmé SUCCESSFUL côté FeexPay (${remoteRef}) : demande clôturée en validé.`,
+            });
+          }
+          return json({
+            success: true,
+            checked: true,
+            finalized: false,
+            statut: demandeRow.statut,
+            remote_status: remoteStatus,
+            reference_payout: remoteRef,
+            message: `Statut FeexPay : ${remoteStatus}. Vous pouvez valider cette demande.`,
+          });
+        }
+
+        if (s2sRes.ok && STATUTS_REJET_EXPLICITE.has(remoteStatus)) {
+          if (autoFinalize) {
+            const motifAuto = remoteDetail
+              ? `Rejet confirmé S2S FeexPay (${remoteStatus}) : ${remoteDetail}`
+              : `Rejet confirmé S2S FeexPay (${remoteStatus})`;
+            const { data: finRes, error: finErr } = await admin.rpc("finaliser_retrait_posteur", {
+              p_demande_id: demandeId,
+              p_succes: false,
+              p_reference_payout: remoteRef,
+              p_motif: motifAuto,
+              p_traite_par: posteurId,
+            });
+            if (finErr || !finRes?.success) {
+              return json({ success: false, message: finRes?.message || finErr?.message || "Erreur clôture SQL." }, 500);
+            }
+            return json({
+              success: true,
+              checked: true,
+              finalized: true,
+              statut: "rejete",
+              remote_status: remoteStatus,
+              solde_retirable: finRes.solde_retirable,
+              message: `Confirmé ${remoteStatus} côté FeexPay : demande rejetée et solde recrédité.`,
+            });
+          }
+          return json({
+            success: true,
+            checked: true,
+            finalized: false,
+            statut: demandeRow.statut,
+            remote_status: remoteStatus,
+            message: `Statut FeexPay : ${remoteStatus}. Vous pouvez rejeter et recréditer le posteur.`,
+          });
+        }
+
+        return json({
+          success: true,
+          checked: true,
+          finalized: false,
+          statut: demandeRow.statut,
+          remote_http: s2sRes.status,
+          remote_status: remoteStatus || "INCONNU",
+          message:
+            s2sRes.ok && STATUTS_EN_COURS.has(remoteStatus)
+              ? `FeexPay indique toujours « ${remoteStatus} ». Patientez avant toute clôture manuelle.`
+              : `Réponse FeexPay non concluante (HTTP ${s2sRes.status}${remoteStatus ? `, statut ${remoteStatus}` : ""}${remoteDetail ? ` — ${remoteDetail}` : ""}). Vérifiez le tableau de bord FeexPay avant action manuelle.`,
+        });
+      } catch (errS2s) {
+        const isTimeout = errS2s instanceof Error && errS2s.name === "AbortError";
+        return json(
+          {
+            success: false,
+            checked: false,
+            message: isTimeout
+              ? "Délai dépassé (15 s) lors de la vérification S2S FeexPay."
+              : "Erreur réseau lors de la vérification S2S FeexPay.",
+          },
+          502
+        );
+      } finally {
+        clearTimeout(s2sTimeoutId);
+      }
+    }
+
+    if (action !== "request") {
+      return json({ success: false, code: "ACTION_NOT_ALLOWED", message: "Action non reconnue." }, 400);
+    }
 
     // 1b. Contrôle bannissement compte & blocage granulaire de l'espace posteur
     const [{ data: prof }, { data: wallet }] = await Promise.all([
@@ -185,12 +415,10 @@ serve(async (req: Request) => {
     }
 
     // 2. Validation stricte des entrées (montant net >= 5 000 FCFA + normalisation indicatif pays)
-    const body = await req.json().catch(() => ({}));
     const montantNetDemande = Math.floor(Number(body.montant_net ?? body.montant));
     const operateur = String(body.operateur || "").toUpperCase().trim();
     const idempotencyKey = String(body.idempotencyKey || "").trim();
     const rawTelephone = String(body.telephone || "").replace(/[^\d+]/g, "");
-    const paymentMode = await resolvePaymentMode();
 
     if (!Number.isFinite(montantNetDemande) || montantNetDemande < 5000) {
       return json({ success: false, code: "SEUIL", message: "Le montant net minimum de retrait est de 5 000 FCFA." }, 400);
@@ -223,20 +451,12 @@ serve(async (req: Request) => {
       );
     }
 
-    // 3. Débit atomique + idempotent via demander_retrait_posteur_v2 (couvre montant_net + frais à la charge du posteur)
-    //    Client scopé JWT utilisateur afin que auth.uid() corresponde au posteur authentifié.
-    //    Le numéro de téléphone reste strictement en RAM (jamais envoyé en base).
-    const userClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY || SERVICE_KEY, {
-      global: {
-        headers: { Authorization: `Bearer ${token}` },
-      },
-      auth: { persistSession: false, autoRefreshToken: false },
-    });
-
-    const { data: dem, error: rpcErr } = await userClient.rpc("demander_retrait_posteur_v2", {
+    // 3. Débit atomique + idempotent via demander_retrait_posteur_v2 (service_role uniquement).
+    //    Le taux de frais est déterminé exclusivement côté serveur ; le numéro reste strictement en RAM.
+    const { data: dem, error: rpcErr } = await admin.rpc("demander_retrait_posteur_v2", {
+      p_posteur_id: posteurId,
       p_montant_net: montantNetDemande,
       p_operateur: operateur,
-      p_telephone: "",
       p_idempotency_key: idempotencyKey,
     });
 
@@ -245,6 +465,23 @@ serve(async (req: Request) => {
       const errCode = String(dem?.error || "REFUSE");
       if (errCode === "UNAUTHENTICATED") {
         return json({ success: false, code: errCode, message: "Session invalide." }, 401);
+      }
+      if (errCode === "ACCOUNT_BANNED" || errCode === "POSTER_LOCKED" || errCode === "STATUT") {
+        return json({ success: false, code: errCode, message: dem?.message || "Retrait non autorisé." }, 403);
+      }
+      if (errCode === "PAYOUT_ALREADY_IN_PROGRESS") {
+        return json(
+          {
+            success: false,
+            code: "PAYOUT_ALREADY_IN_PROGRESS",
+            active_demande_id: dem?.active_demande_id,
+            active_statut: dem?.active_statut,
+            message:
+              dem?.message ||
+              "Un retrait est déjà en cours de traitement sur votre compte. Attendez sa finalisation avant d'en lancer un nouveau.",
+          },
+          409
+        );
       }
       if (errCode === "BELOW_MIN_THRESHOLD") {
         return json(

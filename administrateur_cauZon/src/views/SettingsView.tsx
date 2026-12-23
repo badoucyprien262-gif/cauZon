@@ -1,8 +1,13 @@
-import React, { useState } from 'react';
-import { Search, Shield, ShieldOff, CreditCard, Save, RefreshCw, Bell, Send, Zap, User } from 'lucide-react';
-import type { ProfileRow, TransactionRow, GlobalConfig, BanDuration, DocumentRow } from '../types';
+import React, { useState, useEffect, useCallback } from 'react';
+import { Search, Shield, ShieldOff, CreditCard, Save, RefreshCw, Bell, Send, Zap, User, CheckCircle2, XCircle, Radar } from 'lucide-react';
+import type { ProfileRow, TransactionRow, GlobalConfig, BanDuration, DocumentRow, AdminPayoutRequest } from '../types';
 import { banUser, unbanUser, setPosterLock, formatErrorMessage } from '../services/serviceUsers';
-import { saveConfig } from '../services/serviceSettings';
+import {
+  saveConfig,
+  fetchDemandesRetraitAdmin,
+  verifierRetraitS2SAdmin,
+  finaliserRetraitAdmin,
+} from '../services/serviceSettings';
 import { sendRemotePushNotification, fetchRegisteredPushTokens } from '../services/servicePushNotifications';
 
 interface SettingsViewProps {
@@ -26,8 +31,8 @@ interface SettingsViewProps {
   setConfig: React.Dispatch<React.SetStateAction<GlobalConfig | null>>;
   darkMode: boolean;
   onReload: () => void;
-  subTab?: 'users' | 'finance' | 'config';
-  setSubTab?: (tab: 'users' | 'finance' | 'config') => void;
+  subTab?: 'users' | 'finance' | 'config' | 'payouts';
+  setSubTab?: (tab: 'users' | 'finance' | 'config' | 'payouts') => void;
 }
 
 const DEFAULT_CONFIG: GlobalConfig = {
@@ -39,7 +44,7 @@ const DEFAULT_CONFIG: GlobalConfig = {
   bannerRedirectUrl: '',
 };
 
-type SubTab = 'users' | 'finance' | 'config';
+type SubTab = 'users' | 'finance' | 'config' | 'payouts';
 
 export function SettingsView({
   profiles,
@@ -77,6 +82,88 @@ export function SettingsView({
   const [banDuration, setBanDuration] = useState<BanDuration>('3d');
   const [banReason, setBanReason] = useState('');
   const [processingUser, setProcessingUser] = useState<string | null>(null);
+
+  // ─── États du panneau Retraits Posteurs (réconciliation FeexPay) ──────
+  const [payouts, setPayouts] = useState<AdminPayoutRequest[]>([]);
+  const [loadingPayouts, setLoadingPayouts] = useState(false);
+  const [payoutFilter, setPayoutFilter] = useState<'tous' | 'en_traitement' | 'en_attente' | 'valide' | 'rejete'>('tous');
+  const [payoutSearch, setPayoutSearch] = useState('');
+  const [processingPayoutId, setProcessingPayoutId] = useState<string | null>(null);
+  const [payoutBanner, setPayoutBanner] = useState<{ type: 'success' | 'info' | 'error'; message: string } | null>(null);
+  const [finalizeModal, setFinalizeModal] = useState<{
+    payout: AdminPayoutRequest;
+    mode: 'valide' | 'rejete';
+  } | null>(null);
+  const [finalizeRefInput, setFinalizeRefInput] = useState('');
+  const [finalizeMotifInput, setFinalizeMotifInput] = useState('');
+
+  const loadPayouts = useCallback(async () => {
+    setLoadingPayouts(true);
+    try {
+      const list = await fetchDemandesRetraitAdmin();
+      setPayouts(list);
+    } catch (err) {
+      setPayoutBanner({ type: 'error', message: `Erreur chargement retraits : ${formatErrorMessage(err)}` });
+    } finally {
+      setLoadingPayouts(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (subTab === 'payouts') {
+      loadPayouts();
+    }
+  }, [subTab, loadPayouts]);
+
+  const handleVerifyPayoutS2S = async (req: AdminPayoutRequest) => {
+    setProcessingPayoutId(req.id);
+    setPayoutBanner(null);
+    try {
+      const res = await verifierRetraitS2SAdmin(req.id, true);
+      setPayoutBanner({
+        type: !res.success ? 'error' : res.finalized ? 'success' : 'info',
+        message: res.message,
+      });
+      await loadPayouts();
+      if (res.finalized) onReload();
+    } catch (err) {
+      setPayoutBanner({ type: 'error', message: formatErrorMessage(err) });
+    } finally {
+      setProcessingPayoutId(null);
+    }
+  };
+
+  const handleConfirmManualFinalize = async () => {
+    if (!finalizeModal) return;
+    const { payout, mode } = finalizeModal;
+    if (mode === 'rejete' && !finalizeMotifInput.trim()) return;
+
+    setProcessingPayoutId(payout.id);
+    setPayoutBanner(null);
+    try {
+      const res = await finaliserRetraitAdmin({
+        demandeId: payout.id,
+        succes: mode === 'valide',
+        referencePayout: mode === 'valide' ? finalizeRefInput : undefined,
+        motif: mode === 'rejete' ? finalizeMotifInput : undefined,
+      });
+      setPayoutBanner({
+        type: res.success ? 'success' : 'error',
+        message: res.message,
+      });
+      if (res.success) {
+        setFinalizeModal(null);
+        setFinalizeRefInput('');
+        setFinalizeMotifInput('');
+        await loadPayouts();
+        onReload();
+      }
+    } catch (err) {
+      setPayoutBanner({ type: 'error', message: formatErrorMessage(err) });
+    } finally {
+      setProcessingPayoutId(null);
+    }
+  };
 
   const textColor = darkMode ? '#FAF6EB' : '#1F2937';
   const subText = darkMode ? '#9CA3AF' : '#6B7280';
@@ -724,6 +811,331 @@ export function SettingsView({
                 </table>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Payouts reconciliation tab */}
+      {subTab === 'payouts' && (() => {
+        const filteredPayouts = payouts.filter((r) => {
+          if (payoutFilter !== 'tous' && r.statut !== payoutFilter) return false;
+          if (!payoutSearch.trim()) return true;
+          const q = payoutSearch.toLowerCase();
+          return (
+            r.posteur_nom.toLowerCase().includes(q) ||
+            (r.posteur_email || '').toLowerCase().includes(q) ||
+            r.operateur.toLowerCase().includes(q) ||
+            (r.reference_feexpay_payout || '').toLowerCase().includes(q) ||
+            r.idempotency_key.toLowerCase().includes(q)
+          );
+        });
+
+        const enCoursList = payouts.filter((r) => r.statut === 'en_traitement' || r.statut === 'en_attente');
+        const validesList = payouts.filter((r) => r.statut === 'valide');
+        const rejetesList = payouts.filter((r) => r.statut === 'rejete');
+        const totalNetEnCours = enCoursList.reduce((acc, r) => acc + r.montant_net, 0);
+        const totalNetValide = validesList.reduce((acc, r) => acc + r.montant_net, 0);
+        const totalFraisPosteurs = validesList.reduce((acc, r) => acc + r.payout_fee_poster_borne, 0);
+
+        const badgeStatut = (statut: string) => {
+          if (statut === 'valide') return { bg: '#D1FAE5', fg: '#065F46', label: '✅ Validé' };
+          if (statut === 'rejete') return { bg: '#FEE2E2', fg: '#991B1B', label: '❌ Rejeté' };
+          if (statut === 'en_traitement') return { bg: '#FFEDD5', fg: '#9A3412', label: '⏳ En traitement' };
+          return { bg: '#FEF3C7', fg: '#92400E', label: '🕒 En attente' };
+        };
+
+        return (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '16px' }}>
+              <div style={{ backgroundColor: cardBg, border: `1px solid ${enCoursList.length > 0 ? '#D97706' : border}`, borderRadius: '12px', padding: '18px' }}>
+                <span style={{ fontSize: '11px', fontWeight: 700, color: subText, textTransform: 'uppercase', letterSpacing: '0.5px' }}>⏳ À réconcilier</span>
+                <p style={{ fontSize: '22px', fontWeight: 800, color: '#D97706', margin: '6px 0 2px' }}>{enCoursList.length} demande(s)</p>
+                <span style={{ fontSize: '11px', color: subText }}>{totalNetEnCours.toLocaleString('fr-FR')} FCFA net en attente</span>
+              </div>
+              <div style={{ backgroundColor: cardBg, border: `1px solid ${border}`, borderRadius: '12px', padding: '18px' }}>
+                <span style={{ fontSize: '11px', fontWeight: 700, color: subText, textTransform: 'uppercase', letterSpacing: '0.5px' }}>✅ Retraits validés</span>
+                <p style={{ fontSize: '22px', fontWeight: 800, color: '#10B981', margin: '6px 0 2px' }}>{totalNetValide.toLocaleString('fr-FR')} FCFA</p>
+                <span style={{ fontSize: '11px', color: subText }}>{validesList.length} virement(s) confirmé(s)</span>
+              </div>
+              <div style={{ backgroundColor: cardBg, border: `1px solid ${border}`, borderRadius: '12px', padding: '18px' }}>
+                <span style={{ fontSize: '11px', fontWeight: 700, color: subText, textTransform: 'uppercase', letterSpacing: '0.5px' }}>🧾 Frais payout (posteur)</span>
+                <p style={{ fontSize: '22px', fontWeight: 800, color: '#3B82F6', margin: '6px 0 2px' }}>{totalFraisPosteurs.toLocaleString('fr-FR')} FCFA</p>
+                <span style={{ fontSize: '11px', color: subText }}>Frais supportés plateforme : 0 FCFA</span>
+              </div>
+              <div style={{ backgroundColor: cardBg, border: `1px solid ${border}`, borderRadius: '12px', padding: '18px' }}>
+                <span style={{ fontSize: '11px', fontWeight: 700, color: subText, textTransform: 'uppercase', letterSpacing: '0.5px' }}>❌ Rejetés & recrédités</span>
+                <p style={{ fontSize: '22px', fontWeight: 800, color: '#EF4444', margin: '6px 0 2px' }}>{rejetesList.length} demande(s)</p>
+                <span style={{ fontSize: '11px', color: subText }}>Recrédit atomique sur wallet</span>
+              </div>
+            </div>
+
+            {payoutBanner && (
+              <div style={{
+                padding: '12px 16px',
+                borderRadius: '10px',
+                fontSize: '13px',
+                fontWeight: 600,
+                backgroundColor:
+                  payoutBanner.type === 'success'
+                    ? 'rgba(16,185,129,0.12)'
+                    : payoutBanner.type === 'error'
+                    ? 'rgba(239,68,68,0.12)'
+                    : 'rgba(59,130,246,0.12)',
+                color:
+                  payoutBanner.type === 'success'
+                    ? '#059669'
+                    : payoutBanner.type === 'error'
+                    ? '#DC2626'
+                    : '#2563EB',
+                border: `1px solid ${
+                  payoutBanner.type === 'success'
+                    ? 'rgba(16,185,129,0.35)'
+                    : payoutBanner.type === 'error'
+                    ? 'rgba(239,68,68,0.35)'
+                    : 'rgba(59,130,246,0.35)'
+                }`,
+              }}>
+                {payoutBanner.message}
+              </div>
+            )}
+
+            <div style={{ backgroundColor: cardBg, border: `1px solid ${border}`, borderRadius: '14px', overflow: 'hidden' }}>
+              <div style={{ padding: '16px 20px', borderBottom: `1px solid ${border}`, display: 'flex', flexWrap: 'wrap', gap: '12px', justifyContent: 'space-between', alignItems: 'center' }}>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: textColor }}>Suivi & Réconciliation des Retraits Posteurs</h3>
+                  <span style={{ fontSize: '12px', color: subText }}>Vérification S2S FeexPay, validation manuelle ou rejet avec recrédit du portefeuille</span>
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
+                  <div style={{ position: 'relative' }}>
+                    <Search size={14} color={subText} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)' }} />
+                    <input
+                      type="text"
+                      value={payoutSearch}
+                      onChange={(e) => setPayoutSearch(e.target.value)}
+                      placeholder="Posteur, opérateur, réf…"
+                      style={{ padding: '7px 12px 7px 30px', borderRadius: '8px', border: `1px solid ${border}`, backgroundColor: inputBg, color: textColor, fontSize: '12px', outline: 'none' }}
+                    />
+                  </div>
+                  <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
+                    {([
+                      { id: 'tous', label: 'Tous' },
+                      { id: 'en_traitement', label: 'En traitement' },
+                      { id: 'en_attente', label: 'En attente' },
+                      { id: 'valide', label: 'Validés' },
+                      { id: 'rejete', label: 'Rejetés' },
+                    ] as const).map((f) => (
+                      <button
+                        key={f.id}
+                        onClick={() => setPayoutFilter(f.id)}
+                        style={{
+                          padding: '6px 10px',
+                          borderRadius: '8px',
+                          border: `1px solid ${payoutFilter === f.id ? '#6B1124' : border}`,
+                          backgroundColor: payoutFilter === f.id ? '#6B1124' : 'transparent',
+                          color: payoutFilter === f.id ? '#FAF6EB' : subText,
+                          fontSize: '11px',
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    onClick={loadPayouts}
+                    disabled={loadingPayouts}
+                    style={{ padding: '6px 12px', borderRadius: '8px', border: `1px solid ${border}`, backgroundColor: 'transparent', color: textColor, fontSize: '12px', fontWeight: 600, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '5px' }}
+                  >
+                    <RefreshCw size={13} /> {loadingPayouts ? 'Chargement…' : 'Actualiser'}
+                  </button>
+                </div>
+              </div>
+
+              {loadingPayouts && payouts.length === 0 ? (
+                <div style={{ padding: '40px', textAlign: 'center', color: subText }}>Chargement des demandes de retrait…</div>
+              ) : filteredPayouts.length === 0 ? (
+                <div style={{ padding: '40px', textAlign: 'center', color: subText }}>Aucune demande de retrait pour ce filtre.</div>
+              ) : (
+                <div style={{ overflowX: 'auto' }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
+                    <thead>
+                      <tr style={{ backgroundColor: darkMode ? '#150a0e' : '#F9FAFB' }}>
+                        {['Date', 'Posteur', 'Net / Frais / Total', 'Opérateur & Réf.', 'Statut', 'Actions S2S / Clôture'].map((h) => (
+                          <th key={h} style={{ padding: '12px 14px', textAlign: 'left', color: subText, fontWeight: 600, fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.4px', whiteSpace: 'nowrap' }}>{h}</th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredPayouts.map((req) => {
+                        const st = badgeStatut(req.statut);
+                        const isOpen = req.statut === 'en_traitement' || req.statut === 'en_attente';
+                        const isBusy = processingPayoutId === req.id;
+                        return (
+                          <tr key={req.id} style={{ borderTop: `1px solid ${border}` }}>
+                            <td style={{ padding: '12px 14px', color: subText, fontSize: '12px', whiteSpace: 'nowrap' }}>
+                              <div>{new Date(req.created_at).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</div>
+                              {req.traite_le && (
+                                <div style={{ fontSize: '10px', opacity: 0.8 }}>
+                                  Traité : {new Date(req.traite_le).toLocaleDateString('fr-FR')}
+                                </div>
+                              )}
+                            </td>
+                            <td style={{ padding: '12px 14px' }}>
+                              <div style={{ fontWeight: 700, color: textColor }}>{req.posteur_nom}</div>
+                              {req.posteur_email && <div style={{ fontSize: '11px', color: subText }}>{req.posteur_email}</div>}
+                            </td>
+                            <td style={{ padding: '12px 14px', whiteSpace: 'nowrap' }}>
+                              <div style={{ fontWeight: 800, color: '#10B981' }}>{req.montant_net.toLocaleString('fr-FR')} FCFA net</div>
+                              <div style={{ fontSize: '11px', color: subText }}>
+                                Frais : {req.payout_fee_poster_borne.toLocaleString('fr-FR')} F · Débité : {req.montant.toLocaleString('fr-FR')} F
+                              </div>
+                            </td>
+                            <td style={{ padding: '12px 14px', fontSize: '12px' }}>
+                              <div style={{ fontWeight: 700, color: textColor }}>{req.operateur}</div>
+                              <div style={{ fontSize: '11px', color: subText, fontFamily: 'monospace' }}>
+                                {req.reference_feexpay_payout || 'Réf. FeexPay absente'}
+                              </div>
+                            </td>
+                            <td style={{ padding: '12px 14px' }}>
+                              <span style={{ padding: '4px 10px', borderRadius: '20px', fontSize: '11px', fontWeight: 700, backgroundColor: st.bg, color: st.fg, whiteSpace: 'nowrap' }}>
+                                {st.label}
+                              </span>
+                              {req.motif_rejet && (
+                                <div style={{ fontSize: '11px', color: '#EF4444', marginTop: '4px', maxWidth: '220px' }}>
+                                  {req.motif_rejet}
+                                </div>
+                              )}
+                            </td>
+                            <td style={{ padding: '12px 14px' }}>
+                              {isOpen ? (
+                                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                                  <button
+                                    onClick={() => handleVerifyPayoutS2S(req)}
+                                    disabled={isBusy}
+                                    title="Interroger l'API FeexPay S2S"
+                                    style={{ padding: '5px 9px', borderRadius: '6px', border: '1px solid #3B82F6', backgroundColor: 'rgba(59,130,246,0.08)', color: '#2563EB', cursor: isBusy ? 'wait' : 'pointer', fontSize: '11px', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '4px' }}
+                                  >
+                                    <Radar size={12} /> {isBusy ? '…' : 'Vérifier S2S'}
+                                  </button>
+                                  <button
+                                    onClick={() => {
+                                      setFinalizeModal({ payout: req, mode: 'valide' });
+                                      setFinalizeRefInput(req.reference_feexpay_payout || '');
+                                      setFinalizeMotifInput('');
+                                    }}
+                                    disabled={isBusy}
+                                    style={{ padding: '5px 9px', borderRadius: '6px', border: '1px solid #10B981', backgroundColor: 'rgba(16,185,129,0.08)', color: '#059669', cursor: isBusy ? 'wait' : 'pointer', fontSize: '11px', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '4px' }}
+                                  >
+                                    <CheckCircle2 size={12} /> Valider
+                                  </button>
+                                  <button
+                                    onClick={() => {
+                                      setFinalizeModal({ payout: req, mode: 'rejete' });
+                                      setFinalizeRefInput('');
+                                      setFinalizeMotifInput('');
+                                    }}
+                                    disabled={isBusy}
+                                    style={{ padding: '5px 9px', borderRadius: '6px', border: '1px solid #EF4444', backgroundColor: 'rgba(239,68,68,0.08)', color: '#DC2626', cursor: isBusy ? 'wait' : 'pointer', fontSize: '11px', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '4px' }}
+                                  >
+                                    <XCircle size={12} /> Rejeter
+                                  </button>
+                                </div>
+                              ) : (
+                                <span style={{ fontSize: '11px', color: subText }}>Clôturée</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Manual Payout Finalize / Reject Modal */}
+      {finalizeModal && (
+        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.7)', zIndex: 200, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '24px' }}>
+          <div style={{ width: '100%', maxWidth: '460px', backgroundColor: cardBg, borderRadius: '14px', overflow: 'hidden' }}>
+            <div style={{ padding: '18px 24px', backgroundColor: finalizeModal.mode === 'valide' ? '#065F46' : '#991B1B', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <h2 style={{ color: '#FFFFFF', margin: 0, fontSize: '16px', fontWeight: 700 }}>
+                {finalizeModal.mode === 'valide' ? '✅ Valider manuellement le retrait' : '❌ Rejeter et recréditer le posteur'}
+              </h2>
+              <button onClick={() => setFinalizeModal(null)} style={{ background: 'none', border: 'none', color: '#FFFFFF', cursor: 'pointer', fontSize: '20px' }}>×</button>
+            </div>
+            <div style={{ padding: '22px 24px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              <div style={{ fontSize: '13px', color: textColor, lineHeight: 1.5 }}>
+                Posteur : <strong>{finalizeModal.payout.posteur_nom}</strong><br />
+                Montant net : <strong>{finalizeModal.payout.montant_net.toLocaleString('fr-FR')} FCFA</strong> (+ {finalizeModal.payout.payout_fee_poster_borne.toLocaleString('fr-FR')} F frais = {finalizeModal.payout.montant.toLocaleString('fr-FR')} F débités)<br />
+                Opérateur : <strong>{finalizeModal.payout.operateur}</strong>
+              </div>
+              {finalizeModal.mode === 'valide' ? (
+                <div>
+                  <label style={{ display: 'block', fontWeight: 600, color: textColor, fontSize: '13px', marginBottom: '6px' }}>
+                    Référence FeexPay (optionnel)
+                  </label>
+                  <input
+                    type="text"
+                    value={finalizeRefInput}
+                    onChange={(e) => setFinalizeRefInput(e.target.value)}
+                    placeholder="Ex: fxp_payout_..."
+                    style={{ width: '100%', padding: '10px 12px', borderRadius: '8px', border: `1px solid ${border}`, backgroundColor: inputBg, color: textColor, fontSize: '13px', outline: 'none', boxSizing: 'border-box' }}
+                  />
+                  <p style={{ fontSize: '11px', color: subText, marginTop: '6px', marginBottom: 0 }}>
+                    Confirmez uniquement après avoir vérifié sur votre tableau de bord FeexPay que le virement a bien été exécuté.
+                  </p>
+                </div>
+              ) : (
+                <div>
+                  <label style={{ display: 'block', fontWeight: 600, color: textColor, fontSize: '13px', marginBottom: '6px' }}>
+                    Motif du rejet <span style={{ color: '#EF4444' }}>*</span>
+                  </label>
+                  <textarea
+                    value={finalizeMotifInput}
+                    onChange={(e) => setFinalizeMotifInput(e.target.value)}
+                    placeholder="Ex: Virement confirmé échoué sur le tableau de bord FeexPay"
+                    rows={3}
+                    style={{ width: '100%', padding: '10px 12px', borderRadius: '8px', border: `1px solid ${border}`, backgroundColor: inputBg, color: textColor, fontSize: '13px', outline: 'none', resize: 'vertical', boxSizing: 'border-box' }}
+                  />
+                  <p style={{ fontSize: '11px', color: '#D97706', marginTop: '6px', marginBottom: 0 }}>
+                    ⚠️ Cette action recrédite immédiatement {finalizeModal.payout.montant.toLocaleString('fr-FR')} FCFA sur le portefeuille du posteur. Vérifiez d&apos;abord que le virement n&apos;est pas parti côté FeexPay.
+                  </p>
+                </div>
+              )}
+              <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', marginTop: '4px' }}>
+                <button
+                  onClick={() => setFinalizeModal(null)}
+                  style={{ padding: '9px 18px', border: `1px solid ${border}`, borderRadius: '8px', background: 'none', color: subText, cursor: 'pointer', fontWeight: 600, fontSize: '13px' }}
+                >
+                  Annuler
+                </button>
+                <button
+                  onClick={handleConfirmManualFinalize}
+                  disabled={processingPayoutId === finalizeModal.payout.id || (finalizeModal.mode === 'rejete' && !finalizeMotifInput.trim())}
+                  style={{
+                    padding: '9px 18px',
+                    backgroundColor: finalizeModal.mode === 'valide' ? '#10B981' : '#EF4444',
+                    color: '#FFFFFF',
+                    border: 'none',
+                    borderRadius: '8px',
+                    fontWeight: 700,
+                    cursor: processingPayoutId === finalizeModal.payout.id || (finalizeModal.mode === 'rejete' && !finalizeMotifInput.trim()) ? 'not-allowed' : 'pointer',
+                    fontSize: '13px',
+                    opacity: processingPayoutId === finalizeModal.payout.id || (finalizeModal.mode === 'rejete' && !finalizeMotifInput.trim()) ? 0.6 : 1,
+                  }}
+                >
+                  {processingPayoutId === finalizeModal.payout.id
+                    ? 'Traitement…'
+                    : finalizeModal.mode === 'valide'
+                    ? 'Confirmer la validation'
+                    : 'Confirmer le rejet & recrédit'}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

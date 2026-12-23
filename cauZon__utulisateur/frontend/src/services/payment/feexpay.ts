@@ -229,7 +229,8 @@ export async function initierPaiementFeexPay(
 }
 
 export async function verifierStatutPaiementIntent(
-  intentId: string
+  intentId: string,
+  options?: { triggerServerSync?: boolean }
 ): Promise<StatutPaiementResult> {
   if (!intentId) {
     return { confirmed: false, statut: 'failed', message: 'Paiement introuvable.' };
@@ -244,10 +245,12 @@ export async function verifierStatutPaiementIntent(
     };
   }
 
+  const triggerServerSync = options?.triggerServerSync !== false;
+
   try {
     const { data, error } = await supabase
       .from('payment_intents')
-      .select('statut')
+      .select('statut, feexpay_reference')
       .eq('id', intentId)
       .maybeSingle();
 
@@ -275,6 +278,38 @@ export async function verifierStatutPaiementIntent(
     }
     if (data.statut === 'cancelled') {
       return { confirmed: false, statut: 'cancelled', message: 'Le paiement a été annulé.' };
+    }
+
+    // Rattrapage S2S FeexPay si le webhook tarde ou a été manqué
+    if (triggerServerSync && data.feexpay_reference) {
+      try {
+        const { data: syncData } = await supabase.functions.invoke('feexpay-init-payment', {
+          body: { action: 'verify_intent', intent_id: intentId },
+        });
+        if (syncData?.confirmed || syncData?.statut === 'succeeded') {
+          return {
+            confirmed: true,
+            statut: 'succeeded',
+            message: syncData?.message || 'Paiement confirmé avec succès !',
+          };
+        }
+        if (syncData?.statut === 'failed') {
+          return {
+            confirmed: false,
+            statut: 'failed',
+            message: syncData?.message || "Le paiement n'a pas abouti.",
+          };
+        }
+        if (syncData?.statut === 'cancelled') {
+          return {
+            confirmed: false,
+            statut: 'cancelled',
+            message: syncData?.message || 'Le paiement a été annulé.',
+          };
+        }
+      } catch (_) {
+        // Ne pas interrompre le flux sur une erreur transitoire de rattrapage S2S
+      }
     }
 
     return {
@@ -374,7 +409,7 @@ export function attendreConfirmationPaiement(
       }
     });
 
-    verifierStatutPaiementIntent(intentId)
+    verifierStatutPaiementIntent(intentId, { triggerServerSync: false })
       .then((res) => {
         if (res.statut === 'network_error') {
           triggerNetworkDrop();
@@ -400,9 +435,13 @@ export function attendreConfirmationPaiement(
       )
       .subscribe();
 
+    let pollTick = 0;
     pollTimer = setInterval(async () => {
       try {
-        const res = await verifierStatutPaiementIntent(intentId);
+        pollTick += 1;
+        // Rattrapage S2S automatique toutes les ~15 s (5 ticks x 3 s) si le webhook tarde
+        const shouldSyncS2S = pollTick % 5 === 0;
+        const res = await verifierStatutPaiementIntent(intentId, { triggerServerSync: shouldSyncS2S });
         if (res.statut === 'network_error') {
           consecutiveNetErrors += 1;
           if (consecutiveNetErrors >= 2) {

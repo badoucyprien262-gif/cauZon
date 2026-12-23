@@ -393,8 +393,9 @@ verify_jwt = false
 [functions.feexpay-init-payment]
 verify_jwt = false
 
+# Authentification JWT vérifiée manuellement en interne via admin.auth.getUser(token) (aligné avec --no-verify-jwt)
 [functions.feexpay-payout]
-verify_jwt = true
+verify_jwt = false
 
 [functions.envoyer-notification]
 verify_jwt = false

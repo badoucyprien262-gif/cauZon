@@ -1298,11 +1298,10 @@ export type Database = {
       }
       demander_retrait_posteur_v2: {
         Args: {
-          p_fee_rate?: number
           p_idempotency_key: string
           p_montant_net: number
           p_operateur: string
-          p_telephone: string
+          p_posteur_id: string
         }
         Returns: Json
       }
@@ -1312,6 +1311,7 @@ export type Database = {
           p_motif?: string
           p_reference_payout?: string
           p_succes: boolean
+          p_traite_par?: string
         }
         Returns: Json
       }

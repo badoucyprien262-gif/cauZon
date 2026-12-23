@@ -18,10 +18,20 @@ const FEEXPAY_SHOP_ID = (Deno.env.get("FEEXPAY_SHOP_ID") || "").trim();
 const ENV_PAYMENT_MODE = (Deno.env.get("CAUZON_PAYMENT_MODE") || "").trim().toLowerCase();
 const LEGACY_FEEXPAY_MODE = (Deno.env.get("FEEXPAY_MODE") || "live").trim().toLowerCase();
 const ENV_REQUEST_PAY_URL = (Deno.env.get("FEEXPAY_REQUEST_PAY_URL") || "").trim().replace(/\/+$/, "");
+const ENV_STATUS_BASE_URL = (Deno.env.get("FEEXPAY_STATUS_BASE_URL") || "").trim().replace(/\/+$/, "");
 const APP_BASE_URL = (Deno.env.get("APP_BASE_URL") || "https://app.cauzon.ci").trim().replace(/\/+$/, "");
 
 const SANDBOX_API_BASE = "https://sandbox-api.feexpay.me";
 const LIVE_API_BASE = "https://api.feexpay.me";
+const DEFAULT_SANDBOX_STATUS_BASE_URL =
+  "https://sandbox-api.feexpay.me/api/transactions/public/single/status";
+const DEFAULT_LIVE_STATUS_BASE_URL =
+  "https://api.feexpay.me/api/transactions/status";
+const REQUEST_PAY_TIMEOUT_MS = 15_000;
+const S2S_VERIFY_TIMEOUT_MS = 15_000;
+
+const STATUTS_SUCCES = new Set(["SUCCESS", "SUCCESSFUL", "APPROVED"]);
+const STATUTS_ECHEC = new Set(["FAILED", "DECLINED", "CANCELLED", "CANCELED", "REJECTED"]);
 
 const OPERATEUR_CANAL_FEEXPAY: Record<string, string> = {
   WAVE_CI: "wave_ci",
@@ -175,6 +185,32 @@ function normaliserTelephoneFeexPay(rawPhone: string, operateur: string): string
   return digits;
 }
 
+function resolveStatusBaseUrl(mode: PaymentMode): string {
+  if (ENV_STATUS_BASE_URL) return ENV_STATUS_BASE_URL;
+  return mode === "sandbox" ? DEFAULT_SANDBOX_STATUS_BASE_URL : DEFAULT_LIVE_STATUS_BASE_URL;
+}
+
+async function notifierPosteur(posteurId: string, documentTitre: string, partPosteur: number, documentId: string) {
+  try {
+    await fetch(`${SUPABASE_URL}/functions/v1/envoyer-notification`, {
+      method: "POST",
+      headers: {
+        "Authorization": `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        target_user_id: posteurId,
+        title: "💰 Nouvelle vente sur cauZon !",
+        body: `Un étudiant a acheté "${documentTitre || "votre document"}". +${partPosteur} FCFA crédités sur votre solde.`,
+        document_id: documentId,
+        route: "EspacePosteur",
+      }),
+    });
+  } catch (pushErr) {
+    console.warn("⚠️ [feexpay-init-payment] Push posteur non délivré :", pushErr);
+  }
+}
+
 function validerCheckoutUrl(url: unknown): string | null {
   if (typeof url !== "string") return null;
   const trimmed = url.trim();
@@ -209,8 +245,8 @@ serve(async (req: Request) => {
       });
     }
 
-    // Rejet explicite de toute action de simulation retirée
-    if (action !== "init") {
+    // Rejet explicite de toute action non autorisée
+    if (action !== "init" && action !== "verify_intent") {
       return json(
         {
           success: false,
@@ -221,7 +257,7 @@ serve(async (req: Request) => {
       );
     }
 
-    // 1. Authentification stricte JWT pour l'initialisation de paiement
+    // 1. Authentification stricte JWT pour init et verify_intent
     const authHeader = req.headers.get("Authorization") || "";
     const token = authHeader.replace(/^Bearer\s+/i, "").trim();
     if (!token) {
@@ -233,6 +269,237 @@ serve(async (req: Request) => {
       return json({ success: false, code: "INVALID_SESSION", message: "Votre session a expiré. Reconnectez-vous." }, 401);
     }
     const user = userData.user;
+
+    // =========================================================================
+    // 1b. VÉRIFICATION S2S EXPLICITE D'UN INTENT PENDING (action = 'verify_intent')
+    //     Rattrape un webhook FeexPay retardé ou manqué sans jamais faire confiance au client.
+    // =========================================================================
+    if (action === "verify_intent") {
+      const intentId = body.intent_id ? String(body.intent_id).trim() : "";
+      const idempotencyKeyLookup = body.idempotency_key ? String(body.idempotency_key).trim() : "";
+      if (!intentId && !idempotencyKeyLookup) {
+        return json({ success: false, code: "MISSING_INTENT", message: "Identifiant d'intention manquant." }, 400);
+      }
+
+      const query = supabaseAdmin
+        .from("payment_intents")
+        .select("id, user_id, type_operation, document_id, document_ids, result_entry_id, expected_amount, idempotency_key, operateur, feexpay_reference, statut");
+      const { data: intentRow } = intentId
+        ? await query.eq("id", intentId).maybeSingle()
+        : await query.eq("idempotency_key", idempotencyKeyLookup).maybeSingle();
+
+      if (!intentRow) {
+        return json({ success: false, code: "INTENT_NOT_FOUND", message: "Paiement introuvable." }, 404);
+      }
+
+      // Contrôle propriétaire (ou administrateur pour réconciliation)
+      if (intentRow.user_id !== user.id) {
+        const { data: callerProf } = await supabaseAdmin
+          .from("profiles")
+          .select("role")
+          .eq("id", user.id)
+          .maybeSingle();
+        if (callerProf?.role !== "admin") {
+          return json({ success: false, code: "FORBIDDEN", message: "Accès non autorisé à cette transaction." }, 403);
+        }
+      }
+
+      if (intentRow.statut === "succeeded") {
+        return json({
+          success: true,
+          confirmed: true,
+          statut: "succeeded",
+          intent_id: intentRow.id,
+          recovered: false,
+          message: "Paiement déjà confirmé avec succès.",
+        });
+      }
+
+      if (intentRow.statut === "failed" || intentRow.statut === "cancelled") {
+        return json({
+          success: true,
+          confirmed: false,
+          statut: intentRow.statut,
+          intent_id: intentRow.id,
+          message: intentRow.statut === "cancelled" ? "Le paiement a été annulé." : "Le paiement n'a pas abouti.",
+        });
+      }
+
+      const ref = String(intentRow.feexpay_reference || "").trim();
+      if (!ref) {
+        return json({
+          success: true,
+          confirmed: false,
+          statut: "pending",
+          intent_id: intentRow.id,
+          message: "En attente de confirmation Mobile Money…",
+        });
+      }
+
+      if (!FEEXPAY_SECRET_KEY) {
+        return json({ success: false, code: "GATEWAY_NOT_CONFIGURED", message: "Service de paiement temporairement indisponible." }, 503);
+      }
+
+      const statusBaseUrl = resolveStatusBaseUrl(paymentMode);
+      const verifyController = new AbortController();
+      const verifyTimeoutId = setTimeout(() => verifyController.abort(), S2S_VERIFY_TIMEOUT_MS);
+      let verifyRes: Response;
+      try {
+        verifyRes = await fetch(`${statusBaseUrl}/${encodeURIComponent(ref)}`, {
+          method: "GET",
+          signal: verifyController.signal,
+          headers: {
+            "Authorization": `Bearer ${FEEXPAY_SECRET_KEY}`,
+            "Content-Type": "application/json",
+          },
+        });
+      } catch (verifyErr) {
+        console.warn(
+          `⚠️ [feexpay-init-payment:verify_intent] Timeout/erreur réseau S2S (${paymentMode}) :`,
+          verifyErr instanceof Error ? verifyErr.message : String(verifyErr)
+        );
+        return json({
+          success: true,
+          confirmed: false,
+          statut: "pending",
+          intent_id: intentRow.id,
+          message: "En attente de confirmation de votre opérateur…",
+        });
+      } finally {
+        clearTimeout(verifyTimeoutId);
+      }
+
+      if (!verifyRes.ok) {
+        return json({
+          success: true,
+          confirmed: false,
+          statut: "pending",
+          intent_id: intentRow.id,
+          feexpay_status_http: verifyRes.status,
+          message: "En attente de confirmation Mobile Money…",
+        });
+      }
+
+      const remoteJson = await verifyRes.json().catch(() => ({}));
+      const remoteObj = remoteJson?.data || remoteJson;
+      const remoteStatus = String(remoteObj?.status || "").toUpperCase().trim();
+
+      if (STATUTS_ECHEC.has(remoteStatus)) {
+        const finalStatut = remoteStatus.includes("CANCEL") ? "cancelled" : "failed";
+        await supabaseAdmin
+          .from("payment_intents")
+          .update({ statut: finalStatut, updated_at: new Date().toISOString() })
+          .eq("id", intentRow.id)
+          .neq("statut", "succeeded");
+
+        return json({
+          success: true,
+          confirmed: false,
+          statut: finalStatut,
+          remote_status: remoteStatus,
+          intent_id: intentRow.id,
+          message: finalStatut === "cancelled" ? "Le paiement a été annulé." : "Le paiement n'a pas abouti.",
+        });
+      }
+
+      if (!STATUTS_SUCCES.has(remoteStatus)) {
+        return json({
+          success: true,
+          confirmed: false,
+          statut: "pending",
+          remote_status: remoteStatus || "PENDING",
+          intent_id: intentRow.id,
+          message: "En attente de validation Mobile Money…",
+        });
+      }
+
+      // Contrôle strict S2S devise (XOF si retournée) et montant >= expected_amount
+      const rawRemoteCurrency = remoteObj?.currency ?? remoteObj?.devise ?? remoteObj?.currency_code ?? null;
+      if (rawRemoteCurrency !== null && rawRemoteCurrency !== undefined && String(rawRemoteCurrency).trim() !== "") {
+        const normalizedCurrency = String(rawRemoteCurrency).toUpperCase().trim();
+        if (normalizedCurrency !== "XOF") {
+          await supabaseAdmin
+            .from("payment_intents")
+            .update({ statut: "failed", updated_at: new Date().toISOString() })
+            .eq("id", intentRow.id)
+            .neq("statut", "succeeded");
+          return json({ success: false, confirmed: false, statut: "failed", message: `Devise non supportée (${normalizedCurrency}).` }, 400);
+        }
+      }
+
+      const rawRemoteAmount = remoteObj?.amount ?? remoteObj?.montant ?? null;
+      const remoteAmount =
+        rawRemoteAmount !== null && rawRemoteAmount !== undefined && String(rawRemoteAmount).trim() !== ""
+          ? Number(rawRemoteAmount)
+          : NaN;
+      const expectedAmountVerify = Number(intentRow.expected_amount);
+
+      if (!Number.isFinite(remoteAmount) || remoteAmount <= 0 || remoteAmount < expectedAmountVerify) {
+        await supabaseAdmin
+          .from("payment_intents")
+          .update({ statut: "failed", updated_at: new Date().toISOString() })
+          .eq("id", intentRow.id)
+          .neq("statut", "succeeded");
+        return json({ success: false, confirmed: false, statut: "failed", message: "Montant confirmé par FeexPay insuffisant." }, 400);
+      }
+
+      const { data: rpcRes, error: rpcErr } = await supabaseAdmin.rpc("traiter_paiement_feexpay_valide", {
+        p_idempotency_key: intentRow.idempotency_key,
+        p_feexpay_reference: ref,
+        p_user_id: intentRow.user_id,
+        p_type_operation: intentRow.type_operation,
+        p_montant: remoteAmount,
+        p_document_id: intentRow.document_id,
+        p_operateur: intentRow.operateur || "MOBILE_MONEY",
+        p_metadata: {
+          intent_id: intentRow.id,
+          remote_status: remoteStatus,
+          source: "s2s_verify_intent",
+          ...(intentRow.document_ids ? { document_ids: intentRow.document_ids } : {}),
+          ...(intentRow.result_entry_id ? { result_entry_id: intentRow.result_entry_id } : {}),
+        },
+      });
+
+      if (rpcErr || !rpcRes?.success) {
+        console.error("💥 [feexpay-init-payment:verify_intent] Erreur RPC :", rpcErr || rpcRes);
+        return json({ success: false, confirmed: false, statut: "pending", message: "Finalisation en cours, réessayez dans un instant." }, 500);
+      }
+
+      if (!rpcRes.already_processed) {
+        if (
+          (rpcRes.type_operation === "achat_acte" || rpcRes.type_operation === "achat_resultat_examen") &&
+          rpcRes.posteur_id &&
+          Number(rpcRes.part_posteur) > 0
+        ) {
+          await notifierPosteur(
+            rpcRes.posteur_id,
+            rpcRes.document_titre || "votre publication",
+            Number(rpcRes.part_posteur),
+            rpcRes.document_id || rpcRes.result_entry_id || ""
+          );
+        } else if (rpcRes.type_operation === "achat_lot" && Array.isArray(rpcRes.poster_notifications)) {
+          for (const notif of rpcRes.poster_notifications) {
+            if (notif?.posteur_id && Number(notif?.part_posteur) > 0) {
+              await notifierPosteur(
+                notif.posteur_id,
+                notif.document_titre || "votre document",
+                Number(notif.part_posteur),
+                notif.document_id
+              );
+            }
+          }
+        }
+      }
+
+      return json({
+        success: true,
+        confirmed: true,
+        statut: "succeeded",
+        intent_id: intentRow.id,
+        recovered: !rpcRes.already_processed,
+        message: "Paiement confirmé avec succès !",
+      });
+    }
 
     // =========================================================================
     // 2. INITIALISATION D'UN PAIEMENT (action = 'init')
@@ -573,10 +840,15 @@ serve(async (req: Request) => {
     let apiStatus = 0;
     let apiData: Record<string, any> = {};
     let apiNetworkError: string | null = null;
+    let apiTimedOut = false;
+
+    const initController = new AbortController();
+    const initTimeoutId = setTimeout(() => initController.abort(), REQUEST_PAY_TIMEOUT_MS);
 
     try {
       const apiRes = await fetch(requestPayUrl, {
         method: "POST",
+        signal: initController.signal,
         headers: {
           "Authorization": `Bearer ${FEEXPAY_SECRET_KEY}`,
           "Content-Type": "application/json",
@@ -591,8 +863,15 @@ serve(async (req: Request) => {
         apiData = rawText ? { raw: rawText.slice(0, 300) } : {};
       }
     } catch (errApi) {
-      apiNetworkError = errApi instanceof Error ? errApi.message : "Erreur réseau FeexPay";
-      console.error(`💥 [feexpay-init-payment] Erreur réseau sur ${requestPayUrl} :`, apiNetworkError);
+      apiTimedOut = errApi instanceof Error && errApi.name === "AbortError";
+      apiNetworkError = apiTimedOut
+        ? `TIMEOUT_${REQUEST_PAY_TIMEOUT_MS / 1000}S`
+        : errApi instanceof Error
+        ? errApi.message
+        : "Erreur réseau FeexPay";
+      console.error(`💥 [feexpay-init-payment] ${apiTimedOut ? "Timeout 15s" : "Erreur réseau"} sur ${requestPayUrl} :`, apiNetworkError);
+    } finally {
+      clearTimeout(initTimeoutId);
     }
 
     const apiOk = apiStatus >= 200 && apiStatus < 300;
@@ -644,18 +923,19 @@ serve(async (req: Request) => {
         })
         .eq("id", intent.id);
 
-      const statusOut = apiStatus === 400 || apiStatus === 422 ? 400 : 502;
-      const userMessage =
-        apiStatus === 401 || apiStatus === 403
-          ? "Clé ou boutique FeexPay refusée par le fournisseur de paiement. Vérifiez la configuration."
-          : remoteDetail
-          ? `Le fournisseur de paiement a refusé l'initialisation : ${remoteDetail}`
-          : "Impossible d'initialiser la page de paiement auprès de FeexPay pour le moment. Réessayez.";
+      const statusOut = apiTimedOut ? 504 : apiStatus === 400 || apiStatus === 422 ? 400 : 502;
+      const userMessage = apiTimedOut
+        ? "Le fournisseur de paiement met trop de temps à répondre (délai 15 s dépassé). Aucun débit n'a été lancé, réessayez."
+        : apiStatus === 401 || apiStatus === 403
+        ? "Clé ou boutique FeexPay refusée par le fournisseur de paiement. Vérifiez la configuration."
+        : remoteDetail
+        ? `Le fournisseur de paiement a refusé l'initialisation : ${remoteDetail}`
+        : "Impossible d'initialiser la page de paiement auprès de FeexPay pour le moment. Réessayez.";
 
       return json(
         {
           success: false,
-          code: "FEEXPAY_INIT_FAILED",
+          code: apiTimedOut ? "FEEXPAY_INIT_TIMEOUT" : "FEEXPAY_INIT_FAILED",
           feexpay_status: apiStatus || undefined,
           message: userMessage,
         },

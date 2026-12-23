@@ -336,6 +336,7 @@ export const demanderRetraitPosteur = async (params: {
       'POSTER_LOCKED',
       'STATUT',
       'IDEMPOTENCE',
+      'PAYOUT_ALREADY_IN_PROGRESS',
       'BELOW_MIN_THRESHOLD',
       'INSUFFICIENT_BALANCE_WITH_FEES',
     ]);

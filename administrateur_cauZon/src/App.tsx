@@ -24,7 +24,7 @@ function AdminAuthenticatedShell({
 }) {
   const [activeView, setActiveView] = useState<ActiveView>('dashboard');
   const [studioTab, setStudioTab] = useState<'editor' | 'banners'>('editor');
-  const [settingsTab, setSettingsTab] = useState<'config' | 'users' | 'finance'>('config');
+  const [settingsTab, setSettingsTab] = useState<'config' | 'users' | 'finance' | 'payouts'>('config');
 
   const appData = useAppData();
   const unreadCount = appData.feedbacks.filter(f => !f.reponse_admin).length;
@@ -98,6 +98,7 @@ function AdminAuthenticatedShell({
                 { id: 'config' as const, label: '⚙️ Configuration' },
                 { id: 'users' as const, label: '👥 Utilisateurs' },
                 { id: 'finance' as const, label: '💰 Audit Financier' },
+                { id: 'payouts' as const, label: '💸 Retraits Posteurs' },
               ].map(t => (
                 <button
                   key={t.id}
