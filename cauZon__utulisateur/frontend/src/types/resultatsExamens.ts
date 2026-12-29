@@ -15,10 +15,20 @@ export type TypeFormatResultat =
 export type PeriodiciteResultat =
   | 'trimestriel'
   | 'semestriel'
+  | 'session'
   | 'mensuel'
   | 'journalier'
   | 'annuel'
   | 'inconnu';
+
+export type UnitePeriodeResultat =
+  | 'trimestre'
+  | 'semestre'
+  | 'session'
+  | 'mois'
+  | 'jour'
+  | 'annuel'
+  | 'inconnue';
 
 export interface DetectionFormatResultat {
   result_kind: TypeFormatResultat;
@@ -27,6 +37,18 @@ export interface DetectionFormatResultat {
   detected_period_code?: string | null;
   subject_count: number;
   detected_subjects: string[];
+  /** Portée détectée (1 classe / onglet vs plusieurs onglets) */
+  scope_count: number;
+  scope_label: string;
+  /** Nombre et unité de périodes détectées (0 si aucune période trouvée) */
+  period_count: number;
+  period_unit: UnitePeriodeResultat;
+  /** Certitude distincte sur le format (indépendante de la période) */
+  format_certainty: 'certain' | 'probable';
+  /** Vrai uniquement si une période concrète a été détectée dans le fichier */
+  period_detected: boolean;
+  /** Résumé humain explicite : portée · contenu · période */
+  resume_explicite: string;
   confidence: 'elevee' | 'moyenne' | 'faible';
   source: 'excel_auto' | 'image_light' | 'bypass_simple';
   requires_manual_confirmation?: boolean;
