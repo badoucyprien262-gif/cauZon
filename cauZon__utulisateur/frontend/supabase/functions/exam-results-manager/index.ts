@@ -371,6 +371,15 @@ serve(async (req: Request) => {
       const naturePublication = String(body.nature_publication || "commercial").trim() === "benevole" ? "benevole" : "commercial";
       const hasMatieresNotes = Boolean(body.has_matieres_notes);
       const rawEntries: any[] = Array.isArray(body.entries) ? body.entries : [];
+      const RESULT_KINDS_VALIDES = new Set(["exam_session", "course_grade", "internal_exam", "official_exam", "period_summary"]);
+      const rawResultKind = String(body.result_kind || "exam_session").trim();
+      const resultKind = RESULT_KINDS_VALIDES.has(rawResultKind) ? rawResultKind : "exam_session";
+      const periodCode = body.period_code ? String(body.period_code).trim().slice(0, 32) : null;
+      const periodLabel = body.period_label ? String(body.period_label).trim().slice(0, 80) : null;
+      const schemaConfig =
+        body.schema_config && typeof body.schema_config === "object" && !Array.isArray(body.schema_config)
+          ? body.schema_config
+          : {};
 
       if (titre.length < 3 || titre.length > 160) {
         return json({ success: false, message: "Le titre de l'examen doit contenir entre 3 et 160 caractères." }, 400);
@@ -512,6 +521,10 @@ serve(async (req: Request) => {
           has_matieres_notes: hasMatieresNotes,
           total_candidats: preparedEntries.length,
           status: "active",
+          result_kind: resultKind,
+          period_code: periodCode,
+          period_label: periodLabel,
+          schema_config: schemaConfig,
         })
         .select("id, cle_campagne_norm, activates_at, expires_at")
         .single();

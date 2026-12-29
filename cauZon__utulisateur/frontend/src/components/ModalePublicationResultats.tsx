@@ -21,20 +21,29 @@ import {
   parserCorrespondancePhotosTxt,
 } from '../services/parseurResultatsImport';
 import {
+  detecterFormatDepuisImage,
+  LIBELLES_FORMAT_RESULTAT,
+  LIBELLES_PERIODICITE_RESULTAT,
+} from '../services/detecteurFormatResultats';
+import {
   construireCleCampagneNormalisee,
   publierLotResultatsPosteur,
   verifierDisponibiliteCleCampagne,
 } from '../services/serviceResultatsExamens';
 import type {
   ConfigStatutImport,
+  DetectionFormatResultat,
   LigneResultatImportee,
   ModeStatutImport,
   OperateurComparaisonStatut,
   ResultatAnalyseFichierImport,
+  TypeFormatResultat,
 } from '../types/resultatsExamens';
 
 interface ModalePublicationResultatsProps {
   visible: boolean;
+  /** Préférence posteur (`auto_detect_results_enabled`, true par défaut) */
+  autoDetectResultsEnabled?: boolean;
   onClose: () => void;
   onSuccess: () => void;
 }
@@ -49,6 +58,13 @@ interface PalierUi {
 const DUREES_RAPIDES = [7, 15, 30, 45];
 const OPERATEURS_STATUT: OperateurComparaisonStatut[] = ['>=', '>', '<=', '<'];
 const DECIMALES_ARRONDI: Array<0 | 1 | 2> = [0, 1, 2];
+const FORMATS_RESULTAT_CHOIX: TypeFormatResultat[] = [
+  'exam_session',
+  'course_grade',
+  'internal_exam',
+  'official_exam',
+  'period_summary',
+];
 
 function creerPaliersParDefaut(): PalierUi[] {
   return [{ id: 'palier-1', operateur: '>=', seuilTxt: '10', libelle: 'ADMIS' }];
@@ -124,6 +140,7 @@ function dateDemainMatin(): Date {
  */
 export default function ModalePublicationResultats({
   visible,
+  autoDetectResultsEnabled = true,
   onClose,
   onSuccess,
 }: ModalePublicationResultatsProps) {
@@ -153,6 +170,13 @@ export default function ModalePublicationResultats({
   const [analyse, setAnalyse] = useState<ResultatAnalyseFichierImport | null>(null);
   const [lignesFinales, setLignesFinales] = useState<LigneResultatImportee[]>([]);
   const [photosAssociees, setPhotosAssociees] = useState(0);
+
+  // Détection automatique multi-formats / multi-périodes (active uniquement si préférence cochée)
+  const [detectionFormat, setDetectionFormat] = useState<DetectionFormatResultat | null>(null);
+  const [resultKindSelectionne, setResultKindSelectionne] = useState<TypeFormatResultat>('exam_session');
+  const [periodeLabelSelectionnee, setPeriodeLabelSelectionnee] = useState('');
+  const [periodeCodeSelectionne, setPeriodeCodeSelectionne] = useState<string | null>(null);
+  const [imageScanneeNom, setImageScanneeNom] = useState<string | null>(null);
 
   // Étape 2 : Configuration finale & programmation
   const [titre, setTitre] = useState('');
@@ -214,6 +238,11 @@ export default function ModalePublicationResultats({
       setAnalyse(null);
       setLignesFinales([]);
       setPhotosAssociees(0);
+      setDetectionFormat(null);
+      setResultKindSelectionne('exam_session');
+      setPeriodeLabelSelectionnee('');
+      setPeriodeCodeSelectionne(null);
+      setImageScanneeNom(null);
       setTitre('');
       setEtablissement('');
       setPrefixe('');
@@ -250,6 +279,7 @@ export default function ModalePublicationResultats({
         fileName: candidatsFile.name,
         webFile: candidatsFile.file,
         activerMatieresNotes: avecMatieresNotes,
+        autoDetectEnabled: autoDetectResultsEnabled,
         complementMatieresUri: complementFile?.uri || null,
         complementMatieresName: complementFile?.name || null,
         complementMatieresWebFile: complementFile?.file,
@@ -257,6 +287,20 @@ export default function ModalePublicationResultats({
       });
       if (reqId !== analyseReqIdRef.current) return;
       setAnalyse(res);
+
+      if (autoDetectResultsEnabled && res.detectionAuto) {
+        setDetectionFormat(res.detectionAuto);
+        setResultKindSelectionne(res.detectionAuto.result_kind);
+        setPeriodeLabelSelectionnee(res.detectionAuto.detected_period_label || '');
+        setPeriodeCodeSelectionne(res.detectionAuto.detected_period_code || null);
+        setImageScanneeNom(null);
+      } else if (!autoDetectResultsEnabled) {
+        setDetectionFormat(null);
+        setResultKindSelectionne('exam_session');
+        setPeriodeLabelSelectionnee('');
+        setPeriodeCodeSelectionne(null);
+        setImageScanneeNom(null);
+      }
 
       let lignes = res.lignesValides;
       let matched = 0;
@@ -343,6 +387,35 @@ export default function ModalePublicationResultats({
       await executerAnalyse(next, fichierZip, fichierTxtPhotos, null, activerMatieresNotes, configStatutCourante);
     } catch (err: any) {
       afficherToast(err?.message || 'Impossible de sélectionner ce fichier.', 'Erreur', 'erreur');
+    }
+  };
+
+  const scannerImageResultats = async () => {
+    if (!autoDetectResultsEnabled) return;
+    try {
+      const pick = await DocumentPicker.getDocumentAsync({
+        type: ['image/jpeg', 'image/png', 'image/webp', 'image/*'],
+        copyToCacheDirectory: true,
+      });
+      if (pick.canceled || !pick.assets?.length) return;
+      const asset = pick.assets[0];
+      const name = asset.name || 'resultats.jpg';
+      if (!/\.(jpe?g|png|webp)$/i.test(name)) {
+        afficherToast('Choisissez une image au format .jpg, .jpeg ou .png.', 'Format non reconnu', 'erreur');
+        return;
+      }
+      const det = await detecterFormatDepuisImage({
+        fileName: name,
+        mimeType: asset.mimeType || null,
+        fileSize: asset.size || null,
+      });
+      setImageScanneeNom(name);
+      setDetectionFormat(det);
+      setResultKindSelectionne(det.result_kind);
+      setPeriodeLabelSelectionnee(det.detected_period_label || '');
+      setPeriodeCodeSelectionne(det.detected_period_code || null);
+    } catch (err: any) {
+      afficherToast(err?.message || 'Impossible d’analyser cette image.', 'Erreur', 'erreur');
     }
   };
 
@@ -704,6 +777,21 @@ export default function ModalePublicationResultats({
       naturePublication: estGratuit ? 'benevole' : naturePublication,
       hasMatieresNotes: hasMatieresNotesFinal,
       lignes: lignesFinales,
+      ...(autoDetectResultsEnabled
+        ? {
+            resultKind: resultKindSelectionne,
+            periodCode: periodeCodeSelectionne,
+            periodLabel: periodeLabelSelectionnee.trim() || null,
+            schemaConfig: detectionFormat
+              ? {
+                  detected_period_scheme: detectionFormat.detected_period_scheme,
+                  subject_count: detectionFormat.subject_count,
+                  detected_subjects: detectionFormat.detected_subjects,
+                  detection_source: detectionFormat.source,
+                }
+              : {},
+          }
+        : {}),
       onProgress: (pct, lib) => {
         setProgressionPct(pct);
         setProgressionLibelle(lib);
@@ -776,6 +864,121 @@ export default function ModalePublicationResultats({
                   </View>
                   <Ionicons name="cloud-upload-outline" size={20} color={couleurs.primaire} />
                 </TouchableOpacity>
+
+                {/* 1b. Pré-analyse légère d'une image (.jpg/.png) & Suggestion auto (uniquement si préférence cochée) */}
+                {autoDetectResultsEnabled && (
+                  <View style={{ gap: 8 }}>
+                    <TouchableOpacity
+                      style={styles.pickerBtnSecondary}
+                      onPress={scannerImageResultats}
+                      activeOpacity={0.85}
+                    >
+                      <Ionicons name="scan-outline" size={20} color={couleurs.primaire} />
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.pickerTitle}>
+                          {imageScanneeNom
+                            ? `Image analysée : ${imageScanneeNom}`
+                            : 'Pré-analyser une image de résultats (.jpg / .png) — optionnel'}
+                        </Text>
+                        <Text style={styles.pickerSub}>
+                          Détection légère non bloquante du format et de la période (l’import des candidats reste via Excel/CSV).
+                        </Text>
+                      </View>
+                    </TouchableOpacity>
+
+                    {detectionFormat && (
+                      <View style={styles.detectCard}>
+                        <View style={styles.detectHeaderRow}>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
+                            <Ionicons name="sparkles-outline" size={16} color={couleurs.primaire} />
+                            <Text style={styles.detectTitle}>Suggestion automatique</Text>
+                          </View>
+                          <View
+                            style={[
+                              styles.detectBadge,
+                              {
+                                backgroundColor:
+                                  detectionFormat.confidence === 'elevee'
+                                    ? 'rgba(16,185,129,0.14)'
+                                    : detectionFormat.confidence === 'moyenne'
+                                    ? 'rgba(59,130,246,0.14)'
+                                    : 'rgba(217,119,6,0.14)',
+                              },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.detectBadgeTxt,
+                                {
+                                  color:
+                                    detectionFormat.confidence === 'elevee'
+                                      ? '#059669'
+                                      : detectionFormat.confidence === 'moyenne'
+                                      ? '#2563EB'
+                                      : '#B45309',
+                                },
+                              ]}
+                            >
+                              {detectionFormat.requires_manual_confirmation
+                                ? 'À confirmer'
+                                : detectionFormat.confidence === 'elevee'
+                                ? 'Confiance élevée'
+                                : 'Confiance moyenne'}
+                            </Text>
+                          </View>
+                        </View>
+
+                        <Text style={styles.detectMeta}>
+                          Périodicité :{' '}
+                          <Text style={styles.bold}>
+                            {LIBELLES_PERIODICITE_RESULTAT[detectionFormat.detected_period_scheme]}
+                          </Text>
+                          {detectionFormat.subject_count > 0
+                            ? ` · ${detectionFormat.subject_count} matière(s) détectée(s)`
+                            : ''}
+                        </Text>
+
+                        {detectionFormat.detected_subjects.length > 0 && (
+                          <Text style={styles.detectSubjectsTxt} numberOfLines={2}>
+                            Matières : {detectionFormat.detected_subjects.join(', ')}
+                          </Text>
+                        )}
+
+                        <View style={styles.detectPillsRow}>
+                          {FORMATS_RESULTAT_CHOIX.map((kind) => {
+                            const active = resultKindSelectionne === kind;
+                            return (
+                              <TouchableOpacity
+                                key={kind}
+                                style={[styles.detectPill, active && styles.detectPillActive]}
+                                onPress={() => setResultKindSelectionne(kind)}
+                              >
+                                <Text style={[styles.detectPillTxt, active && styles.detectPillTxtActive]}>
+                                  {LIBELLES_FORMAT_RESULTAT[kind]}
+                                </Text>
+                              </TouchableOpacity>
+                            );
+                          })}
+                        </View>
+
+                        <TextInput
+                          style={styles.detectInput}
+                          value={periodeLabelSelectionnee}
+                          onChangeText={setPeriodeLabelSelectionnee}
+                          placeholder="Libellé de période (ex. 1er Trimestre, Session Juillet 2026…)"
+                          placeholderTextColor={couleurs.texteSecondaire}
+                          maxLength={80}
+                        />
+
+                        {detectionFormat.warnings.map((w, idx) => (
+                          <Text key={idx} style={styles.detectWarnTxt}>
+                            • {w}
+                          </Text>
+                        ))}
+                      </View>
+                    )}
+                  </View>
+                )}
 
                 {/* 2. Option Détails des matières et notes */}
                 <View style={styles.toggleRow}>
@@ -2080,5 +2283,81 @@ const getStyles = (c: any) =>
     },
     btnDisabled: {
       opacity: 0.45,
+    },
+    detectCard: {
+      backgroundColor: c.fondCarte,
+      borderRadius: 14,
+      padding: 12,
+      borderWidth: 1.2,
+      borderColor: c.primaire,
+      gap: 8,
+    },
+    detectHeaderRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+    },
+    detectTitle: {
+      fontSize: 12.5,
+      fontWeight: '800',
+      color: c.texte,
+    },
+    detectBadge: {
+      paddingHorizontal: 8,
+      paddingVertical: 3,
+      borderRadius: 8,
+    },
+    detectBadgeTxt: {
+      fontSize: 10.5,
+      fontWeight: '800',
+    },
+    detectMeta: {
+      fontSize: 11.8,
+      color: c.texteSecondaire,
+    },
+    detectSubjectsTxt: {
+      fontSize: 11.2,
+      color: c.texte,
+    },
+    detectPillsRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 6,
+    },
+    detectPill: {
+      paddingHorizontal: 9,
+      paddingVertical: 5,
+      borderRadius: 10,
+      borderWidth: 1,
+      borderColor: c.bordure,
+      backgroundColor: c.fond,
+    },
+    detectPillActive: {
+      borderColor: '#6B1124',
+      backgroundColor: '#6B1124',
+    },
+    detectPillTxt: {
+      fontSize: 11,
+      fontWeight: '700',
+      color: c.texteSecondaire,
+    },
+    detectPillTxtActive: {
+      color: '#FAF6EB',
+    },
+    detectInput: {
+      borderWidth: 1,
+      borderColor: c.bordure,
+      borderRadius: 10,
+      paddingHorizontal: 10,
+      paddingVertical: 7,
+      fontSize: 12,
+      color: c.texte,
+      backgroundColor: c.fond,
+    },
+    detectWarnTxt: {
+      fontSize: 11,
+      color: '#B45309',
+      lineHeight: 15.5,
     },
   });

@@ -29,8 +29,10 @@
 import { Platform } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
 import { normaliserSegmentCle } from './serviceResultatsExamens';
+import { detecterFormatDepuisExcel } from './detecteurFormatResultats';
 import type {
   ConfigStatutImport,
+  DetectionFormatResultat,
   ErreurImportResultat,
   LigneResultatImportee,
   MatiereNoteItem,
@@ -833,6 +835,8 @@ export async function analyserFichierResultats(params: {
   fileName: string;
   webFile?: any;
   activerMatieresNotes: boolean;
+  /** Respecte la préférence posteur `auto_detect_results_enabled` (défaut true) */
+  autoDetectEnabled?: boolean;
   complementMatieresUri?: string | null;
   complementMatieresName?: string | null;
   complementMatieresWebFile?: any;
@@ -841,6 +845,7 @@ export async function analyserFichierResultats(params: {
   const lower = (params.fileName || '').toLowerCase();
   const format: 'xlsx' | 'csv' = lower.endsWith('.csv') ? 'csv' : 'xlsx';
   const configStatut: ConfigStatutImport = params.configStatut || DEFAULT_CONFIG_STATUT;
+  const autoDetectEnabled = params.autoDetectEnabled !== false;
 
   try {
     const XLSX: any = await import('xlsx');
@@ -1094,6 +1099,17 @@ export async function analyserFichierResultats(params: {
         });
       }
 
+      const detectionSimple: DetectionFormatResultat | null = autoDetectEnabled
+        ? detecterFormatDepuisExcel({
+            fileName: params.fileName,
+            sheetNames: workbook.SheetNames || [],
+            headers: feuille.headerRow.filter(Boolean),
+            detectedSubjects: mainSubjectCols.map((c) => c.label),
+            hasMoyenne: feuille.idxMoyenne !== -1,
+            hasStatut: feuille.idxStatut !== -1,
+          })
+        : null;
+
       return {
         ok: lignesValides.length > 0 && erreurs.length === 0,
         nomFichier: params.fileName,
@@ -1113,6 +1129,7 @@ export async function analyserFichierResultats(params: {
         repartitionStatuts,
         candidatsSansMoyennePourStatut,
         photosAssocieesCount: 0,
+        detectionAuto: detectionSimple,
         messageErreurGlobal:
           lignesValides.length === 0
             ? 'Aucun candidat valide trouvé dans ce fichier.'
@@ -1327,6 +1344,17 @@ export async function analyserFichierResultats(params: {
       matieresDetecteesNoms = Array.from(pairedSubjectsSet);
     }
 
+    const detectionComplet: DetectionFormatResultat | null = autoDetectEnabled
+      ? detecterFormatDepuisExcel({
+          fileName: params.fileName,
+          sheetNames: workbook.SheetNames || [],
+          headers: feuille.headerRow.filter(Boolean),
+          detectedSubjects: matieresDetecteesNoms,
+          hasMoyenne: feuille.idxMoyenne !== -1,
+          hasStatut: feuille.idxStatut !== -1,
+        })
+      : null;
+
     return {
       ok: lignesValides.length > 0 && erreurs.length === 0,
       nomFichier: params.fileName,
@@ -1346,6 +1374,7 @@ export async function analyserFichierResultats(params: {
       repartitionStatuts,
       candidatsSansMoyennePourStatut,
       photosAssocieesCount: 0,
+      detectionAuto: detectionComplet,
       messageErreurGlobal:
         lignesValides.length === 0
           ? 'Aucun candidat valide trouvé dans ce fichier.'

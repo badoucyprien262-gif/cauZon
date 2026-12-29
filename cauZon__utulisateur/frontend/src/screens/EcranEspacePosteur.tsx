@@ -25,6 +25,7 @@ import ModalePublicationPosteur from '../components/ModalePublicationPosteur';
 import ModalePublicationResultats from '../components/ModalePublicationResultats';
 import ModaleRectificationResultats from '../components/ModaleRectificationResultats';
 import ModaleRetraitPosteur from '../components/ModaleRetraitPosteur';
+import ModaleParametresPosteur from '../components/ModaleParametresPosteur';
 import {
   listerMesLotsResultatsPosteur,
   supprimerLotResultatsPosteur,
@@ -44,6 +45,7 @@ import {
   chargerEspacePosteur,
   activerEspacePosteur,
   mettreAJourProfilPosteur,
+  mettreAJourPreferenceDetectionPosteur,
   supprimerPublicationPosteur,
   SEUIL_RETRAIT_FCFA,
   calculerFraisRetraitEstimes,
@@ -121,6 +123,8 @@ export default function EcranEspacePosteur() {
   const [modalePublication, setModalePublication] = useState(false);
   const [modaleResultats, setModaleResultats] = useState(false);
   const [modaleRetrait, setModaleRetrait] = useState(false);
+  const [modaleParametres, setModaleParametres] = useState(false);
+  const [majPrefDetectionEnCours, setMajPrefDetectionEnCours] = useState(false);
   const [modaleConnexionVisible, setModaleConnexionVisible] = useState(false);
   const [uploadAvatarEnCours, setUploadAvatarEnCours] = useState(false);
   const [historiqueOuvert, setHistoriqueOuvert] = useState(false);
@@ -141,6 +145,33 @@ export default function EcranEspacePosteur() {
   const posteurActif = Boolean(wallet?.est_posteur_actif || fin?.est_posteur_actif);
   const posteurBloque = Boolean(wallet?.est_bloque);
   const motifBlocagePosteur = wallet?.motif_blocage || null;
+  const autoDetectResultsEnabled = wallet?.auto_detect_results_enabled !== false;
+
+  const basculerAutoDetectResultats = useCallback(
+    async (nextValue: boolean) => {
+      if (!userId || majPrefDetectionEnCours) return;
+      const previous = autoDetectResultsEnabled;
+      setMajPrefDetectionEnCours(true);
+      setEspace((prev) =>
+        prev?.wallet
+          ? { ...prev, wallet: { ...prev.wallet, auto_detect_results_enabled: nextValue } }
+          : prev
+      );
+      const res = await mettreAJourPreferenceDetectionPosteur(userId, nextValue);
+      setMajPrefDetectionEnCours(false);
+      if (!res.success) {
+        setEspace((prev) =>
+          prev?.wallet
+            ? { ...prev, wallet: { ...prev.wallet, auto_detect_results_enabled: previous } }
+            : prev
+        );
+        afficherToast(res.message, 'Erreur', 'erreur');
+        return;
+      }
+      afficherToast(res.message, 'Paramètres Espace Posteur', 'succes');
+    },
+    [userId, majPrefDetectionEnCours, autoDetectResultsEnabled, afficherToast]
+  );
 
   const charger = useCallback(
     async (silencieux = false) => {
@@ -508,7 +539,12 @@ export default function EcranEspacePosteur() {
   return (
     <TransitionPage>
       <SafeAreaView style={styles.container}>
-        <EnteteSousPage styles={styles} couleurs={couleurs} onRetour={retour} />
+        <EnteteSousPage
+          styles={styles}
+          couleurs={couleurs}
+          onRetour={retour}
+          onOuvrirParametres={() => setModaleParametres(true)}
+        />
         <ScrollView
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
@@ -1048,8 +1084,16 @@ export default function EcranEspacePosteur() {
         />
         <ModalePublicationResultats
           visible={modaleResultats}
+          autoDetectResultsEnabled={autoDetectResultsEnabled}
           onClose={() => setModaleResultats(false)}
           onSuccess={() => charger(true)}
+        />
+        <ModaleParametresPosteur
+          visible={modaleParametres}
+          autoDetectEnabled={autoDetectResultsEnabled}
+          saving={majPrefDetectionEnCours}
+          onToggleAutoDetect={basculerAutoDetectResultats}
+          onClose={() => setModaleParametres(false)}
         />
         <ModaleRectificationResultats
           visible={Boolean(lotResultatARectifier)}
@@ -1100,14 +1144,35 @@ export default function EcranEspacePosteur() {
   );
 }
 
-function EnteteSousPage({ styles, couleurs, onRetour }: { styles: any; couleurs: any; onRetour: () => void }) {
+function EnteteSousPage({
+  styles,
+  couleurs,
+  onRetour,
+  onOuvrirParametres,
+}: {
+  styles: any;
+  couleurs: any;
+  onRetour: () => void;
+  onOuvrirParametres?: () => void;
+}) {
   return (
     <View style={styles.enteteSousPage}>
       <TouchableOpacity onPress={onRetour} style={styles.boutonRetour} activeOpacity={0.8} accessibilityLabel="Retour">
         <Ionicons name="arrow-back" size={22} color={couleurs.texte} />
       </TouchableOpacity>
       <Text style={styles.enteteSousPageTitre}>Espace Posteur</Text>
-      <View style={styles.boutonRetour} />
+      {onOuvrirParametres ? (
+        <TouchableOpacity
+          onPress={onOuvrirParametres}
+          style={styles.boutonRetour}
+          activeOpacity={0.8}
+          accessibilityLabel="Paramètres de l'Espace Posteur"
+        >
+          <Ionicons name="settings-outline" size={22} color={couleurs.texte} />
+        </TouchableOpacity>
+      ) : (
+        <View style={styles.boutonRetour} />
+      )}
     </View>
   );
 }

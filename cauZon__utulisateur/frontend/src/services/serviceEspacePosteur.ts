@@ -74,6 +74,8 @@ export interface WalletPosteur {
   solde_retirable: number;
   cumul_gains_historique: number;
   total_acquisitions_recues: number;
+  /** Préférence posteur : analyse automatique Excel/images lors d'un post de résultats (défaut true) */
+  auto_detect_results_enabled?: boolean;
 }
 
 export interface PublicationPosteur {
@@ -248,6 +250,34 @@ export const mettreAJourProfilPosteur = async (
   return error
     ? { success: false, message: error.message }
     : { success: true, message: 'Profil créateur mis à jour.' };
+};
+
+/**
+ * Met à jour la préférence `auto_detect_results_enabled` du posteur
+ * (protégée par privilège colonne + RLS `auth.uid() = user_id`).
+ */
+export const mettreAJourPreferenceDetectionPosteur = async (
+  userId: string,
+  enabled: boolean
+): Promise<{ success: boolean; message: string }> => {
+  const { error } = await supabase
+    .from('posteurs_wallets')
+    .update({ auto_detect_results_enabled: Boolean(enabled) } as any)
+    .eq('user_id', userId);
+
+  if (error) {
+    return {
+      success: false,
+      message: error.message || 'Impossible de mettre à jour cette préférence pour le moment.',
+    };
+  }
+
+  return {
+    success: true,
+    message: enabled
+      ? 'Détection automatique des résultats activée.'
+      : 'Détection automatique désactivée : mode simple classique actif.',
+  };
 };
 
 /**

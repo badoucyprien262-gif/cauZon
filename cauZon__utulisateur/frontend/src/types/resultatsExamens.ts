@@ -5,6 +5,34 @@
 
 import type { NaturePublication } from './index';
 
+export type TypeFormatResultat =
+  | 'exam_session'
+  | 'course_grade'
+  | 'internal_exam'
+  | 'official_exam'
+  | 'period_summary';
+
+export type PeriodiciteResultat =
+  | 'trimestriel'
+  | 'semestriel'
+  | 'mensuel'
+  | 'journalier'
+  | 'annuel'
+  | 'inconnu';
+
+export interface DetectionFormatResultat {
+  result_kind: TypeFormatResultat;
+  detected_period_scheme: PeriodiciteResultat;
+  detected_period_label: string | null;
+  detected_period_code?: string | null;
+  subject_count: number;
+  detected_subjects: string[];
+  confidence: 'elevee' | 'moyenne' | 'faible';
+  source: 'excel_auto' | 'image_light' | 'bypass_simple';
+  requires_manual_confirmation?: boolean;
+  warnings: string[];
+}
+
 export interface MatiereNoteItem {
   matiere: string;
   note: string;
@@ -78,6 +106,8 @@ export interface ResultatAnalyseFichierImport {
   repartitionStatuts?: Record<string, number>;
   candidatsSansMoyennePourStatut?: number;
   photosAssocieesCount: number;
+  /** Suggestion issue du moteur de détection automatique (omise si préférence désactivée) */
+  detectionAuto?: DetectionFormatResultat | null;
   messageErreurGlobal?: string;
 }
 
@@ -111,6 +141,13 @@ export interface ResultatExamenNeutre {
   accessState: EtatAccesResultat;
   vipCreditsRestants: number;
   wasRedownloadReset?: boolean;
+  resultKind?: TypeFormatResultat;
+  periodGroupId?: string | null;
+  periodCode?: string | null;
+  periodLabel?: string | null;
+  schemaConfig?: Record<string, unknown>;
+  freeIfAllSourcesUnlocked?: boolean;
+  unlockedViaSources?: boolean;
 }
 
 /**
@@ -135,6 +172,13 @@ export interface ResultatExamenDebloque {
   estGratuit: boolean;
   activatesAt?: string;
   expiresAt: string;
+  resultKind?: TypeFormatResultat;
+  periodGroupId?: string | null;
+  periodCode?: string | null;
+  periodLabel?: string | null;
+  schemaConfig?: Record<string, unknown>;
+  evaluationPayload?: Record<string, unknown>;
+  schemaVersion?: number;
 }
 
 /**
@@ -161,6 +205,15 @@ export interface LotResultatPosteur {
   est_programme?: boolean;
   jours_avant_activation?: number;
   jours_restants: number;
+  result_kind?: TypeFormatResultat;
+  period_group_id?: string | null;
+  period_code?: string | null;
+  period_label?: string | null;
+  period_order?: number | null;
+  period_weight?: number | null;
+  source_batch_ids?: string[] | null;
+  schema_config?: Record<string, unknown>;
+  free_if_all_sources_unlocked?: boolean;
 }
 
 export interface EntreeResultatRectifiable {

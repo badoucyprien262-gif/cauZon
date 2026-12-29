@@ -17,6 +17,7 @@ import type {
   RectificationEntreePayload,
   ResultatExamenDebloque,
   ResultatExamenNeutre,
+  TypeFormatResultat,
 } from '../types/resultatsExamens';
 
 const EXAM_MANAGER_URL = `${process.env.EXPO_PUBLIC_SUPABASE_URL}/functions/v1/exam-results-manager`;
@@ -226,6 +227,14 @@ export async function rechercherResultatExamenExact(
       accessState: data.access_state || 'verrouille_achat',
       vipCreditsRestants: Number(data.vip_credits_restants || 0),
       wasRedownloadReset: Boolean(data.was_redownload_reset),
+      resultKind: (data.result_kind as TypeFormatResultat) || 'exam_session',
+      periodGroupId: data.period_group_id || null,
+      periodCode: data.period_code || null,
+      periodLabel: data.period_label || null,
+      schemaConfig:
+        data.schema_config && typeof data.schema_config === 'object' ? data.schema_config : {},
+      freeIfAllSourcesUnlocked: Boolean(data.free_if_all_sources_unlocked),
+      unlockedViaSources: Boolean(data.unlocked_via_sources),
     };
 
     return { found: true, resultat };
@@ -309,6 +318,17 @@ export async function obtenirResultatExamenDebloque(entryId: string): Promise<{
       estGratuit: Boolean(data.est_gratuit),
       activatesAt: typeof data.activates_at === 'string' ? data.activates_at : undefined,
       expiresAt: data.expires_at,
+      resultKind: (data.result_kind as TypeFormatResultat) || 'exam_session',
+      periodGroupId: data.period_group_id || null,
+      periodCode: data.period_code || null,
+      periodLabel: data.period_label || null,
+      schemaConfig:
+        data.schema_config && typeof data.schema_config === 'object' ? data.schema_config : {},
+      evaluationPayload:
+        data.evaluation_payload && typeof data.evaluation_payload === 'object'
+          ? data.evaluation_payload
+          : {},
+      schemaVersion: typeof data.schema_version === 'number' ? data.schema_version : 1,
     },
   };
 }
@@ -351,6 +371,11 @@ export async function publierLotResultatsPosteur(params: {
   naturePublication: NaturePublication;
   hasMatieresNotes: boolean;
   lignes: LigneResultatImportee[];
+  /** Métadonnées additives rétrocompatibles (omises en mode simple) */
+  resultKind?: TypeFormatResultat;
+  periodCode?: string | null;
+  periodLabel?: string | null;
+  schemaConfig?: Record<string, unknown>;
   onProgress?: (pct: number, libelle: string) => void;
 }): Promise<{
   success: boolean;
@@ -373,6 +398,10 @@ export async function publierLotResultatsPosteur(params: {
     est_gratuit: params.estGratuit,
     nature_publication: params.naturePublication,
     has_matieres_notes: params.hasMatieresNotes,
+    ...(params.resultKind ? { result_kind: params.resultKind } : {}),
+    ...(params.periodCode ? { period_code: params.periodCode } : {}),
+    ...(params.periodLabel ? { period_label: params.periodLabel } : {}),
+    ...(params.schemaConfig ? { schema_config: params.schemaConfig } : {}),
     entries: params.lignes.map((l) => ({
       matriculeRaw: l.matriculeRaw,
       nomPrenoms: l.nomPrenoms,
