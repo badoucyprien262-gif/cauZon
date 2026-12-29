@@ -261,8 +261,18 @@ serve(async (req: Request) => {
     const body = await req.json().catch(() => ({}));
     const action = String(body.action || "").trim().toLowerCase();
 
-    // ── 1. Signature courte d'une photo candidat (5 min) ────────────────────
+    // ── 1. Signature courte d'une photo candidat (5 min, JWT authentifié requis) ──
     if (action === "sign_photo") {
+      const authHeader = req.headers.get("Authorization") || "";
+      const token = authHeader.replace(/^Bearer\s+/i, "").trim();
+      if (!token) {
+        return json({ success: false, code: "UNAUTHENTICATED", message: "Connexion requise.", signedUrl: null }, 401);
+      }
+      const { data: userData, error: authErr } = await supabaseAdmin.auth.getUser(token);
+      if (authErr || !userData?.user || (userData.user as any).is_anonymous) {
+        return json({ success: false, code: "INVALID_SESSION", message: "Session invalide ou expirée.", signedUrl: null }, 401);
+      }
+
       const entryId = String(body.entry_id || "").trim();
       if (!entryId) return json({ success: false, message: "Entrée manquante." }, 400);
 

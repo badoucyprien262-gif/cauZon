@@ -108,8 +108,10 @@ export interface VueComptableCauzon {
   ca_abonnements_vip: number;
   ca_extensions_lambda: number;
   ca_extensions_posteur: number;
+  ca_resultats_examens?: number;
   total_parts_posteurs_dues: number;
   total_retraits_verses: number;
+  montant_retraits_en_transit?: number;
   solde_restant_du_aux_posteurs: number;
   total_frais_passerelle: number;
 }

@@ -403,8 +403,14 @@ GRANT EXECUTE ON FUNCTION public.finaliser_retrait_posteur(uuid, boolean, text, 
 -- 3. Durcissement des privilèges RPC & search_path (audit sécurité pré-prod)
 -- ------------------------------------------------------------------------------
 
--- Event trigger : retirer tout droit EXECUTE à PUBLIC, anon et authenticated
-REVOKE ALL ON FUNCTION public.rls_auto_enable() FROM PUBLIC, anon, authenticated;
+-- Event trigger : retirer tout droit EXECUTE à PUBLIC, anon et authenticated (garde portable)
+DO $$
+BEGIN
+  IF to_regprocedure('public.rls_auto_enable()') IS NOT NULL THEN
+    REVOKE ALL ON FUNCTION public.rls_auto_enable() FROM PUBLIC, anon, authenticated;
+  END IF;
+END;
+$$;
 
 -- Résultats d'examen : accès réservé aux utilisateurs authentifiés et au service_role (retrait anon)
 REVOKE ALL ON FUNCTION public.confirmer_telechargement_resultat(uuid) FROM PUBLIC, anon;

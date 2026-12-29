@@ -119,7 +119,7 @@ async function appelerExamManager(
 
 export async function signerPhotoCandidat(entryId: string): Promise<string | null> {
   if (!entryId) return null;
-  const res = await appelerExamManager({ action: 'sign_photo', entry_id: entryId }, false, 3500);
+  const res = await appelerExamManager({ action: 'sign_photo', entry_id: entryId }, true, 3500);
   return res?.success && typeof res.signedUrl === 'string' ? res.signedUrl : null;
 }
 
