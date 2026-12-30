@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import { Ionicons } from './AppIcon';
 import { useApp } from '../store/ContexteApp';
+import { useProtectionCaptureEcran } from '../hooks/useProtectionCaptureEcran';
 import ModaleAchat from './ModaleAchat';
 import ModaleConnexionRequise from './ModaleConnexionRequise';
 import {
@@ -67,6 +68,12 @@ export default function ModaleConsultationResultat({
   const [modaleAchatVisible, setModaleAchatVisible] = useState(false);
   const [modaleConnexionVisible, setModaleConnexionVisible] = useState(false);
   const [erreurTexte, setErreurTexte] = useState<string | null>(null);
+
+  // 🛡️ Protection Anti-Capture ciblée uniquement pendant la consultation du résultat / PDF
+  useProtectionCaptureEcran(
+    Boolean(visible && resultatNeutre),
+    `exam-result-${resultatNeutre?.entryId || 'modal'}`
+  );
 
   const estVipActif = estVip || estAbonneVIP;
   const creditsDisponibles = vipCreditsEpuisesLocal

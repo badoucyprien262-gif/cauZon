@@ -9,7 +9,7 @@ try { ExpoSplashScreen.preventAutoHideAsync().catch(() => {}); } catch (_) {}
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
 import * as Notifications from 'expo-notifications';
-import * as ScreenCapture from 'expo-screen-capture';
+import { autoriserCaptureNavigationGenerale } from './src/hooks/useProtectionCaptureEcran';
 import NavigateurApp from './src/navigation/NavigateurApp';
 import { FournisseurApp, useApp } from './src/store/ContexteApp';
 import SplashScreenCauzon from './src/components/SplashScreenCauzon';
@@ -308,16 +308,9 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    // 🛡️ Protection Anti-Capture sur Mobile (Android / iOS)
-    if (Platform.OS !== 'web') {
-      try {
-        ScreenCapture.preventScreenCaptureAsync().catch((err) => {
-          console.warn('Anti-Capture Mobile non supporté sur cette plateforme :', err);
-        });
-      } catch (err) {
-        console.warn('Erreur initialisation ScreenCapture :', err);
-      }
-    }
+    // ✅ Captures d'écran autorisées sur l'accueil, le fil d'actualité et la navigation générale
+    // (la protection FLAG_SECURE est activée de façon ciblée uniquement sur les vues PDF/document).
+    autoriserCaptureNavigationGenerale();
 
     // 🛡️ Bouclier Anti-Inspection sur le Web (Sécurité runtime React)
     if (Platform.OS === 'web' && typeof document !== 'undefined') {

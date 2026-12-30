@@ -23,7 +23,6 @@ import {
 import {
   construireConstatFactuelFichier,
   detecterFormatDepuisImage,
-  LIBELLES_FORMAT_RESULTAT,
 } from '../services/detecteurFormatResultats';
 import {
   construireCleCampagneNormalisee,
@@ -37,7 +36,6 @@ import type {
   ModeStatutImport,
   OperateurComparaisonStatut,
   ResultatAnalyseFichierImport,
-  TypeFormatResultat,
 } from '../types/resultatsExamens';
 
 interface ModalePublicationResultatsProps {
@@ -58,32 +56,6 @@ interface PalierUi {
 const DUREES_RAPIDES = [7, 15, 30, 45];
 const OPERATEURS_STATUT: OperateurComparaisonStatut[] = ['>=', '>', '<=', '<'];
 const DECIMALES_ARRONDI: Array<0 | 1 | 2> = [0, 1, 2];
-const FORMATS_RESULTAT_CHOIX: TypeFormatResultat[] = [
-  'exam_session',
-  'course_grade',
-  'internal_exam',
-  'official_exam',
-  'period_summary',
-];
-
-interface CasRapideResultat {
-  id: string;
-  label: string;
-  resultKind: TypeFormatResultat | null;
-  periodCode: string | null;
-  periodLabel: string;
-}
-
-const CAS_RAPIDES_RESULTAT: CasRapideResultat[] = [
-  { id: 'c1_t1', label: '1 classe · 1 trimestre', resultKind: 'internal_exam', periodCode: 'T1', periodLabel: '1er Trimestre' },
-  { id: 't2', label: '2 trimestres', resultKind: 'period_summary', periodCode: 'T1_T2', periodLabel: '2 trimestres (T1-T2)' },
-  { id: 't3', label: '3 trimestres', resultKind: 'period_summary', periodCode: 'T1_T2_T3', periodLabel: '3 trimestres (T1-T2-T3)' },
-  { id: 's1', label: '1 semestre', resultKind: 'internal_exam', periodCode: 'S1', periodLabel: '1er Semestre' },
-  { id: 's2', label: '2 semestres', resultKind: 'period_summary', periodCode: 'S1_S2', periodLabel: '2 semestres (S1-S2)' },
-  { id: 'sess1', label: '1 session', resultKind: 'official_exam', periodCode: 'SESSION_1', periodLabel: '1 session' },
-  { id: 'sess2', label: '2 sessions', resultKind: 'official_exam', periodCode: 'SESSION_1_2', periodLabel: '2 sessions (Normale + Rattrapage)' },
-  { id: 'libre', label: 'Libre', resultKind: null, periodCode: null, periodLabel: '' },
-];
 
 function creerPaliersParDefaut(): PalierUi[] {
   return [{ id: 'palier-1', operateur: '>=', seuilTxt: '10', libelle: 'ADMIS' }];
@@ -190,29 +162,9 @@ export default function ModalePublicationResultats({
   const [lignesFinales, setLignesFinales] = useState<LigneResultatImportee[]>([]);
   const [photosAssociees, setPhotosAssociees] = useState(0);
 
-  // Détection automatique multi-formats / multi-périodes (active uniquement si préférence cochée)
+  // Constat factuel en lecture seule (mode miroir strict : zéro ajout/modification post-import)
   const [detectionFormat, setDetectionFormat] = useState<DetectionFormatResultat | null>(null);
-  const [resultKindSelectionne, setResultKindSelectionne] = useState<TypeFormatResultat>('exam_session');
-  const [periodeLabelSelectionnee, setPeriodeLabelSelectionnee] = useState('');
-  const [periodeCodeSelectionne, setPeriodeCodeSelectionne] = useState<string | null>(null);
-  const [casRapideSelectionne, setCasRapideSelectionne] = useState<string | null>(null);
   const [imageScanneeNom, setImageScanneeNom] = useState<string | null>(null);
-
-  const appliquerCasRapide = (cas: CasRapideResultat) => {
-    setCasRapideSelectionne(cas.id);
-    if (cas.id === 'libre') {
-      setPeriodeCodeSelectionne(null);
-      return;
-    }
-    if (cas.resultKind) {
-      // Préserver `course_grade` si 1 seule matière a été détectée et que le cas est mono-période
-      const garderMatiereUnique =
-        detectionFormat?.subject_count === 1 && (cas.id === 'c1_t1' || cas.id === 's1');
-      setResultKindSelectionne(garderMatiereUnique ? 'course_grade' : cas.resultKind);
-    }
-    setPeriodeCodeSelectionne(cas.periodCode);
-    setPeriodeLabelSelectionnee(cas.periodLabel);
-  };
 
   // Étape 2 : Configuration finale & programmation
   const [titre, setTitre] = useState('');
@@ -275,10 +227,6 @@ export default function ModalePublicationResultats({
       setLignesFinales([]);
       setPhotosAssociees(0);
       setDetectionFormat(null);
-      setResultKindSelectionne('exam_session');
-      setPeriodeLabelSelectionnee('');
-      setPeriodeCodeSelectionne(null);
-      setCasRapideSelectionne(null);
       setImageScanneeNom(null);
       setTitre('');
       setEtablissement('');
@@ -327,17 +275,9 @@ export default function ModalePublicationResultats({
 
       if (autoDetectResultsEnabled && res.detectionAuto) {
         setDetectionFormat(res.detectionAuto);
-        setResultKindSelectionne(res.detectionAuto.result_kind);
-        setPeriodeLabelSelectionnee(res.detectionAuto.detected_period_label || '');
-        setPeriodeCodeSelectionne(res.detectionAuto.detected_period_code || null);
-        setCasRapideSelectionne(null);
         setImageScanneeNom(null);
       } else if (!autoDetectResultsEnabled) {
         setDetectionFormat(null);
-        setResultKindSelectionne('exam_session');
-        setPeriodeLabelSelectionnee('');
-        setPeriodeCodeSelectionne(null);
-        setCasRapideSelectionne(null);
         setImageScanneeNom(null);
       }
 
@@ -450,10 +390,6 @@ export default function ModalePublicationResultats({
       });
       setImageScanneeNom(name);
       setDetectionFormat(det);
-      setResultKindSelectionne(det.result_kind);
-      setPeriodeLabelSelectionnee(det.detected_period_label || '');
-      setPeriodeCodeSelectionne(det.detected_period_code || null);
-      setCasRapideSelectionne(null);
     } catch (err: any) {
       afficherToast(err?.message || 'Impossible d’analyser cette image.', 'Erreur', 'erreur');
     }
@@ -817,19 +753,17 @@ export default function ModalePublicationResultats({
       naturePublication: estGratuit ? 'benevole' : naturePublication,
       hasMatieresNotes: hasMatieresNotesFinal,
       lignes: lignesFinales,
-      ...(autoDetectResultsEnabled
+      ...(autoDetectResultsEnabled && detectionFormat
         ? {
-            resultKind: resultKindSelectionne,
-            periodCode: periodeCodeSelectionne,
-            periodLabel: periodeLabelSelectionnee.trim() || null,
-            schemaConfig: detectionFormat
-              ? {
-                  detected_period_scheme: detectionFormat.detected_period_scheme,
-                  subject_count: detectionFormat.subject_count,
-                  detected_subjects: detectionFormat.detected_subjects,
-                  detection_source: detectionFormat.source,
-                }
-              : {},
+            resultKind: detectionFormat.result_kind,
+            periodCode: detectionFormat.detected_period_code || null,
+            periodLabel: detectionFormat.detected_period_label || null,
+            schemaConfig: {
+              detected_period_scheme: detectionFormat.detected_period_scheme,
+              subject_count: detectionFormat.subject_count,
+              detected_subjects: detectionFormat.detected_subjects,
+              detection_source: detectionFormat.source,
+            },
           }
         : {}),
       onProgress: (pct, lib) => {
@@ -926,170 +860,103 @@ export default function ModalePublicationResultats({
                       </View>
                     </TouchableOpacity>
 
-                    {detectionFormat && (() => {
-                      const periodeRenseignee = periodeLabelSelectionnee.trim().length > 0;
-                      const periodeOk = detectionFormat.period_detected || periodeRenseignee;
-
-                      return (
-                        <View style={styles.detectCard}>
-                          {/* Constat factuel verrouillé en lecture seule (strictement issu des colonnes du fichier) */}
-                          <View style={styles.detectFactualBox}>
-                            <View style={styles.detectHeaderRow}>
-                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
-                                <Ionicons name="lock-closed-outline" size={14} color={couleurs.primaire} />
-                                <Text style={styles.detectTitle}>Constat factuel importé (lecture seule)</Text>
-                              </View>
-                            </View>
-                            <Text style={styles.detectResumeTxt}>{detectionFormat.constat_factuel}</Text>
-                          </View>
-
-                          {/* Deux indications distinctes : Format vs Période (jamais de vert global si période absente) */}
-                          <View style={styles.detectStatusRow}>
-                            <View
-                              style={[
-                                styles.detectBadge,
-                                {
-                                  backgroundColor:
-                                    detectionFormat.format_certainty === 'certain'
-                                      ? 'rgba(16,185,129,0.14)'
-                                      : 'rgba(59,130,246,0.14)',
-                                },
-                              ]}
-                            >
-                              <Text
-                                style={[
-                                  styles.detectBadgeTxt,
-                                  {
-                                    color:
-                                      detectionFormat.format_certainty === 'certain'
-                                        ? '#059669'
-                                        : '#2563EB',
-                                  },
-                                ]}
-                              >
-                                Format :{' '}
-                                {detectionFormat.format_certainty === 'certain' ? 'certain' : 'probable'}
-                                {detectionFormat.subject_count > 0
-                                  ? ` (${detectionFormat.subject_count} matière${detectionFormat.subject_count > 1 ? 's' : ''})`
-                                  : ''}
-                              </Text>
-                            </View>
-
-                            <View
-                              style={[
-                                styles.detectBadge,
-                                {
-                                  backgroundColor: periodeOk
-                                    ? 'rgba(16,185,129,0.14)'
-                                    : 'rgba(217,119,6,0.16)',
-                                },
-                              ]}
-                            >
-                              <Text
-                                style={[
-                                  styles.detectBadgeTxt,
-                                  { color: periodeOk ? '#059669' : '#B45309' },
-                                ]}
-                              >
-                                Période :{' '}
-                                {periodeOk
-                                  ? periodeLabelSelectionnee.trim() || detectionFormat.detected_period_label
-                                  : 'À préciser par vous'}
-                              </Text>
+                    {detectionFormat && (
+                      <View style={styles.detectCard}>
+                        {/* Constat factuel verrouillé en lecture seule (mode miroir strict du fichier) */}
+                        <View style={styles.detectFactualBox}>
+                          <View style={styles.detectHeaderRow}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
+                              <Ionicons name="lock-closed-outline" size={14} color={couleurs.primaire} />
+                              <Text style={styles.detectTitle}>Constat factuel importé (lecture seule)</Text>
                             </View>
                           </View>
-
-                          {detectionFormat.detected_subjects.length > 0 && (
-                            <Text style={styles.detectSubjectsTxt} numberOfLines={2}>
-                              Matières détectées : {detectionFormat.detected_subjects.join(', ')}
-                            </Text>
-                          )}
-
-                          {/* Sélecteur rapide de cas réels */}
-                          <View style={{ gap: 5 }}>
-                            <Text style={styles.detectSubLabel}>Cas rapide (format & période)</Text>
-                            <View style={styles.detectPillsRow}>
-                              {CAS_RAPIDES_RESULTAT.map((cas) => {
-                                const active = casRapideSelectionne === cas.id;
-                                return (
-                                  <TouchableOpacity
-                                    key={cas.id}
-                                    style={[styles.detectQuickPill, active && styles.detectQuickPillActive]}
-                                    onPress={() => appliquerCasRapide(cas)}
-                                  >
-                                    <Text
-                                      style={[
-                                        styles.detectQuickPillTxt,
-                                        active && styles.detectQuickPillTxtActive,
-                                      ]}
-                                    >
-                                      {cas.label}
-                                    </Text>
-                                  </TouchableOpacity>
-                                );
-                              })}
-                            </View>
-                          </View>
-
-                          {/* Format détaillé (modifiable librement) */}
-                          <View style={{ gap: 5 }}>
-                            <Text style={styles.detectSubLabel}>Type de publication</Text>
-                            <View style={styles.detectPillsRow}>
-                              {FORMATS_RESULTAT_CHOIX.map((kind) => {
-                                const active = resultKindSelectionne === kind;
-                                return (
-                                  <TouchableOpacity
-                                    key={kind}
-                                    style={[styles.detectPill, active && styles.detectPillActive]}
-                                    onPress={() => setResultKindSelectionne(kind)}
-                                  >
-                                    <Text style={[styles.detectPillTxt, active && styles.detectPillTxtActive]}>
-                                      {LIBELLES_FORMAT_RESULTAT[kind]}
-                                    </Text>
-                                  </TouchableOpacity>
-                                );
-                              })}
-                            </View>
-                          </View>
-
-                          <TextInput
-                            style={styles.detectInput}
-                            value={periodeLabelSelectionnee}
-                            onChangeText={(txt) => {
-                              setPeriodeLabelSelectionnee(txt);
-                              setCasRapideSelectionne('libre');
-                            }}
-                            placeholder="Précisez la période (ex. 1er Trimestre, T1-T2, Session Juillet 2026…)"
-                            placeholderTextColor={couleurs.texteSecondaire}
-                            maxLength={80}
-                          />
-
-                          {/* Ligne explicative sur l'impact du toggle "Détails des matières et notes" */}
-                          {detectionFormat.has_notes_cols && (
-                            <View style={styles.detectImpactBox}>
-                              <Ionicons
-                                name={activerMatieresNotes ? 'checkmark-circle-outline' : 'information-circle-outline'}
-                                size={15}
-                                color={activerMatieresNotes ? '#059669' : couleurs.primaire}
-                              />
-                              <Text style={styles.detectImpactTxt}>
-                                {activerMatieresNotes
-                                  ? 'Impact « Détails des matières et notes » (Activé) : chaque matière détectée et sa note seront affichées sur le relevé PDF de l’élève.'
-                                  : 'Impact « Détails des matières et notes » (Désactivé) : seul le résultat global sera publié ; activez le bouton ci-dessous pour inclure le tableau des notes par matière.'}
-                              </Text>
-                            </View>
-                          )}
-
-                          {detectionFormat.warnings
-                            .filter((w) => !(periodeRenseignee && w.startsWith('Période non trouvée')))
-                            .map((w, idx) => (
-                              <Text key={idx} style={styles.detectWarnTxt}>
-                                • {w}
-                              </Text>
-                            ))}
+                          <Text style={styles.detectResumeTxt}>{detectionFormat.constat_factuel}</Text>
                         </View>
-                      );
-                    })()}
+
+                        {/* Deux indications distinctes strictement factuelles (zéro modification post-import) */}
+                        <View style={styles.detectStatusRow}>
+                          <View
+                            style={[
+                              styles.detectBadge,
+                              {
+                                backgroundColor:
+                                  detectionFormat.format_certainty === 'certain'
+                                    ? 'rgba(16,185,129,0.14)'
+                                    : 'rgba(59,130,246,0.14)',
+                              },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.detectBadgeTxt,
+                                {
+                                  color:
+                                    detectionFormat.format_certainty === 'certain'
+                                      ? '#059669'
+                                      : '#2563EB',
+                                },
+                              ]}
+                            >
+                              Format :{' '}
+                              {detectionFormat.format_certainty === 'certain' ? 'certain' : 'probable'}
+                              {detectionFormat.subject_count > 0
+                                ? ` (${detectionFormat.subject_count} matière${detectionFormat.subject_count > 1 ? 's' : ''})`
+                                : ''}
+                            </Text>
+                          </View>
+
+                          <View
+                            style={[
+                              styles.detectBadge,
+                              {
+                                backgroundColor: detectionFormat.period_detected
+                                  ? 'rgba(16,185,129,0.14)'
+                                  : 'rgba(217,119,6,0.16)',
+                              },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.detectBadgeTxt,
+                                { color: detectionFormat.period_detected ? '#059669' : '#B45309' },
+                              ]}
+                            >
+                              {detectionFormat.period_detected
+                                ? `Période : ${detectionFormat.detected_period_label}`
+                                : 'Aucune période détectée — corrigez votre fichier si besoin'}
+                            </Text>
+                          </View>
+                        </View>
+
+                        {detectionFormat.detected_subjects.length > 0 && (
+                          <Text style={styles.detectSubjectsTxt} numberOfLines={2}>
+                            Matières présentes : {detectionFormat.detected_subjects.join(', ')}
+                          </Text>
+                        )}
+
+                        {/* Ligne explicative sur l'impact du toggle "Détails des matières et notes" */}
+                        {detectionFormat.has_notes_cols && (
+                          <View style={styles.detectImpactBox}>
+                            <Ionicons
+                              name={activerMatieresNotes ? 'checkmark-circle-outline' : 'information-circle-outline'}
+                              size={15}
+                              color={activerMatieresNotes ? '#059669' : couleurs.primaire}
+                            />
+                            <Text style={styles.detectImpactTxt}>
+                              {activerMatieresNotes
+                                ? 'Impact « Détails des matières et notes » (Activé) : chaque matière du fichier et sa note seront affichées sur le relevé PDF.'
+                                : 'Impact « Détails des matières et notes » (Désactivé) : seul le résultat global sera publié ; activez le bouton ci-dessous pour inclure le tableau des notes.'}
+                            </Text>
+                          </View>
+                        )}
+
+                        {detectionFormat.warnings.map((w, idx) => (
+                          <Text key={idx} style={styles.detectWarnTxt}>
+                            • {w}
+                          </Text>
+                        ))}
+                      </View>
+                    )}
                   </View>
                 )}
 

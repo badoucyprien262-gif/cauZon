@@ -14,10 +14,10 @@ import {
 import { useNavigation, useRoute, RouteProp } from '@react-navigation/native';
 import { Ionicons } from '../components/AppIcon';
 import * as ScreenOrientation from 'expo-screen-orientation';
-import * as ScreenCapture from 'expo-screen-capture';
 import * as FileSystem from 'expo-file-system/legacy';
 import { Accelerometer } from 'expo-sensors';
 import { useApp } from '../store/ContexteApp';
+import { useProtectionCaptureEcranFocus } from '../hooks/useProtectionCaptureEcran';
 
 import { RootStackParamList } from '../navigation/NavigateurApp';
 import { getDocumentPdfUrl, verifierFichierLocalExiste, telechargerFichierVersDossierPersistant, restaurerDansVaultEnArrierePlan, DOSSIER_DOCS_PERSISTANTS, normaliserCheminFichier, retrouverFichierDansSandbox, resoudreSourcePdf, sourceCacheMemoire, getCleCacheDocument, supprimerCopieLocaleDocument } from '../services/serviceDocument';
@@ -542,12 +542,8 @@ export default function EcranLecteurDocument() {
     };
   }, [modePaysageActif]);
 
-  // 🛡️ Bouclier Anti-Capture d'écran sur mobile
-  useEffect(() => {
-    if (Platform.OS !== 'web') {
-      ScreenCapture.preventScreenCaptureAsync().catch(() => {});
-    }
-  }, []);
+  // 🛡️ Bouclier Anti-Capture ciblé uniquement tant que ce lecteur PDF est affiché (focus/blur + démontage)
+  useProtectionCaptureEcranFocus(`document-viewer-${document?.id || 'pdf'}`, true);
 
   // Réinitialisation au démontage de l'écran
   useEffect(() => {

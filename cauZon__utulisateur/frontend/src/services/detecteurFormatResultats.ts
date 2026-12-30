@@ -550,7 +550,7 @@ export function detecterFormatDepuisExcel(input: AnalyseExcelDetectionInput): De
 
   if (!periodicite.periodDetected) {
     warnings.push(
-      'Période non trouvée dans le fichier : sélectionnez un cas rapide ci-dessous ou précisez votre libellé si souhaité.'
+      'Aucune période détectée dans le fichier — corrigez votre fichier source si besoin.'
     );
   }
 
@@ -638,7 +638,7 @@ export async function detecterFormatDepuisImage(
 
   if (!ocrText) {
     warnings.push(
-      'Analyse légère de l’image effectuée (aucun moteur OCR local actif). Confirmez manuellement le format et la période, puis importez votre tableau Excel/CSV pour publier les candidats.'
+      'Analyse légère de l’image effectuée (aucun moteur OCR local actif). Aucune donnée candidat n’est modifiée : importez votre fichier Excel/CSV source pour publier.'
     );
   }
 
