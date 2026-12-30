@@ -1099,14 +1099,29 @@ export async function analyserFichierResultats(params: {
         });
       }
 
+      const statutsColonneSimple =
+        feuille.idxStatut !== -1
+          ? Array.from(
+              new Set(
+                feuille.matrix
+                  .slice(feuille.headerRowIdx + 1)
+                  .map((r) => String(r?.[feuille.idxStatut] ?? '').trim())
+                  .filter(Boolean)
+              )
+            ).slice(0, 4)
+          : Object.keys(repartitionStatuts);
+
       const detectionSimple: DetectionFormatResultat | null = autoDetectEnabled
         ? detecterFormatDepuisExcel({
             fileName: params.fileName,
             sheetNames: workbook.SheetNames || [],
             headers: feuille.headerRow.filter(Boolean),
             detectedSubjects: mainSubjectCols.map((c) => c.label),
+            studentCount: lignesValides.length,
             hasMoyenne: feuille.idxMoyenne !== -1,
-            hasStatut: feuille.idxStatut !== -1,
+            hasStatut: feuille.idxStatut !== -1 || Object.keys(repartitionStatuts).length > 0,
+            hasNotes: mainSubjectCols.length > 0 || hasBothPairedCols,
+            statutLabels: statutsColonneSimple,
           })
         : null;
 
@@ -1344,14 +1359,29 @@ export async function analyserFichierResultats(params: {
       matieresDetecteesNoms = Array.from(pairedSubjectsSet);
     }
 
+    const statutsColonneComplet =
+      feuille.idxStatut !== -1
+        ? Array.from(
+            new Set(
+              feuille.matrix
+                .slice(feuille.headerRowIdx + 1)
+                .map((r) => String(r?.[feuille.idxStatut] ?? '').trim())
+                .filter(Boolean)
+            )
+          ).slice(0, 4)
+        : Object.keys(repartitionStatuts);
+
     const detectionComplet: DetectionFormatResultat | null = autoDetectEnabled
       ? detecterFormatDepuisExcel({
           fileName: params.fileName,
           sheetNames: workbook.SheetNames || [],
           headers: feuille.headerRow.filter(Boolean),
           detectedSubjects: matieresDetecteesNoms,
+          studentCount: lignesValides.length,
           hasMoyenne: feuille.idxMoyenne !== -1,
-          hasStatut: feuille.idxStatut !== -1,
+          hasStatut: feuille.idxStatut !== -1 || Object.keys(repartitionStatuts).length > 0,
+          hasNotes: matieresDetecteesNoms.length > 0 || hasBothPairedCols,
+          statutLabels: statutsColonneComplet,
         })
       : null;
 

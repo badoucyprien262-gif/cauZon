@@ -30,6 +30,8 @@ export type UnitePeriodeResultat =
   | 'annuel'
   | 'inconnue';
 
+export type IndiceGrilleInterne = 'primaire' | 'secondaire' | 'superieur' | 'indetermine';
+
 export interface DetectionFormatResultat {
   result_kind: TypeFormatResultat;
   detected_period_scheme: PeriodiciteResultat;
@@ -37,6 +39,16 @@ export interface DetectionFormatResultat {
   detected_period_code?: string | null;
   subject_count: number;
   detected_subjects: string[];
+  /** Nombre réel de candidats/étudiants valides dans le fichier */
+  student_count: number;
+  /** Présence factuelle des colonnes dans le fichier importé */
+  has_moyenne_col: boolean;
+  has_statut_col: boolean;
+  has_notes_cols: boolean;
+  /** Valeurs distinctes de statut réellement observées (ex. ['Admis', 'Ajourné']) */
+  detected_statut_labels: string[];
+  /** Indice interne de grille utilisé uniquement pour le parsing — NE JAMAIS afficher dans l'UI ni le PDF */
+  parsing_grid_hint: IndiceGrilleInterne;
   /** Portée détectée (1 classe / onglet vs plusieurs onglets) */
   scope_count: number;
   scope_label: string;
@@ -47,7 +59,9 @@ export interface DetectionFormatResultat {
   format_certainty: 'certain' | 'probable';
   /** Vrai uniquement si une période concrète a été détectée dans le fichier */
   period_detected: boolean;
-  /** Résumé humain explicite : portée · contenu · période */
+  /** Constat factuel en lecture seule construit strictement depuis les colonnes présentes */
+  constat_factuel: string;
+  /** Résumé humain explicite aligné sur le constat factuel (sans étiquette de niveau) */
   resume_explicite: string;
   confidence: 'elevee' | 'moyenne' | 'faible';
   source: 'excel_auto' | 'image_light' | 'bypass_simple';

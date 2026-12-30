@@ -282,8 +282,10 @@ export async function genererPdfResultatUnePage(
 
   cursorY = cardBottomY - 18;
 
-  // Bloc Synthèse (Moyenne / Statut si renseignés)
-  const hasSummary = Boolean(resultat.moyenne || resultat.statut);
+  // Bloc Synthèse (Moyenne / Statut uniquement si réellement présents et non vides)
+  const moyenneAffichee = String(resultat.moyenne || '').trim();
+  const statutAffiche = String(resultat.statut || '').trim();
+  const hasSummary = Boolean(moyenneAffichee || statutAffiche);
   if (hasSummary) {
     const sumH = 62;
     const sumBottomY = cursorY - sumH;
@@ -297,7 +299,7 @@ export async function genererPdfResultatUnePage(
       borderWidth: 1.1,
     });
 
-    if (resultat.moyenne) {
+    if (moyenneAffichee) {
       page.drawText('MOYENNE / SCORE', {
         x: margin + 18,
         y: cursorY - 22,
@@ -305,7 +307,7 @@ export async function genererPdfResultatUnePage(
         font: fontBold,
         color: grisTexte,
       });
-      page.drawText(tronquerTexteLargeur(resultat.moyenne, fontBold, 17, contentW / 2 - 24), {
+      page.drawText(tronquerTexteLargeur(moyenneAffichee, fontBold, 17, contentW / 2 - 24), {
         x: margin + 18,
         y: cursorY - 46,
         size: 17,
@@ -314,8 +316,8 @@ export async function genererPdfResultatUnePage(
       });
     }
 
-    if (resultat.statut) {
-      const statutX = resultat.moyenne ? margin + contentW / 2 + 12 : margin + 18;
+    if (statutAffiche) {
+      const statutX = moyenneAffichee ? margin + contentW / 2 + 12 : margin + 18;
       page.drawText('DECISION / STATUT', {
         x: statutX,
         y: cursorY - 22,
@@ -323,7 +325,7 @@ export async function genererPdfResultatUnePage(
         font: fontBold,
         color: grisTexte,
       });
-      page.drawText(tronquerTexteLargeur(resultat.statut, fontBold, 16, contentW / 2 - 24), {
+      page.drawText(tronquerTexteLargeur(statutAffiche, fontBold, 16, contentW / 2 - 24), {
         x: statutX,
         y: cursorY - 46,
         size: 16,
@@ -335,9 +337,14 @@ export async function genererPdfResultatUnePage(
     cursorY = sumBottomY - 18;
   }
 
-  // Bloc Tableau Matières & Notes (auto-adapté pour tenir STRICTEMENT sur 1 page)
+  // Bloc Tableau Matières & Notes (masqué totalement si absent / désactivé)
   const footerReserve = 74;
-  const rows = Array.isArray(resultat.matieresNotes) ? resultat.matieresNotes : [];
+  const rows =
+    resultat.hasMatieresNotes && Array.isArray(resultat.matieresNotes)
+      ? resultat.matieresNotes.filter(
+          (item) => String(item?.matiere || '').trim().length > 0 && String(item?.note || '').trim().length > 0
+        )
+      : [];
 
   if (rows.length > 0) {
     page.drawText('DETAIL DES MATIERES ET NOTES', {

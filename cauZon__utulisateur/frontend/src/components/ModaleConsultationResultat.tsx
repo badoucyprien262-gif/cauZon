@@ -271,24 +271,24 @@ export default function ModaleConsultationResultat({
                     </View>
                   </View>
 
-                  {(resultatDebloque.moyenne || resultatDebloque.statut) && (
+                  {(Boolean(resultatDebloque.moyenne?.trim()) || Boolean(resultatDebloque.statut?.trim())) && (
                     <View style={styles.summaryRow}>
-                      {resultatDebloque.moyenne ? (
+                      {resultatDebloque.moyenne?.trim() ? (
                         <View style={styles.summaryBox}>
                           <Text style={styles.summaryLabel}>MOYENNE</Text>
-                          <Text style={styles.summaryValue}>{resultatDebloque.moyenne}</Text>
+                          <Text style={styles.summaryValue}>{resultatDebloque.moyenne.trim()}</Text>
                         </View>
                       ) : null}
-                      {resultatDebloque.statut ? (
+                      {resultatDebloque.statut?.trim() ? (
                         <View style={styles.summaryBox}>
                           <Text style={styles.summaryLabel}>STATUT / DÉCISION</Text>
-                          <Text style={styles.summaryValue}>{resultatDebloque.statut}</Text>
+                          <Text style={styles.summaryValue}>{resultatDebloque.statut.trim()}</Text>
                         </View>
                       ) : null}
                     </View>
                   )}
 
-                  {resultatDebloque.matieresNotes.length > 0 && (
+                  {resultatDebloque.hasMatieresNotes && resultatDebloque.matieresNotes.length > 0 && (
                     <View style={styles.tableBox}>
                       <View style={styles.tableHeader}>
                         <Text style={styles.tableHeaderTxt}>Matière</Text>

@@ -21,7 +21,7 @@ import {
   parserCorrespondancePhotosTxt,
 } from '../services/parseurResultatsImport';
 import {
-  construireResumeExpliciteResultat,
+  construireConstatFactuelFichier,
   detecterFormatDepuisImage,
   LIBELLES_FORMAT_RESULTAT,
 } from '../services/detecteurFormatResultats';
@@ -929,29 +929,19 @@ export default function ModalePublicationResultats({
                     {detectionFormat && (() => {
                       const periodeRenseignee = periodeLabelSelectionnee.trim().length > 0;
                       const periodeOk = detectionFormat.period_detected || periodeRenseignee;
-                      const resumeCourant = construireResumeExpliciteResultat({
-                        scopeLabel: detectionFormat.scope_label,
-                        resultKind: resultKindSelectionne,
-                        subjectCount: detectionFormat.subject_count,
-                        detectedSubjects: detectionFormat.detected_subjects,
-                        periodeTexte: periodeRenseignee
-                          ? periodeLabelSelectionnee.trim()
-                          : detectionFormat.period_detected
-                          ? detectionFormat.detected_period_label
-                          : 'période non trouvée dans le fichier',
-                      });
 
                       return (
                         <View style={styles.detectCard}>
-                          <View style={styles.detectHeaderRow}>
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
-                              <Ionicons name="sparkles-outline" size={16} color={couleurs.primaire} />
-                              <Text style={styles.detectTitle}>Analyse du fichier</Text>
+                          {/* Constat factuel verrouillé en lecture seule (strictement issu des colonnes du fichier) */}
+                          <View style={styles.detectFactualBox}>
+                            <View style={styles.detectHeaderRow}>
+                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
+                                <Ionicons name="lock-closed-outline" size={14} color={couleurs.primaire} />
+                                <Text style={styles.detectTitle}>Constat factuel importé (lecture seule)</Text>
+                              </View>
                             </View>
+                            <Text style={styles.detectResumeTxt}>{detectionFormat.constat_factuel}</Text>
                           </View>
-
-                          {/* Résumé humain explicite : portée · contenu · période */}
-                          <Text style={styles.detectResumeTxt}>{resumeCourant}</Text>
 
                           {/* Deux indications distinctes : Format vs Période (jamais de vert global si période absente) */}
                           <View style={styles.detectStatusRow}>
@@ -1075,18 +1065,20 @@ export default function ModalePublicationResultats({
                           />
 
                           {/* Ligne explicative sur l'impact du toggle "Détails des matières et notes" */}
-                          <View style={styles.detectImpactBox}>
-                            <Ionicons
-                              name={activerMatieresNotes ? 'checkmark-circle-outline' : 'information-circle-outline'}
-                              size={15}
-                              color={activerMatieresNotes ? '#059669' : couleurs.primaire}
-                            />
-                            <Text style={styles.detectImpactTxt}>
-                              {activerMatieresNotes
-                                ? 'Impact « Détails des matières et notes » (Activé) : chaque matière détectée et sa note seront affichées sur le relevé PDF de l’élève.'
-                                : 'Impact « Détails des matières et notes » (Désactivé) : seul le résultat global sera publié ; activez le bouton ci-dessous pour inclure le tableau des notes par matière.'}
-                            </Text>
-                          </View>
+                          {detectionFormat.has_notes_cols && (
+                            <View style={styles.detectImpactBox}>
+                              <Ionicons
+                                name={activerMatieresNotes ? 'checkmark-circle-outline' : 'information-circle-outline'}
+                                size={15}
+                                color={activerMatieresNotes ? '#059669' : couleurs.primaire}
+                              />
+                              <Text style={styles.detectImpactTxt}>
+                                {activerMatieresNotes
+                                  ? 'Impact « Détails des matières et notes » (Activé) : chaque matière détectée et sa note seront affichées sur le relevé PDF de l’élève.'
+                                  : 'Impact « Détails des matières et notes » (Désactivé) : seul le résultat global sera publié ; activez le bouton ci-dessous pour inclure le tableau des notes par matière.'}
+                              </Text>
+                            </View>
+                          )}
 
                           {detectionFormat.warnings
                             .filter((w) => !(periodeRenseignee && w.startsWith('Période non trouvée')))
@@ -1509,31 +1501,59 @@ export default function ModalePublicationResultats({
                       <Text style={styles.reportErrTxt}>{analyse.messageErreurGlobal}</Text>
                     ) : null}
 
-                    {analyse.ok && (
-                      <View style={styles.summaryList}>
-                        <Text style={styles.summaryLine}>
-                          • Candidats prêts : <Text style={styles.bold}>{lignesFinales.length}</Text>
-                          {analyse.feuillePrincipale ? ` (onglet « ${analyse.feuillePrincipale} »)` : ''}
-                        </Text>
-                        <Text style={styles.summaryLine}>
-                          • Photos associées : <Text style={styles.bold}>{photosAssociees}</Text> · Sans photo (silhouette grisée) :{' '}
-                          <Text style={styles.bold}>{candidatsSansPhoto}</Text>
-                        </Text>
-                        <Text style={styles.summaryLine}>
-                          • Détails des matières et notes : <Text style={styles.bold}>{libelleEtatMatieresNotes}</Text>
-                        </Text>
-                        <Text style={styles.summaryLine}>
-                          • Statut / Décision : <Text style={styles.bold}>{libelleEtatStatut}</Text>
-                        </Text>
-                        {activerStatut &&
-                          modeStatutActif === 'regle_moyenne' &&
-                          (analyse.candidatsSansMoyennePourStatut || 0) > 0 && (
-                            <Text style={styles.summaryWarn}>
-                              • Note : {analyse.candidatsSansMoyennePourStatut} candidat(s) sans moyenne numérique (statut laissé vide).
+                    {analyse.ok && (() => {
+                      const constatLectureSeule =
+                        detectionFormat?.constat_factuel ||
+                        construireConstatFactuelFichier({
+                          studentCount: lignesFinales.length,
+                          subjectCount: analyse.matieresDetecteesCount,
+                          detectedSubjects: analyse.matieresDetecteesNoms,
+                          hasMoyenneCol: analyse.colonnesDetectees.moyenne,
+                          hasStatutCol:
+                            analyse.colonnesDetectees.statut ||
+                            Object.keys(analyse.repartitionStatuts || {}).length > 0,
+                          statutLabels: Object.keys(analyse.repartitionStatuts || {}),
+                          hasNotesCols: analyse.colonnesDetectees.matieres || analyse.colonnesDetectees.notes,
+                        });
+                      const afficherRubriqueNotes =
+                        analyse.colonnesDetectees.matieres ||
+                        analyse.colonnesDetectees.notes ||
+                        activerMatieresNotes;
+                      const afficherRubriqueStatut =
+                        analyse.colonnesDetectees.statut || activerStatut;
+
+                      return (
+                        <View style={styles.summaryList}>
+                          <Text style={styles.summaryLine}>
+                            • Constat importé : <Text style={styles.bold}>{constatLectureSeule}</Text>
+                            {analyse.feuillePrincipale ? ` (onglet « ${analyse.feuillePrincipale} »)` : ''}
+                          </Text>
+                          {(photosAssociees > 0 || Boolean(fichierZip)) && (
+                            <Text style={styles.summaryLine}>
+                              • Photos associées : <Text style={styles.bold}>{photosAssociees}</Text> · Sans photo (silhouette grisée) :{' '}
+                              <Text style={styles.bold}>{candidatsSansPhoto}</Text>
                             </Text>
                           )}
-                      </View>
-                    )}
+                          {afficherRubriqueNotes && (
+                            <Text style={styles.summaryLine}>
+                              • Détails des matières et notes : <Text style={styles.bold}>{libelleEtatMatieresNotes}</Text>
+                            </Text>
+                          )}
+                          {afficherRubriqueStatut && (
+                            <Text style={styles.summaryLine}>
+                              • Statut / Décision : <Text style={styles.bold}>{libelleEtatStatut}</Text>
+                            </Text>
+                          )}
+                          {activerStatut &&
+                            modeStatutActif === 'regle_moyenne' &&
+                            (analyse.candidatsSansMoyennePourStatut || 0) > 0 && (
+                              <Text style={styles.summaryWarn}>
+                                • Note : {analyse.candidatsSansMoyennePourStatut} candidat(s) sans moyenne numérique (statut laissé vide).
+                              </Text>
+                            )}
+                        </View>
+                      );
+                    })()}
 
                     {analyse.erreurs.slice(0, 6).map((err, idx) => (
                       <Text key={`${err.ligne}-${idx}`} style={styles.reportErrLine}>
@@ -1554,21 +1574,57 @@ export default function ModalePublicationResultats({
               </View>
             ) : (
               <View style={styles.sectionStack}>
-                {/* Rappel du résumé avant publication */}
-                <View style={styles.recapFinalBox}>
-                  <Text style={styles.recapFinalTitle}>Résumé de votre publication</Text>
-                  <Text style={styles.summaryLine}>
-                    • <Text style={styles.bold}>{lignesFinales.length}</Text> candidat(s) ·{' '}
-                    <Text style={styles.bold}>{photosAssociees}</Text> photo(s) ·{' '}
-                    <Text style={styles.bold}>{candidatsSansPhoto}</Text> silhouette(s) grisée(s)
-                  </Text>
-                  <Text style={styles.summaryLine}>
-                    • Détails des matières et notes : <Text style={styles.bold}>{libelleEtatMatieresNotes}</Text>
-                  </Text>
-                  <Text style={styles.summaryLine}>
-                    • Statut / Décision : <Text style={styles.bold}>{libelleEtatStatut}</Text>
-                  </Text>
-                </View>
+                {/* Rappel du résumé factuel avant publication (rubriques absentes masquées) */}
+                {(() => {
+                  const constatFinal =
+                    detectionFormat?.constat_factuel ||
+                    construireConstatFactuelFichier({
+                      studentCount: lignesFinales.length,
+                      subjectCount: analyse?.matieresDetecteesCount || 0,
+                      detectedSubjects: analyse?.matieresDetecteesNoms || [],
+                      hasMoyenneCol: Boolean(analyse?.colonnesDetectees.moyenne),
+                      hasStatutCol:
+                        Boolean(analyse?.colonnesDetectees.statut) ||
+                        Object.keys(analyse?.repartitionStatuts || {}).length > 0,
+                      statutLabels: Object.keys(analyse?.repartitionStatuts || {}),
+                      hasNotesCols: Boolean(
+                        analyse?.colonnesDetectees.matieres || analyse?.colonnesDetectees.notes
+                      ),
+                    });
+                  const afficherNotesFinal = Boolean(
+                    analyse?.colonnesDetectees.matieres ||
+                      analyse?.colonnesDetectees.notes ||
+                      activerMatieresNotes
+                  );
+                  const afficherStatutFinal = Boolean(
+                    analyse?.colonnesDetectees.statut || activerStatut
+                  );
+
+                  return (
+                    <View style={styles.recapFinalBox}>
+                      <Text style={styles.recapFinalTitle}>Résumé de votre publication (lecture seule)</Text>
+                      <Text style={styles.summaryLine}>
+                        • <Text style={styles.bold}>{constatFinal}</Text>
+                      </Text>
+                      {(photosAssociees > 0 || Boolean(fichierZip)) && (
+                        <Text style={styles.summaryLine}>
+                          • <Text style={styles.bold}>{photosAssociees}</Text> photo(s) ·{' '}
+                          <Text style={styles.bold}>{candidatsSansPhoto}</Text> silhouette(s) grisée(s)
+                        </Text>
+                      )}
+                      {afficherNotesFinal && (
+                        <Text style={styles.summaryLine}>
+                          • Détails des matières et notes : <Text style={styles.bold}>{libelleEtatMatieresNotes}</Text>
+                        </Text>
+                      )}
+                      {afficherStatutFinal && (
+                        <Text style={styles.summaryLine}>
+                          • Statut / Décision : <Text style={styles.bold}>{libelleEtatStatut}</Text>
+                        </Text>
+                      )}
+                    </View>
+                  );
+                })()}
 
                 {/* Titre & Établissement */}
                 <View style={styles.fieldGroup}>
@@ -2412,6 +2468,14 @@ const getStyles = (c: any) =>
       borderWidth: 1.2,
       borderColor: c.primaire,
       gap: 8,
+    },
+    detectFactualBox: {
+      backgroundColor: c.fond,
+      borderRadius: 10,
+      padding: 10,
+      borderWidth: 1,
+      borderColor: c.bordure,
+      gap: 4,
     },
     detectHeaderRow: {
       flexDirection: 'row',

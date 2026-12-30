@@ -2,17 +2,19 @@
 // 🧠 cauZon — Moteur de Détection Automatique des Formats & Périodicités Résultats
 // Fichier : src/services/detecteurFormatResultats.ts
 //
-// - Analyse non bloquante des classeurs Excel / CSV (portée classes/onglets,
-//   en-têtes, matières, mots-clés d'examens officiels et marqueurs temporels).
+// - Reconnaissance interne des grilles (primaire/secondaire/supérieur/périodes)
+//   strictement limitée au parsing (`parsing_grid_hint`), JAMAIS affichée en UI/PDF.
+// - Construit un constat factuel en lecture seule strictement à partir des colonnes
+//   réellement présentes dans le fichier importé (nb étudiants, matières, moyenne,
+//   statut, période), sans rubrique fantôme.
 // - Sépare explicitement la certitude du FORMAT et la détection de la PÉRIODE.
-// - Génère un résumé humain explicite (`resume_explicite`).
-// - Analyse légère non bloquante des images (.jpg / .jpeg / .png / .webp) avec
-//   hook OCR optionnel prêt pour un futur moteur OCR côté serveur.
+// - Analyse légère non bloquante des images (.jpg / .jpeg / .png / .webp).
 // - Respecte strictement la préférence `auto_detect_results_enabled` du posteur.
 // ==============================================================================
 
 import type {
   DetectionFormatResultat,
+  IndiceGrilleInterne,
   PeriodiciteResultat,
   TypeFormatResultat,
   UnitePeriodeResultat,
@@ -23,8 +25,12 @@ export interface AnalyseExcelDetectionInput {
   sheetNames?: string[];
   headers?: string[];
   detectedSubjects?: string[];
+  studentCount?: number;
   hasMoyenne?: boolean;
   hasStatut?: boolean;
+  hasNotes?: boolean;
+  /** Valeurs distinctes observées dans la colonne STATUT/DECISION (ou règle active) */
+  statutLabels?: string[];
 }
 
 export interface AnalyseImageDetectionInput {
@@ -92,6 +98,32 @@ const MOIS_FR: Array<{ regex: RegExp; code: string; label: string }> = [
   { regex: /\bnovembre\b|\bnov\.?\b|\bm11\b/, code: 'M11', label: 'Novembre' },
   { regex: /\bdecembre\b|\bdec\.?\b|\bm12\b/, code: 'M12', label: 'Décembre' },
 ];
+
+/**
+ * Reconnaissance INTERNE de grille scolaire/universitaire utilisée uniquement
+ * comme indice de parsing (ex. S1..S6, UE/crédits, CEPE/BEPC/BAC).
+ * NE JAMAIS exposer cette valeur en étiquette dans l'UI posteur ou sur le PDF.
+ */
+function detecterIndiceGrilleInterne(corpus: string): IndiceGrilleInterne {
+  if (
+    /\b(licence|master|doctorat|universite|faculte|ufr|bts|dut|ects|credits?|ue|l[1-3]|m[1-2]|s[1-6]|semestre)\b/.test(
+      corpus
+    )
+  ) {
+    return 'superieur';
+  }
+  if (
+    /\b(college|lycee|6e|5e|4e|3e|2nde|seconde|1ere|premiere|terminale|tle|bepc|bac|baccalaureat|trimestre|t[1-3])\b/.test(
+      corpus
+    )
+  ) {
+    return 'secondaire';
+  }
+  if (/\b(primaire|ecole[_\s-]*primaire|cp[12]?|ce[12]|cm[12]|cepe)\b/.test(corpus)) {
+    return 'primaire';
+  }
+  return 'indetermine';
+}
 
 interface InfoPeriodiciteDetectee {
   scheme: PeriodiciteResultat;
@@ -197,7 +229,7 @@ function detecterPeriodiciteDepuisCorpus(corpus: string): InfoPeriodiciteDetecte
     };
   }
 
-  // 3. Sessions d'examen (1 session, 2 sessions : normale / rattrapage, session 1 / session 2)
+  // 3. Sessions (1 session, 2 sessions : normale / rattrapage, session 1 / session 2)
   const sessionMatches: string[] = [];
   if (/\bsession[_\s-]*1\b|\b1(?:ere)?[_\s-]*session\b|\bsession[_\s-]*normale\b/.test(corpus)) {
     sessionMatches.push('Session 1');
@@ -299,8 +331,83 @@ function detecterPeriodiciteDepuisCorpus(corpus: string): InfoPeriodiciteDetecte
   };
 }
 
+function formaterLibelleStatutCourt(val: string): string {
+  const clean = String(val || '').trim();
+  if (!clean) return '';
+  // Met en forme sobre sans crier en MAJUSCULES tout en préservant les sigles courts
+  if (clean.length <= 3) return clean.toUpperCase();
+  return clean.charAt(0).toUpperCase() + clean.slice(1).toLowerCase();
+}
+
 /**
- * Construit un résumé humain explicite à partir de la portée, du contenu et de la période.
+ * Construit un constat factuel strictement à partir des colonnes et données réellement
+ * présentes dans le fichier importé (aucune étiquette de niveau scolaire/universitaire,
+ * aucune rubrique inventée si absente).
+ * Exemple : "119 étudiants · 5 matières · sans moyenne · statut Admis/Ajourné"
+ */
+export function construireConstatFactuelFichier(params: {
+  studentCount: number;
+  scopeCount?: number;
+  subjectCount: number;
+  detectedSubjects?: string[];
+  hasMoyenneCol: boolean;
+  hasStatutCol: boolean;
+  statutLabels?: string[];
+  hasNotesCols: boolean;
+  periodeDetecteeTexte?: string | null;
+}): string {
+  const segments: string[] = [];
+
+  if (params.studentCount > 0) {
+    segments.push(`${params.studentCount} étudiant${params.studentCount > 1 ? 's' : ''}`);
+  }
+
+  if ((params.scopeCount || 1) > 1) {
+    segments.push(`${params.scopeCount} onglets`);
+  }
+
+  if (params.subjectCount > 0) {
+    if (params.subjectCount === 1 && params.detectedSubjects?.[0]) {
+      segments.push(`1 matière (${params.detectedSubjects[0]})`);
+    } else {
+      segments.push(`${params.subjectCount} matière${params.subjectCount > 1 ? 's' : ''}`);
+    }
+  } else if (params.hasNotesCols) {
+    segments.push('notes détectées');
+  }
+
+  if (params.hasMoyenneCol) {
+    segments.push('avec moyenne');
+  } else if (params.subjectCount > 0 || params.hasNotesCols || params.hasStatutCol) {
+    segments.push('sans moyenne');
+  }
+
+  const labelsStatutPropres = Array.from(
+    new Set((params.statutLabels || []).map(formaterLibelleStatutCourt).filter(Boolean))
+  ).slice(0, 3);
+
+  if (params.hasStatutCol) {
+    if (labelsStatutPropres.length > 0) {
+      segments.push(`statut ${labelsStatutPropres.join('/')}`);
+    } else {
+      segments.push('colonne statut présente');
+    }
+  }
+
+  if (params.periodeDetecteeTexte && params.periodeDetecteeTexte !== 'période non trouvée dans le fichier') {
+    segments.push(params.periodeDetecteeTexte);
+  }
+
+  if (segments.length === 0) {
+    return 'Matricule et nom uniquement';
+  }
+
+  return segments.join(' · ');
+}
+
+/**
+ * Construit un résumé humain explicite neutre (sans jamais exposer d'étiquette de niveau
+ * primaire/secondaire/supérieur).
  */
 export function construireResumeExpliciteResultat(params: {
   scopeLabel: string;
@@ -316,8 +423,8 @@ export function construireResumeExpliciteResultat(params: {
     }
     if (params.resultKind === 'official_exam') {
       return params.subjectCount > 0
-        ? `session d'examen officiel (${params.subjectCount} matière${params.subjectCount > 1 ? 's' : ''})`
-        : "session d'examen officiel";
+        ? `session officielle (${params.subjectCount} matière${params.subjectCount > 1 ? 's' : ''})`
+        : 'session officielle';
     }
     if (params.resultKind === 'period_summary') {
       return params.subjectCount > 0
@@ -326,12 +433,12 @@ export function construireResumeExpliciteResultat(params: {
     }
     if (params.resultKind === 'internal_exam') {
       return params.subjectCount > 0
-        ? `${params.subjectCount} matière${params.subjectCount > 1 ? 's' : ''} (examen interne)`
-        : 'examen interne / composition';
+        ? `${params.subjectCount} matière${params.subjectCount > 1 ? 's' : ''} (évaluation multi-matières)`
+        : 'évaluation multi-matières';
     }
     return params.subjectCount > 0
-      ? `session d'examen (${params.subjectCount} matière${params.subjectCount > 1 ? 's' : ''})`
-      : "session d'examen";
+      ? `session (${params.subjectCount} matière${params.subjectCount > 1 ? 's' : ''})`
+      : 'session standard';
   })();
 
   const periode = params.periodeTexte?.trim()
@@ -352,13 +459,20 @@ export function creerDetectionBypassSimple(): DetectionFormatResultat {
     detected_period_code: null,
     subject_count: 0,
     detected_subjects: [],
+    student_count: 0,
+    has_moyenne_col: false,
+    has_statut_col: false,
+    has_notes_cols: false,
+    detected_statut_labels: [],
+    parsing_grid_hint: 'indetermine',
     scope_count: 1,
     scope_label: '1 classe / onglet',
     period_count: 0,
     period_unit: 'inconnue',
     format_certainty: 'probable',
     period_detected: false,
-    resume_explicite: "1 classe / onglet · session d'examen · mode simple sans détection auto",
+    constat_factuel: 'Mode simple (détection automatique désactivée)',
+    resume_explicite: 'Mode simple (détection automatique désactivée)',
     confidence: 'faible',
     source: 'bypass_simple',
     requires_manual_confirmation: false,
@@ -367,8 +481,9 @@ export function creerDetectionBypassSimple(): DetectionFormatResultat {
 }
 
 /**
- * Analyse automatiquement un classeur Excel / CSV pour suggérer portée, format, périodicité
- * et matières détectées sans jamais bloquer l'import.
+ * Analyse automatiquement un classeur Excel / CSV pour produire un constat factuel
+ * verrouillé en lecture seule + suggestions de format/période, sans jamais exposer
+ * d'étiquette de niveau ("primaire", "secondaire", "supérieur").
  */
 export function detecterFormatDepuisExcel(input: AnalyseExcelDetectionInput): DetectionFormatResultat {
   const warnings: string[] = [];
@@ -378,7 +493,7 @@ export function detecterFormatDepuisExcel(input: AnalyseExcelDetectionInput): De
   const contentSheets = allSheets.filter((s) => !FEUILLES_TECHNIQUES_IGNOREES.test(normaliserTexteAnalyse(s)));
   const scopeCount = Math.max(1, contentSheets.length || 1);
   const scopeLabel =
-    scopeCount === 1 ? '1 classe / onglet' : `${scopeCount} onglets / classes détectés`;
+    scopeCount === 1 ? '1 classe / onglet' : `${scopeCount} onglets détectés`;
 
   const rawSubjects = Array.from(
     new Set((input.detectedSubjects || []).map((s) => String(s || '').trim()).filter(Boolean))
@@ -391,9 +506,18 @@ export function detecterFormatDepuisExcel(input: AnalyseExcelDetectionInput): De
     );
   });
   const subjectCount = detectedSubjects.length;
+  const studentCount = Math.max(0, Math.floor(Number(input.studentCount || 0)));
+  const hasMoyenneCol = Boolean(input.hasMoyenne);
+  const hasStatutCol = Boolean(input.hasStatut);
+  const hasNotesCols = Boolean(input.hasNotes) || subjectCount > 0;
+  const detectedStatutLabels = Array.from(
+    new Set((input.statutLabels || []).map(formaterLibelleStatutCourt).filter(Boolean))
+  ).slice(0, 4);
 
   const corpusParts = [input.fileName || '', ...allSheets, ...(input.headers || [])];
   const corpus = normaliserTexteAnalyse(corpusParts.join(' | '));
+  // Indice interne strictement réservé au parsing (jamais affiché en UI/PDF)
+  const parsingGridHint = detecterIndiceGrilleInterne(corpus);
   const periodicite = detecterPeriodiciteDepuisCorpus(corpus);
   const officialHits = MOTS_CLES_OFFICIELS.filter((r) => r.test(corpus)).length;
 
@@ -422,14 +546,11 @@ export function detecterFormatDepuisExcel(input: AnalyseExcelDetectionInput): De
   } else {
     resultKind = 'exam_session';
     formatCertainty = 'probable';
-    warnings.push(
-      'Aucune colonne de matière distincte n’a été identifiée automatiquement. Choisissez librement le format si besoin.'
-    );
   }
 
   if (!periodicite.periodDetected) {
     warnings.push(
-      'Période non trouvée dans le fichier : sélectionnez un cas rapide ci-dessous ou précisez votre libellé.'
+      'Période non trouvée dans le fichier : sélectionnez un cas rapide ci-dessous ou précisez votre libellé si souhaité.'
     );
   }
 
@@ -440,12 +561,16 @@ export function detecterFormatDepuisExcel(input: AnalyseExcelDetectionInput): De
       ? 'moyenne'
       : 'faible';
 
-  const resumeExplicite = construireResumeExpliciteResultat({
-    scopeLabel,
-    resultKind,
+  const constatFactuel = construireConstatFactuelFichier({
+    studentCount,
+    scopeCount,
     subjectCount,
     detectedSubjects,
-    periodeTexte: periodicite.resumePeriode,
+    hasMoyenneCol,
+    hasStatutCol,
+    statutLabels: detectedStatutLabels,
+    hasNotesCols,
+    periodeDetecteeTexte: periodicite.periodDetected ? periodicite.resumePeriode : null,
   });
 
   return {
@@ -455,13 +580,20 @@ export function detecterFormatDepuisExcel(input: AnalyseExcelDetectionInput): De
     detected_period_code: periodicite.code,
     subject_count: subjectCount,
     detected_subjects: detectedSubjects,
+    student_count: studentCount,
+    has_moyenne_col: hasMoyenneCol,
+    has_statut_col: hasStatutCol,
+    has_notes_cols: hasNotesCols,
+    detected_statut_labels: detectedStatutLabels,
+    parsing_grid_hint: parsingGridHint,
     scope_count: scopeCount,
     scope_label: scopeLabel,
     period_count: periodicite.count,
     period_unit: periodicite.unit,
     format_certainty: formatCertainty,
     period_detected: periodicite.periodDetected,
-    resume_explicite: resumeExplicite,
+    constat_factuel: constatFactuel,
+    resume_explicite: constatFactuel,
     confidence,
     source: 'excel_auto',
     requires_manual_confirmation: formatCertainty !== 'certain' || !periodicite.periodDetected,
@@ -471,8 +603,6 @@ export function detecterFormatDepuisExcel(input: AnalyseExcelDetectionInput): De
 
 /**
  * Détection légère non bloquante sur une image (.jpg / .jpeg / .png / .webp).
- * Analyse le nom du fichier + métadonnées (et appelle un éventuel hook OCR si configuré)
- * puis invite le posteur à confirmer manuellement format, période et nombre de matières.
  */
 export async function detecterFormatDepuisImage(
   input: AnalyseImageDetectionInput
@@ -491,6 +621,7 @@ export async function detecterFormatDepuisImage(
   }
 
   const corpus = normaliserTexteAnalyse([fileName, ocrText].filter(Boolean).join(' | '));
+  const parsingGridHint = detecterIndiceGrilleInterne(corpus);
   const periodicite = detecterPeriodiciteDepuisCorpus(corpus);
   const officialHits = MOTS_CLES_OFFICIELS.filter((r) => r.test(corpus)).length;
 
@@ -507,7 +638,7 @@ export async function detecterFormatDepuisImage(
 
   if (!ocrText) {
     warnings.push(
-      'Analyse légère de l’image effectuée (aucun moteur OCR local actif). Confirmez manuellement le format, la période et le nombre de matières, puis importez votre tableau Excel/CSV pour publier les candidats.'
+      'Analyse légère de l’image effectuée (aucun moteur OCR local actif). Confirmez manuellement le format et la période, puis importez votre tableau Excel/CSV pour publier les candidats.'
     );
   }
 
@@ -515,14 +646,9 @@ export async function detecterFormatDepuisImage(
     warnings.push('Image volumineuse (> 8 Mo) : privilégiez un export Excel (.xlsx) ou une capture compressée.');
   }
 
-  const scopeLabel = 'Image scannée (1 document)';
-  const resumeExplicite = construireResumeExpliciteResultat({
-    scopeLabel,
-    resultKind,
-    subjectCount: 0,
-    detectedSubjects: [],
-    periodeTexte: periodicite.resumePeriode,
-  });
+  const constatImage = periodicite.periodDetected
+    ? `Image analysée (${fileName}) · ${periodicite.resumePeriode}`
+    : `Image analysée (${fileName}) · période non trouvée dans le fichier`;
 
   return {
     result_kind: resultKind,
@@ -531,13 +657,20 @@ export async function detecterFormatDepuisImage(
     detected_period_code: periodicite.code,
     subject_count: 0,
     detected_subjects: [],
+    student_count: 0,
+    has_moyenne_col: false,
+    has_statut_col: false,
+    has_notes_cols: false,
+    detected_statut_labels: [],
+    parsing_grid_hint: parsingGridHint,
     scope_count: 1,
-    scope_label: scopeLabel,
+    scope_label: 'Image scannée (1 fichier)',
     period_count: periodicite.count,
     period_unit: periodicite.unit,
     format_certainty: 'probable',
     period_detected: periodicite.periodDetected,
-    resume_explicite: resumeExplicite,
+    constat_factuel: constatImage,
+    resume_explicite: constatImage,
     confidence: 'faible',
     source: 'image_light',
     requires_manual_confirmation: true,
@@ -547,9 +680,9 @@ export async function detecterFormatDepuisImage(
 
 export const LIBELLES_FORMAT_RESULTAT: Record<TypeFormatResultat, string> = {
   exam_session: 'Standard (session)',
-  course_grade: 'Cours / 1 matière',
-  internal_exam: 'Examen interne / Composition',
-  official_exam: 'Examen officiel (BEPC, Bac…)',
+  course_grade: '1 matière',
+  internal_exam: 'Multi-matières / Composition',
+  official_exam: 'Session officielle',
   period_summary: 'Bilan / Synthèse périodique',
 };
 
