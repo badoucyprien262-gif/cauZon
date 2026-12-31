@@ -21,6 +21,7 @@ import {
   obtenirResultatExamenDebloque,
 } from '../services/serviceResultatsExamens';
 import { telechargerPdfResultatDansAppareil } from '../services/generateurPdfResultat';
+import { structurerMatieresEnMatricePeriodique } from '../services/detecteurFormatResultats';
 import type {
   ResultatExamenDebloque,
   ResultatExamenNeutre,
@@ -295,23 +296,109 @@ export default function ModaleConsultationResultat({
                     </View>
                   )}
 
-                  {resultatDebloque.hasMatieresNotes && resultatDebloque.matieresNotes.length > 0 && (
-                    <View style={styles.tableBox}>
-                      <View style={styles.tableHeader}>
-                        <Text style={styles.tableHeaderTxt}>Matière</Text>
-                        <Text style={styles.tableHeaderTxt}>Note</Text>
-                      </View>
-                      {resultatDebloque.matieresNotes.map((mn, i) => (
-                        <View
-                          key={`${mn.matiere}-${i}`}
-                          style={[styles.tableRow, i % 2 === 1 && styles.tableRowAlt]}
-                        >
-                          <Text style={styles.tableCellMat}>{mn.matiere}</Text>
-                          <Text style={styles.tableCellNote}>{mn.note}</Text>
+                  {resultatDebloque.hasMatieresNotes && resultatDebloque.matieresNotes.length > 0 && (() => {
+                    const matrice = structurerMatieresEnMatricePeriodique(resultatDebloque.matieresNotes);
+                    if (matrice) {
+                      const hasPeriodicAvgs = Object.keys(matrice.moyennesParPeriode).length > 0;
+                      return (
+                        <View style={styles.tableBox}>
+                          <View style={styles.tableHeader}>
+                            <Text style={[styles.tableHeaderTxt, { flex: 1 }]}>Matière</Text>
+                            {matrice.periodCodes.map((pCode) => (
+                              <Text
+                                key={pCode}
+                                style={[styles.tableHeaderTxt, { width: 48, textAlign: 'center' }]}
+                              >
+                                {pCode}
+                              </Text>
+                            ))}
+                          </View>
+
+                          {matrice.lignesMatieres.map((ligne, i) => (
+                            <View
+                              key={`${ligne.matiere}-${i}`}
+                              style={[styles.tableRow, i % 2 === 1 && styles.tableRowAlt]}
+                            >
+                              <Text style={[styles.tableCellMat, { flex: 1 }]} numberOfLines={2}>
+                                {ligne.matiere}
+                              </Text>
+                              {matrice.periodCodes.map((pCode) => (
+                                <Text
+                                  key={pCode}
+                                  style={[styles.tableCellNote, { width: 48, textAlign: 'center' }]}
+                                >
+                                  {ligne.notesParPeriode[pCode] || '—'}
+                                </Text>
+                              ))}
+                            </View>
+                          ))}
+
+                          {matrice.autresLignes.map((extra, i) => (
+                            <View
+                              key={`extra-${extra.matiere}-${i}`}
+                              style={[
+                                styles.tableRow,
+                                (matrice.lignesMatieres.length + i) % 2 === 1 && styles.tableRowAlt,
+                              ]}
+                            >
+                              <Text style={styles.tableCellMat}>{extra.matiere}</Text>
+                              <Text style={styles.tableCellNote}>{extra.note}</Text>
+                            </View>
+                          ))}
+
+                          {hasPeriodicAvgs && (
+                            <View
+                              style={[
+                                styles.tableRow,
+                                {
+                                  backgroundColor: couleurs.estSombre
+                                    ? 'rgba(107,17,36,0.22)'
+                                    : 'rgba(107,17,36,0.08)',
+                                  borderTopWidth: 1,
+                                  borderTopColor: couleurs.primaire,
+                                },
+                              ]}
+                            >
+                              <Text
+                                style={[
+                                  styles.tableCellMat,
+                                  { flex: 1, fontWeight: '800', color: couleurs.primaire },
+                                ]}
+                              >
+                                Moyenne
+                              </Text>
+                              {matrice.periodCodes.map((pCode) => (
+                                <Text
+                                  key={pCode}
+                                  style={[styles.tableCellNote, { width: 48, textAlign: 'center' }]}
+                                >
+                                  {matrice.moyennesParPeriode[pCode] || '—'}
+                                </Text>
+                              ))}
+                            </View>
+                          )}
                         </View>
-                      ))}
-                    </View>
-                  )}
+                      );
+                    }
+
+                    return (
+                      <View style={styles.tableBox}>
+                        <View style={styles.tableHeader}>
+                          <Text style={styles.tableHeaderTxt}>Matière</Text>
+                          <Text style={styles.tableHeaderTxt}>Note</Text>
+                        </View>
+                        {resultatDebloque.matieresNotes.map((mn, i) => (
+                          <View
+                            key={`${mn.matiere}-${i}`}
+                            style={[styles.tableRow, i % 2 === 1 && styles.tableRowAlt]}
+                          >
+                            <Text style={styles.tableCellMat}>{mn.matiere}</Text>
+                            <Text style={styles.tableCellNote}>{mn.note}</Text>
+                          </View>
+                        ))}
+                      </View>
+                    );
+                  })()}
                 </View>
 
                 <TouchableOpacity

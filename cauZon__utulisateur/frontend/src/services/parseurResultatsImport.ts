@@ -29,7 +29,11 @@
 import { Platform } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
 import { normaliserSegmentCle } from './serviceResultatsExamens';
-import { detecterFormatDepuisExcel } from './detecteurFormatResultats';
+import {
+  analyserEnteteMoyennePeriodique,
+  detecterFormatDepuisExcel,
+  extraireMatieresDistinctesEtMoyennesPeriodiques,
+} from './detecteurFormatResultats';
 import type {
   ConfigStatutImport,
   DetectionFormatResultat,
@@ -226,12 +230,31 @@ const ALIAS_NOM_PRENOMS = new Set([
 
 const ALIAS_NOM = new Set(['nom', 'noms', 'nom_famille', 'nom_de_famille']);
 const ALIAS_PRENOMS = new Set(['prenoms', 'prenom']);
+const ALIAS_MOYENNE_PRIORITAIRE = new Set([
+  'moy_gen_annuelle',
+  'moyenne_generale_annuelle',
+  'moy_generale_annuelle',
+  'moyenne_annuelle',
+  'moy_annuelle',
+  'moyenne_gen_annuelle',
+  'moyenne_finale',
+  'moy_finale',
+]);
+
 const ALIAS_MOYENNE = new Set([
   'moyenne',
   'moy',
+  'moy_gen',
+  'moyenne_gen',
   'moyenne_generale',
   'moy_generale',
   'moyenne_finale',
+  'moy_finale',
+  'moy_gen_annuelle',
+  'moyenne_generale_annuelle',
+  'moy_generale_annuelle',
+  'moyenne_annuelle',
+  'moy_annuelle',
   'note_generale',
   'score',
   'total',
@@ -466,6 +489,7 @@ function analyserEntetesLigne(row: any[]) {
     else if (idxNomPrenoms === -1 && ALIAS_NOM_PRENOMS.has(h)) idxNomPrenoms = idx;
     else if (idxNom === -1 && ALIAS_NOM.has(h)) idxNom = idx;
     else if (idxPrenoms === -1 && ALIAS_PRENOMS.has(h)) idxPrenoms = idx;
+    else if (ALIAS_MOYENNE_PRIORITAIRE.has(h)) idxMoyenne = idx;
     else if (idxMoyenne === -1 && ALIAS_MOYENNE.has(h)) idxMoyenne = idx;
     else if (idxStatut === -1 && ALIAS_STATUT.has(h)) idxStatut = idx;
     else if (idxPhoto === -1 && ALIAS_PHOTO.has(h)) idxPhoto = idx;
@@ -768,6 +792,8 @@ function calculerMoyenneDepuisItems(items: MatiereNoteItem[]): number | null {
   let sum = 0;
   let count = 0;
   for (const it of items) {
+    // Exclure les moyennes périodiques (MOY_GEN_T1..T3) pour ne pas fausser le calcul
+    if (analyserEnteteMoyennePeriodique(it.matiere).isPeriodicAvg) continue;
     const v = extraireValeurNumeriqueNote(it.note);
     if (v !== null) {
       sum += v;
@@ -785,6 +811,8 @@ function calculerMoyenneColonnesDirectes(
   let sum = 0;
   let count = 0;
   for (const sc of subjectCols) {
+    // Exclure les moyennes périodiques (MOY_GEN_T1..T3) pour ne pas fausser le calcul
+    if (analyserEnteteMoyennePeriodique(sc.label).isPeriodicAvg) continue;
     const v = extraireValeurNumeriqueNote(row[sc.idx]);
     if (v !== null) {
       sum += v;
@@ -1359,6 +1387,8 @@ export async function analyserFichierResultats(params: {
       matieresDetecteesNoms = Array.from(pairedSubjectsSet);
     }
 
+    const { matieresDistinctes } = extraireMatieresDistinctesEtMoyennesPeriodiques(matieresDetecteesNoms);
+
     const statutsColonneComplet =
       feuille.idxStatut !== -1
         ? Array.from(
@@ -1394,8 +1424,8 @@ export async function analyserFichierResultats(params: {
       erreurs,
       entetesDetectes: feuille.headerRow.filter(Boolean),
       colonnesDetectees,
-      matieresDetecteesCount: matieresDetecteesNoms.length,
-      matieresDetecteesNoms,
+      matieresDetecteesCount: matieresDistinctes.length > 0 ? matieresDistinctes.length : matieresDetecteesNoms.length,
+      matieresDetecteesNoms: matieresDistinctes.length > 0 ? matieresDistinctes : matieresDetecteesNoms,
       sourceMatieresNotes,
       besoinComplementMatieresNotes: false,
       colonnesIgnoreesModeSimple: false,

@@ -11,6 +11,7 @@
 
 import { Platform } from 'react-native';
 import { enregistrerPdfDansAppareilPlateforme } from '../platform/fileTransfer';
+import { structurerMatieresEnMatricePeriodique } from './detecteurFormatResultats';
 import type { ResultatExamenDebloque } from '../types/resultatsExamens';
 
 async function chargerPdfLib(): Promise<{ PDFDocument: any; StandardFonts: any; rgb: any }> {
@@ -347,94 +348,257 @@ export async function genererPdfResultatUnePage(
       : [];
 
   if (rows.length > 0) {
-    page.drawText('DETAIL DES MATIERES ET NOTES', {
-      x: margin,
-      y: cursorY - 12,
-      size: 10,
-      font: fontBold,
-      color: bordeaux,
-    });
-    cursorY -= 22;
+    const matrice = structurerMatieresEnMatricePeriodique(rows);
 
-    const availableH = Math.max(90, cursorY - footerReserve);
-    const headerRowH = 24;
-    const bodyAvailH = Math.max(40, availableH - headerRowH);
+    if (matrice) {
+      // Rendu matriciel compact 1 ligne par matière (ex. Matière | T1 | T2 | T3) + ligne Moyenne périodique
+      page.drawText('DETAIL DES MATIERES ET NOTES PAR PERIODE', {
+        x: margin,
+        y: cursorY - 12,
+        size: 10,
+        font: fontBold,
+        color: bordeaux,
+      });
+      cursorY -= 22;
 
-    // Si beaucoup de matières (> 18), basculer automatiquement sur 2 colonnes côte à côte pour rester lisible sur 1 page
-    const useTwoCols = rows.length > 18;
-    const rowsPerCol = useTwoCols ? Math.ceil(rows.length / 2) : rows.length;
-    const rowH = Math.max(15, Math.min(24, Math.floor(bodyAvailH / Math.max(1, rowsPerCol))));
-    const fontSize = rowH >= 20 ? 9.5 : rowH >= 17 ? 8.5 : 7.5;
+      const hasPeriodicAvgs = Object.keys(matrice.moyennesParPeriode).length > 0;
+      const totalMatrixRows =
+        matrice.lignesMatieres.length + (hasPeriodicAvgs ? 1 : 0) + matrice.autresLignes.length;
 
-    const drawTableColumn = (
-      colRows: typeof rows,
-      xStart: number,
-      colW: number
-    ) => {
-      const noteColW = Math.min(92, Math.max(64, colW * 0.28));
-      const matColW = colW - noteColW;
+      const availableH = Math.max(90, cursorY - footerReserve);
+      const headerRowH = 23;
+      const bodyAvailH = Math.max(40, availableH - headerRowH);
+      const rowH = Math.max(13, Math.min(23, Math.floor(bodyAvailH / Math.max(1, totalMatrixRows))));
+      const fontSize = rowH >= 19 ? 9.2 : rowH >= 16 ? 8.2 : 7.4;
 
-      // En-tête de colonne
+      const pCount = matrice.periodCodes.length;
+      const periodColW = Math.min(68, Math.max(44, Math.floor((contentW * 0.44) / Math.max(1, pCount))));
+      const matColW = contentW - periodColW * pCount;
+
+      // En-tête matriciel
       page.drawRectangle({
-        x: xStart,
+        x: margin,
         y: cursorY - headerRowH,
-        width: colW,
+        width: contentW,
         height: headerRowH,
         color: bordeaux,
       });
       page.drawText('Matiere', {
-        x: xStart + 10,
-        y: cursorY - 16,
+        x: margin + 10,
+        y: cursorY - 15,
         size: 9,
         font: fontBold,
         color: creme,
       });
-      page.drawText('Note', {
-        x: xStart + matColW + 10,
-        y: cursorY - 16,
-        size: 9,
-        font: fontBold,
-        color: creme,
+      matrice.periodCodes.forEach((pCode, pIdx) => {
+        const colX = margin + matColW + pIdx * periodColW;
+        const lbl = nettoyerTextePdf(pCode);
+        const wLbl = fontBold.widthOfTextAtSize(lbl, 9);
+        page.drawText(lbl, {
+          x: colX + Math.max(4, (periodColW - wLbl) / 2),
+          y: cursorY - 15,
+          size: 9,
+          font: fontBold,
+          color: creme,
+        });
       });
 
       let rowY = cursorY - headerRowH;
-      colRows.forEach((item, idx) => {
+
+      // 1 ligne par matière distincte
+      matrice.lignesMatieres.forEach((ligne, idx) => {
         rowY -= rowH;
         if (rowY < footerReserve) return;
         page.drawRectangle({
-          x: xStart,
+          x: margin,
           y: rowY,
-          width: colW,
+          width: contentW,
           height: rowH,
           color: idx % 2 === 0 ? blanc : creme,
           borderColor: cremeBord,
           borderWidth: 0.5,
         });
-        const textY = rowY + Math.max(4, (rowH - fontSize) / 2);
-        page.drawText(tronquerTexteLargeur(item.matiere, fontRegular, fontSize, matColW - 14), {
-          x: xStart + 10,
+        const textY = rowY + Math.max(3, (rowH - fontSize) / 2);
+        page.drawText(tronquerTexteLargeur(ligne.matiere, fontRegular, fontSize, matColW - 14), {
+          x: margin + 10,
           y: textY,
           size: fontSize,
           font: fontRegular,
           color: bordeauxDeep,
         });
-        page.drawText(tronquerTexteLargeur(item.note, fontBold, fontSize, noteColW - 14), {
-          x: xStart + matColW + 10,
+        matrice.periodCodes.forEach((pCode, pIdx) => {
+          const val = ligne.notesParPeriode[pCode] || '-';
+          const txt = tronquerTexteLargeur(val, fontBold, fontSize, periodColW - 8);
+          const wVal = fontBold.widthOfTextAtSize(txt, fontSize);
+          const colX = margin + matColW + pIdx * periodColW;
+          page.drawText(txt, {
+            x: colX + Math.max(4, (periodColW - wVal) / 2),
+            y: textY,
+            size: fontSize,
+            font: fontBold,
+            color: val === '-' ? grisTexte : bordeaux,
+          });
+        });
+      });
+
+      // Lignes éventuelles hors motif périodique (jamais perdues)
+      matrice.autresLignes.forEach((extra, idx) => {
+        rowY -= rowH;
+        if (rowY < footerReserve) return;
+        page.drawRectangle({
+          x: margin,
+          y: rowY,
+          width: contentW,
+          height: rowH,
+          color: (matrice.lignesMatieres.length + idx) % 2 === 0 ? blanc : creme,
+          borderColor: cremeBord,
+          borderWidth: 0.5,
+        });
+        const textY = rowY + Math.max(3, (rowH - fontSize) / 2);
+        page.drawText(tronquerTexteLargeur(extra.matiere, fontRegular, fontSize, matColW - 14), {
+          x: margin + 10,
+          y: textY,
+          size: fontSize,
+          font: fontRegular,
+          color: bordeauxDeep,
+        });
+        const valTxt = tronquerTexteLargeur(extra.note, fontBold, fontSize, periodColW * pCount - 12);
+        page.drawText(valTxt, {
+          x: margin + matColW + 10,
           y: textY,
           size: fontSize,
           font: fontBold,
           color: bordeaux,
         });
       });
-    };
 
-    if (useTwoCols) {
-      const gap = 14;
-      const halfW = (contentW - gap) / 2;
-      drawTableColumn(rows.slice(0, rowsPerCol), margin, halfW);
-      drawTableColumn(rows.slice(rowsPerCol), margin + halfW + gap, halfW);
+      // Ligne récapitulative dédiée aux moyennes périodiques (MOY_GEN_T1..T3)
+      if (hasPeriodicAvgs) {
+        rowY -= rowH;
+        if (rowY >= footerReserve) {
+          page.drawRectangle({
+            x: margin,
+            y: rowY,
+            width: contentW,
+            height: rowH,
+            color: creme,
+            borderColor: bordeaux,
+            borderWidth: 0.9,
+          });
+          const textY = rowY + Math.max(3, (rowH - fontSize) / 2);
+          page.drawText('Moyenne par periode', {
+            x: margin + 10,
+            y: textY,
+            size: fontSize,
+            font: fontBold,
+            color: bordeaux,
+          });
+          matrice.periodCodes.forEach((pCode, pIdx) => {
+            const val = matrice.moyennesParPeriode[pCode] || '-';
+            const txt = tronquerTexteLargeur(val, fontBold, fontSize, periodColW - 8);
+            const wVal = fontBold.widthOfTextAtSize(txt, fontSize);
+            const colX = margin + matColW + pIdx * periodColW;
+            page.drawText(txt, {
+              x: colX + Math.max(4, (periodColW - wVal) / 2),
+              y: textY,
+              size: fontSize,
+              font: fontBold,
+              color: bordeauxDeep,
+            });
+          });
+        }
+      }
     } else {
-      drawTableColumn(rows, margin, contentW);
+      // Rendu classique 100 % rétrocompatible (1 période ou liste standard Matière | Note)
+      page.drawText('DETAIL DES MATIERES ET NOTES', {
+        x: margin,
+        y: cursorY - 12,
+        size: 10,
+        font: fontBold,
+        color: bordeaux,
+      });
+      cursorY -= 22;
+
+      const availableH = Math.max(90, cursorY - footerReserve);
+      const headerRowH = 24;
+      const bodyAvailH = Math.max(40, availableH - headerRowH);
+
+      // Si beaucoup de matières (> 18), basculer automatiquement sur 2 colonnes côte à côte pour rester lisible sur 1 page
+      const useTwoCols = rows.length > 18;
+      const rowsPerCol = useTwoCols ? Math.ceil(rows.length / 2) : rows.length;
+      const rowH = Math.max(15, Math.min(24, Math.floor(bodyAvailH / Math.max(1, rowsPerCol))));
+      const fontSize = rowH >= 20 ? 9.5 : rowH >= 17 ? 8.5 : 7.5;
+
+      const drawTableColumn = (
+        colRows: typeof rows,
+        xStart: number,
+        colW: number
+      ) => {
+        const noteColW = Math.min(92, Math.max(64, colW * 0.28));
+        const matColW = colW - noteColW;
+
+        // En-tête de colonne
+        page.drawRectangle({
+          x: xStart,
+          y: cursorY - headerRowH,
+          width: colW,
+          height: headerRowH,
+          color: bordeaux,
+        });
+        page.drawText('Matiere', {
+          x: xStart + 10,
+          y: cursorY - 16,
+          size: 9,
+          font: fontBold,
+          color: creme,
+        });
+        page.drawText('Note', {
+          x: xStart + matColW + 10,
+          y: cursorY - 16,
+          size: 9,
+          font: fontBold,
+          color: creme,
+        });
+
+        let rowY = cursorY - headerRowH;
+        colRows.forEach((item, idx) => {
+          rowY -= rowH;
+          if (rowY < footerReserve) return;
+          page.drawRectangle({
+            x: xStart,
+            y: rowY,
+            width: colW,
+            height: rowH,
+            color: idx % 2 === 0 ? blanc : creme,
+            borderColor: cremeBord,
+            borderWidth: 0.5,
+          });
+          const textY = rowY + Math.max(4, (rowH - fontSize) / 2);
+          page.drawText(tronquerTexteLargeur(item.matiere, fontRegular, fontSize, matColW - 14), {
+            x: xStart + 10,
+            y: textY,
+            size: fontSize,
+            font: fontRegular,
+            color: bordeauxDeep,
+          });
+          page.drawText(tronquerTexteLargeur(item.note, fontBold, fontSize, noteColW - 14), {
+            x: xStart + matColW + 10,
+            y: textY,
+            size: fontSize,
+            font: fontBold,
+            color: bordeaux,
+          });
+        });
+      };
+
+      if (useTwoCols) {
+        const gap = 14;
+        const halfW = (contentW - gap) / 2;
+        drawTableColumn(rows.slice(0, rowsPerCol), margin, halfW);
+        drawTableColumn(rows.slice(rowsPerCol), margin + halfW + gap, halfW);
+      } else {
+        drawTableColumn(rows, margin, contentW);
+      }
     }
   } else if (!hasSummary) {
     // Message sobre si seul le couple Matricule + Nom est renseigné
