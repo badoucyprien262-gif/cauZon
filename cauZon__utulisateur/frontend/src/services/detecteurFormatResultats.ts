@@ -48,8 +48,100 @@ function normaliserTexteAnalyse(raw: string): string {
     .trim()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[_]+/g, ' ')
+    .replace(/[_\-/.()[\],:;]+/g, ' ')
+    .replace(/\s+/g, ' ')
     .toLowerCase();
+}
+
+/**
+ * Chaîne de canonisation humaine exécutée AVANT toute détection de période
+ * et toute déduplication de matières :
+ *   - Normalise accents, casse, séparateurs (_, -, /, .) et collages lettres/chiffres (t1 -> t 1, s2 -> s 2).
+ *   - Canonise les formes humaines courantes :
+ *       * Trimestres : "trimestre 1", "1er trimestre", "premier trimestre", "1ere trim", "trim 1", "tr 1", "t 1", "t1" -> t1 (idem t2, t3)
+ *       * Semestres  : "semestre 1", "1er semestre", "premier semestre", "sem 1", "s 1", "s1" -> s1 (idem s2..s6)
+ *       * Sessions / synthèses : "1ere session", "session 1", "rattrapage", "session 2", "annuel", "bilan annuel"
+ */
+export function canoniserTextePeriodeHumain(raw: string): string {
+  let txt = normaliserTexteAnalyse(raw);
+  if (!txt) return '';
+
+  // Séparer lettres/chiffres collés pour les marqueurs périodiques (ex. t1 -> t 1, s2 -> s 2, trim1 -> trim 1)
+  txt = txt.replace(/\b(trimestre|trim|tr|t|semestre|sem|s|session|m|j)(\d+)\b/g, '$1 $2');
+
+  // Trimestres (T1, T2, T3)
+  txt = txt.replace(
+    /\b(?:(?:1\s*(?:er|ere|re)?|premier|premiere)\s+(?:trimestre|trim|tr)|(?:trimestre|trim|tr|t)\s+1)\b/g,
+    't1'
+  );
+  txt = txt.replace(
+    /\b(?:(?:2\s*(?:e|eme|nd|nde)?|deuxieme|second|seconde)\s+(?:trimestre|trim|tr)|(?:trimestre|trim|tr|t)\s+2)\b/g,
+    't2'
+  );
+  txt = txt.replace(
+    /\b(?:(?:3\s*(?:e|eme)?|troisieme)\s+(?:trimestre|trim|tr)|(?:trimestre|trim|tr|t)\s+3)\b/g,
+    't3'
+  );
+
+  // Semestres (S1..S6)
+  txt = txt.replace(
+    /\b(?:(?:1\s*(?:er|ere|re)?|premier|premiere)\s+(?:semestre|sem)|(?:semestre|sem|s)\s+1)\b/g,
+    's1'
+  );
+  txt = txt.replace(
+    /\b(?:(?:2\s*(?:e|eme|nd|nde)?|deuxieme|second|seconde)\s+(?:semestre|sem)|(?:semestre|sem|s)\s+2)\b/g,
+    's2'
+  );
+  txt = txt.replace(
+    /\b(?:(?:3\s*(?:e|eme)?|troisieme)\s+(?:semestre|sem)|(?:semestre|sem|s)\s+3)\b/g,
+    's3'
+  );
+  txt = txt.replace(
+    /\b(?:(?:4\s*(?:e|eme)?|quatrieme)\s+(?:semestre|sem)|(?:semestre|sem|s)\s+4)\b/g,
+    's4'
+  );
+  txt = txt.replace(
+    /\b(?:(?:5\s*(?:e|eme)?|cinquieme)\s+(?:semestre|sem)|(?:semestre|sem|s)\s+5)\b/g,
+    's5'
+  );
+  txt = txt.replace(
+    /\b(?:(?:6\s*(?:e|eme)?|sixieme)\s+(?:semestre|sem)|(?:semestre|sem|s)\s+6)\b/g,
+    's6'
+  );
+
+  // Sessions (Session 1 / Normale, Session 2 / Rattrapage)
+  txt = txt.replace(
+    /\b(?:(?:1\s*(?:er|ere|re)?|premiere?)\s+session|session\s+normale|session\s+1)\b/g,
+    'session 1'
+  );
+  txt = txt.replace(
+    /\b(?:(?:2\s*(?:e|eme|nde)?|deuxieme|seconde?)\s+session|session\s+(?:de\s+)?rattrapage|session\s+2|\brattrapage\b)\b/g,
+    'session 2'
+  );
+
+  return txt.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Extrait un code de période canonique depuis un libellé court (en-tête groupé ou nom d'onglet),
+ * ex. "Premier trimestre" -> "T1", "2ème Semestre" -> "S2", "Session de rattrapage" -> "SESSION 2",
+ * "Bilan annuel" -> "ANNUEL". Retourne null si aucun marqueur clair n'est présent.
+ */
+export function extraireCodePeriodeDepuisLibelleGroupe(raw: string): string | null {
+  const canon = canoniserTextePeriodeHumain(raw);
+  if (!canon) return null;
+
+  const tMatch = canon.match(/\b(t[1-3])\b/);
+  if (tMatch) return tMatch[1].toUpperCase();
+
+  const sMatch = canon.match(/\b(s[1-6])\b/);
+  if (sMatch) return sMatch[1].toUpperCase();
+
+  if (/\bsession 1\b/.test(canon)) return 'SESSION 1';
+  if (/\bsession 2\b/.test(canon)) return 'SESSION 2';
+  if (/\b(?:annuel|annuelle|bilan annuel|moyenne generale annuelle)\b/.test(canon)) return 'ANNUEL';
+
+  return null;
 }
 
 export interface MatricePeriodiqueResultat {
@@ -63,25 +155,20 @@ export interface MatricePeriodiqueResultat {
 }
 
 const REGEX_MOYENNE_PERIODIQUE =
-  /^(?:moy(?:enne)?)(?:\s+(?:gen(?:erale)?|trim(?:estrielle)?|sem(?:estrielle)?))?\s+(?:(t[1-3])|(s[1-6])|trim(?:estre)?\s*([1-3])|sem(?:estre)?\s*([1-6])|session\s*([12]))$/i;
+  /^(?:moy(?:enne)?)(?:\s+(?:gen(?:erale)?|trim(?:estrielle)?|sem(?:estrielle)?))?\s+(?:(t[1-3])|(s[1-6])|session\s+([12]))$/i;
 
 const REGEX_MOYENNE_ANNUELLE =
-  /^(?:moy(?:enne)?)(?:\s+gen(?:erale)?)?\s+(?:annuel(?:le)?|finale?|generale?)$/i;
+  /^(?:moy(?:enne)?)(?:\s+(?:gen(?:erale)?))?\s+(?:annuel(?:le)?|finale?|generale?)|bilan\s+annuel$/i;
 
-const REGEX_SUFFIXE_PERIODE_MATIERE =
-  /^(.*?)(?:[\s_-]+|\s*\(\s*)(?:(t[1-3])|(s[1-6])|trim(?:estre)?[\s_-]*([1-3])|sem(?:estre)?[\s_-]*([1-6]))\s*\)?$/i;
+const REGEX_SUFFIXE_PERIODE_CANONIQUE = /^(.*?)\s+(?:(t[1-3])|(s[1-6])|session\s+([12]))$/i;
 
 function extraireCodePeriodeMatch(
   tCode?: string,
   sCode?: string,
-  trimNum?: string,
-  semNum?: string,
   sessNum?: string
 ): string | null {
   if (tCode) return tCode.toUpperCase();
   if (sCode) return sCode.toUpperCase();
-  if (trimNum) return `T${trimNum}`;
-  if (semNum) return `S${semNum}`;
   if (sessNum) return `SESSION ${sessNum}`;
   return null;
 }
@@ -93,65 +180,131 @@ function nettoyerLibelleMatiereAffiche(raw: string): string {
     .trim();
 }
 
+function formaterNomMatiereDepuisCanon(canonBase: string): string {
+  const clean = String(canonBase || '').trim();
+  if (!clean) return '';
+  if (clean.length <= 4) return clean.toUpperCase();
+  return clean
+    .split(' ')
+    .map((mot) => (mot.length <= 2 ? mot : mot.charAt(0).toUpperCase() + mot.slice(1)))
+    .join(' ');
+}
+
 /**
- * Identifie une colonne de moyenne périodique (ex. MOY_GEN_T1, MOY_T2, Moyenne S1)
- * pour l'isoler des matières réelles tout en conservant sa valeur pour le tableau récapitulatif.
+ * Identifie une colonne de moyenne périodique ou annuelle après canonisation humaine
+ * (ex. "Moyenne Premier Trimestre", "MOY_GEN_T1", "Moyenne Générale Annuelle").
  */
 export function analyserEnteteMoyennePeriodique(raw: string): {
   isPeriodicAvg: boolean;
   isAnnualAvg: boolean;
   periodCode: string | null;
 } {
-  const norm = normaliserTexteAnalyse(raw).replace(/\s+/g, ' ').trim();
-  if (!norm) return { isPeriodicAvg: false, isAnnualAvg: false, periodCode: null };
-  if (REGEX_MOYENNE_ANNUELLE.test(norm)) {
+  const canon = canoniserTextePeriodeHumain(raw);
+  if (!canon) return { isPeriodicAvg: false, isAnnualAvg: false, periodCode: null };
+  if (REGEX_MOYENNE_ANNUELLE.test(canon)) {
     return { isPeriodicAvg: false, isAnnualAvg: true, periodCode: null };
   }
-  const m = norm.match(REGEX_MOYENNE_PERIODIQUE);
+  const m = canon.match(REGEX_MOYENNE_PERIODIQUE);
   if (!m) return { isPeriodicAvg: false, isAnnualAvg: false, periodCode: null };
   return {
     isPeriodicAvg: true,
     isAnnualAvg: false,
-    periodCode: extraireCodePeriodeMatch(m[1], m[2], m[3], m[4], m[5]),
+    periodCode: extraireCodePeriodeMatch(m[1], m[2], m[3]),
   };
 }
 
 /**
- * Sépare la matière racine et le suffixe de période (ex. "MATHS_T1" -> { matiereBase: "MATHS", periodCode: "T1" }).
+ * Sépare la matière racine et le code de période canonique après canonisation humaine :
+ *   - "Maths Premier Trimestre" -> { matiereBase: "Maths", periodCode: "T1" }
+ *   - "Maths Deuxième Trimestre" -> { matiereBase: "Maths", periodCode: "T2" }
+ *   - "HISTOIRE_GEO_T3" -> { matiereBase: "Histoire Geo", periodCode: "T3" }
  */
 export function extraireRacineMatiereEtPeriode(raw: string): {
   matiereBase: string;
   periodCode: string | null;
 } {
   const clean = String(raw || '').trim();
-  const normForMatch = clean
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .trim();
-  const m = normForMatch.match(REGEX_SUFFIXE_PERIODE_MATIERE);
+  const canon = canoniserTextePeriodeHumain(clean);
+  if (!canon) return { matiereBase: '', periodCode: null };
+
+  const m = canon.match(REGEX_SUFFIXE_PERIODE_CANONIQUE);
   if (!m) {
     return { matiereBase: nettoyerLibelleMatiereAffiche(clean), periodCode: null };
   }
-  const periodCode = extraireCodePeriodeMatch(m[2], m[3], m[4], m[5]);
-  const rawBaseLen = (m[1] || '').trim().length;
-  if (!periodCode || rawBaseLen < 2) {
+
+  const periodCode = extraireCodePeriodeMatch(m[2], m[3], m[4]);
+  const canonBase = (m[1] || '').trim();
+  if (!periodCode || canonBase.length < 2) {
     return { matiereBase: nettoyerLibelleMatiereAffiche(clean), periodCode: null };
   }
-  // Conserver les accents d'origine en retirant le suffixe en fin de chaîne
-  const suffixMatchOriginal = clean.match(
-    /(?:[\s_-]+|\s*\(\s*)(?:t[1-3]|s[1-6]|trim(?:estre)?[\s_-]*[1-3]|sem(?:estre)?[\s_-]*[1-6])\s*\)?$/i
+
+  // Conserver les accents d'origine lorsqu'un suffixe simple (_T1, Trimestre 1, Premier trimestre…) est en fin de libellé
+  const suffixOriginal = clean.match(
+    /(?:[\s_\-/.]+|\s*\(\s*)(?:(?:1\s*(?:er|ère|ere|re)?|2\s*(?:e|ème|eme|nd|nde)?|3\s*(?:e|ème|eme)?|4\s*(?:e|ème|eme)?|5\s*(?:e|ème|eme)?|6\s*(?:e|ème|eme)?|premi(?:er|ère|ere)|deuxi(?:ème|eme)|seconde?|troisi(?:ème|eme)|quatri(?:ème|eme)|cinqui(?:ème|eme)|sixi(?:ème|eme))\s+(?:trimestre|trim\.?|tr\.?|semestre|sem\.?|session)|(?:trimestre|trim\.?|tr\.?|t|semestre|sem\.?|s|session)[\s_\-/.]*[1-6]|session\s+(?:normale|(?:de\s+)?rattrapage)|rattrapage)\s*\)?$/i
   );
-  const baseOriginal = suffixMatchOriginal
-    ? clean.slice(0, clean.length - suffixMatchOriginal[0].length)
-    : m[1];
+  const baseOriginal = suffixOriginal
+    ? nettoyerLibelleMatiereAffiche(clean.slice(0, clean.length - suffixOriginal[0].length))
+    : formaterNomMatiereDepuisCanon(canonBase);
+
   return {
-    matiereBase: nettoyerLibelleMatiereAffiche(baseOriginal),
+    matiereBase: baseOriginal.length >= 2 ? baseOriginal : formaterNomMatiereDepuisCanon(canonBase),
     periodCode,
   };
 }
 
 /**
- * Déduplique une liste de colonnes de notes en matières distinctes (ex. MATHS_T1/T2/T3 -> MATHS)
+ * Détecte les conflits / doublons de colonnes après canonisation humaine
+ * (ex. "Maths Trimestre 1" et "Maths (T1)" pointent tous deux vers Maths · T1)
+ * afin d'avertir explicitement le posteur au lieu d'écraser silencieusement une note.
+ */
+export function detecterConflitsColonnesNormalisees(rawHeaders: string[]): string[] {
+  const byCanonicalSlot = new Map<string, { label: string; sources: string[] }>();
+
+  for (const h of rawHeaders || []) {
+    const clean = String(h || '').trim();
+    if (!clean) continue;
+
+    const avgInfo = analyserEnteteMoyennePeriodique(clean);
+    if (avgInfo.isAnnualAvg) {
+      const slot = 'moy_annuelle';
+      const cur = byCanonicalSlot.get(slot);
+      if (cur) cur.sources.push(clean);
+      else byCanonicalSlot.set(slot, { label: 'Moyenne annuelle', sources: [clean] });
+      continue;
+    }
+    if (avgInfo.isPeriodicAvg && avgInfo.periodCode) {
+      const slot = `moy::${avgInfo.periodCode}`;
+      const cur = byCanonicalSlot.get(slot);
+      if (cur) cur.sources.push(clean);
+      else byCanonicalSlot.set(slot, { label: `Moyenne (${avgInfo.periodCode})`, sources: [clean] });
+      continue;
+    }
+
+    const { matiereBase, periodCode } = extraireRacineMatiereEtPeriode(clean);
+    const keyBase = normaliserTexteAnalyse(matiereBase);
+    if (!keyBase) continue;
+    const slot = periodCode ? `sub::${keyBase}::${periodCode}` : `sub::${keyBase}`;
+    const label = periodCode ? `${matiereBase} (${periodCode})` : matiereBase;
+    const cur = byCanonicalSlot.get(slot);
+    if (cur) cur.sources.push(clean);
+    else byCanonicalSlot.set(slot, { label, sources: [clean] });
+  }
+
+  const warnings: string[] = [];
+  for (const entry of byCanonicalSlot.values()) {
+    if (entry.sources.length >= 2) {
+      const liste = entry.sources.map((s) => `« ${s} »`).join(' et ');
+      warnings.push(
+        `Doublon détecté après normalisation : ${liste} correspondent tous deux à ${entry.label}. Vérifiez votre fichier pour éviter un conflit de notes.`
+      );
+    }
+  }
+  return warnings;
+}
+
+/**
+ * Déduplique une liste de colonnes de notes en matières distinctes après canonisation humaine
+ * (ex. "Maths Premier Trimestre" + "Maths Deuxième Trimestre" -> 1 matière "Maths")
  * tout en isolant les moyennes périodiques (MOY_GEN_T1..T3).
  */
 export function extraireMatieresDistinctesEtMoyennesPeriodiques(rawHeaders: string[]): {
@@ -173,17 +326,17 @@ export function extraireMatieresDistinctesEtMoyennesPeriodiques(rawHeaders: stri
       continue;
     }
 
-    const normSimple = normaliserTexteAnalyse(clean).replace(/\s+/g, ' ').trim();
+    const canonSimple = canoniserTextePeriodeHumain(clean);
     if (
-      /^(t[1-3]|s[1-6]|m(?:[1-9]|1[0-2])|j(?:[1-9]|[12]\d|3[01])|trim(?:estre)?\s*[1-3]|sem(?:estre)?\s*[1-6]|session\s*[12]?|annuel)$/.test(
-        normSimple
+      /^(t[1-3]|s[1-6]|m\s*(?:[1-9]|1[0-2])|j\s*(?:[1-9]|[12]\d|3[01])|session\s*[12]?|annuel(?:le)?|trimestre|semestre)$/.test(
+        canonSimple
       )
     ) {
       continue;
     }
 
     const { matiereBase } = extraireRacineMatiereEtPeriode(clean);
-    const key = normaliserTexteAnalyse(matiereBase).replace(/\s+/g, ' ').trim();
+    const key = normaliserTexteAnalyse(matiereBase);
     if (!key || seenKey.has(key)) continue;
     seenKey.add(key);
     matieresDistinctes.push(matiereBase);
@@ -197,10 +350,10 @@ export function extraireMatieresDistinctesEtMoyennesPeriodiques(rawHeaders: stri
 }
 
 /**
- * Regroupe automatiquement des entrées `matieresNotes` suffixées (_T1/_T2/_T3 ou _S1.._S6)
- * en tableau matriciel compact 1 ligne par matière (`Matière | T1 | T2 | T3`),
- * avec ligne récapitulative dédiée pour `MOY_GEN_T1..T3`.
- * Retourne `null` si le lot n'est pas multi-périodes (repli 100 % rétrocompatible).
+ * Regroupe automatiquement des entrées `matieresNotes` multi-périodes en tableau matriciel
+ * compact 1 ligne par matière (`Matière | T1 | T2 | T3`), avec ligne récapitulative dédiée
+ * pour les moyennes périodiques. En cas de doublon sur un même couple (matière, période),
+ * ne remplace jamais silencieusement : conserve la première note et reporte le doublon dans `autresLignes`.
  */
 export function structurerMatieresEnMatricePeriodique(
   items: Array<{ matiere: string; note: string }>
@@ -221,7 +374,11 @@ export function structurerMatieresEnMatricePeriodique(
     const avgInfo = analyserEnteteMoyennePeriodique(rawMat);
     if (avgInfo.isPeriodicAvg && avgInfo.periodCode) {
       periodSet.add(avgInfo.periodCode);
-      moyennesParPeriode[avgInfo.periodCode] = rawNote;
+      if (moyennesParPeriode[avgInfo.periodCode] && moyennesParPeriode[avgInfo.periodCode] !== rawNote) {
+        autresLignes.push({ matiere: nettoyerLibelleMatiereAffiche(rawMat), note: rawNote });
+      } else {
+        moyennesParPeriode[avgInfo.periodCode] = rawNote;
+      }
       continue;
     }
 
@@ -229,10 +386,15 @@ export function structurerMatieresEnMatricePeriodique(
     if (periodCode && matiereBase.length >= 2) {
       periodSet.add(periodCode);
       periodicSubjectCells += 1;
-      const key = normaliserTexteAnalyse(matiereBase).replace(/\s+/g, ' ').trim();
+      const key = normaliserTexteAnalyse(matiereBase);
       const existing = matieresMap.get(key);
       if (existing) {
-        existing.notesParPeriode[periodCode] = rawNote;
+        if (existing.notesParPeriode[periodCode] && existing.notesParPeriode[periodCode] !== rawNote) {
+          // Ne jamais écraser silencieusement une note en conflit
+          autresLignes.push({ matiere: nettoyerLibelleMatiereAffiche(rawMat), note: rawNote });
+        } else {
+          existing.notesParPeriode[periodCode] = rawNote;
+        }
       } else {
         matieresMap.set(key, {
           matiere: matiereBase,
@@ -248,8 +410,6 @@ export function structurerMatieresEnMatricePeriodique(
     a.localeCompare(b, 'fr', { numeric: true })
   );
 
-  // Activer la vue matricielle uniquement si au moins 2 périodes distinctes (ex. T1 & T2 ou T1/T2/T3)
-  // et au moins 2 cellules matière-période sont présentes
   if (periodCodes.length < 2 || periodicSubjectCells < 2 || matieresMap.size === 0) {
     return null;
   }
@@ -727,11 +887,15 @@ export function detecterFormatDepuisExcel(input: AnalyseExcelDetectionInput): De
   ).slice(0, 4);
 
   const corpusParts = [input.fileName || '', ...allSheets, ...(input.headers || [])];
-  const corpus = normaliserTexteAnalyse(corpusParts.join(' | '));
+  const corpus = canoniserTextePeriodeHumain(corpusParts.join(' | '));
   // Indice interne strictement réservé au parsing (jamais affiché en UI/PDF)
   const parsingGridHint = detecterIndiceGrilleInterne(corpus);
   const periodicite = detecterPeriodiciteDepuisCorpus(corpus);
   const officialHits = MOTS_CLES_OFFICIELS.filter((r) => r.test(corpus)).length;
+
+  // Détection explicite des conflits/doublons après normalisation humaine (ex. "Maths Trimestre 1" + "Maths (T1)")
+  const conflitsColonnes = detecterConflitsColonnesNormalisees(input.detectedSubjects || []);
+  warnings.push(...conflitsColonnes);
 
   let resultKind: TypeFormatResultat = 'exam_session';
   let formatCertainty: 'certain' | 'probable' = 'probable';
@@ -833,7 +997,7 @@ export async function detecterFormatDepuisImage(
     }
   }
 
-  const corpus = normaliserTexteAnalyse([fileName, ocrText].filter(Boolean).join(' | '));
+  const corpus = canoniserTextePeriodeHumain([fileName, ocrText].filter(Boolean).join(' | '));
   const parsingGridHint = detecterIndiceGrilleInterne(corpus);
   const periodicite = detecterPeriodiciteDepuisCorpus(corpus);
   const officialHits = MOTS_CLES_OFFICIELS.filter((r) => r.test(corpus)).length;

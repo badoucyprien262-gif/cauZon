@@ -819,7 +819,8 @@ export default function ModalePublicationResultats({
                     <Text style={styles.bold}>NOM ET PRENOMS</Text> (ordre libre).
                     {'\n'}• Colonnes facultatives : <Text style={styles.bold}>MOYENNE</Text>,{' '}
                     <Text style={styles.bold}>STATUT / DECISION</Text> et les colonnes de matières (ex. Maths, Français…).
-                    {'\n'}• Les classeurs multi-onglets (ex. Résultats, Matières, Photos) sont détectés automatiquement.
+                    {'\n'}• Vous pouvez écrire <Text style={styles.bold}>Trimestre 1</Text> ou <Text style={styles.bold}>T1</Text>,{' '}
+                    <Text style={styles.bold}>Semestre 1</Text> ou <Text style={styles.bold}>S1</Text> ; évitez simplement de fusionner des lignes au milieu des élèves.
                   </Text>
                 </View>
 

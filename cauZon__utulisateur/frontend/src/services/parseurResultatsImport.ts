@@ -31,8 +31,11 @@ import * as FileSystem from 'expo-file-system/legacy';
 import { normaliserSegmentCle } from './serviceResultatsExamens';
 import {
   analyserEnteteMoyennePeriodique,
+  detecterConflitsColonnesNormalisees,
   detecterFormatDepuisExcel,
+  extraireCodePeriodeDepuisLibelleGroupe,
   extraireMatieresDistinctesEtMoyennesPeriodiques,
+  extraireRacineMatiereEtPeriode,
 } from './detecteurFormatResultats';
 import type {
   ConfigStatutImport,
@@ -485,12 +488,15 @@ function analyserEntetesLigne(row: any[]) {
 
   normalizedHeaders.forEach((h, idx) => {
     if (!h) return;
+    const rawCell = headerRow[idx] || '';
+    const avgInfo = analyserEnteteMoyennePeriodique(rawCell);
+
     if (idxMatricule === -1 && ALIAS_MATRICULE.has(h)) idxMatricule = idx;
     else if (idxNomPrenoms === -1 && ALIAS_NOM_PRENOMS.has(h)) idxNomPrenoms = idx;
     else if (idxNom === -1 && ALIAS_NOM.has(h)) idxNom = idx;
     else if (idxPrenoms === -1 && ALIAS_PRENOMS.has(h)) idxPrenoms = idx;
-    else if (ALIAS_MOYENNE_PRIORITAIRE.has(h)) idxMoyenne = idx;
-    else if (idxMoyenne === -1 && ALIAS_MOYENNE.has(h)) idxMoyenne = idx;
+    else if (ALIAS_MOYENNE_PRIORITAIRE.has(h) || avgInfo.isAnnualAvg) idxMoyenne = idx;
+    else if (idxMoyenne === -1 && ALIAS_MOYENNE.has(h) && !avgInfo.isPeriodicAvg) idxMoyenne = idx;
     else if (idxStatut === -1 && ALIAS_STATUT.has(h)) idxStatut = idx;
     else if (idxPhoto === -1 && ALIAS_PHOTO.has(h)) idxPhoto = idx;
     else if (idxMatieres === -1 && ALIAS_MATIERES.has(h)) idxMatieres = idx;
@@ -514,6 +520,103 @@ function analyserEntetesLigne(row: any[]) {
   };
 }
 
+/**
+ * Propage les en-têtes groupés / cellules fusionnées situés strictement AU-DESSUS
+ * de `headerRowIdx` (ex. "1er Trimestre" au-dessus de "Maths", "Français", "Moyenne")
+ * comme contexte de période sans jamais inventer ni modifier de valeurs élèves.
+ */
+function propagerEntetesGroupesPourLigne(
+  sheet: any,
+  rawMatrix: any[][],
+  headerRowIdx: number,
+  baseHeaderRow: string[]
+): string[] {
+  if (headerRowIdx <= 0) return baseHeaderRow;
+
+  const colCount = Math.max(
+    baseHeaderRow.length,
+    ...rawMatrix.slice(0, headerRowIdx).map((r) => (r || []).length)
+  );
+  if (colCount === 0) return baseHeaderRow;
+
+  // Copier uniquement la bande d'en-têtes groupés (lignes 0 .. headerRowIdx - 1)
+  const groupBand: string[][] = [];
+  for (let r = 0; r < headerRowIdx; r++) {
+    const src = rawMatrix[r] || [];
+    const copy = new Array<string>(colCount).fill('');
+    for (let c = 0; c < colCount; c++) {
+      copy[c] = String(src[c] ?? '').trim();
+    }
+    groupBand.push(copy);
+  }
+
+  // 1. Propagation exacte des cellules fusionnées Excel (`!merges`) dans la bande d'en-têtes
+  const merges: Array<{ s: { r: number; c: number }; e: { r: number; c: number } }> =
+    Array.isArray(sheet?.['!merges']) ? sheet['!merges'] : [];
+  for (const m of merges) {
+    if (!m?.s || !m?.e || m.s.r >= headerRowIdx) continue;
+    const val = String((rawMatrix[m.s.r] || [])[m.s.c] ?? '').trim();
+    if (!val) continue;
+    const maxR = Math.min(m.e.r, headerRowIdx - 1);
+    const maxC = Math.min(m.e.c, colCount - 1);
+    for (let r = m.s.r; r <= maxR; r++) {
+      for (let c = m.s.c; c <= maxC; c++) {
+        if (!groupBand[r][c]) groupBand[r][c] = val;
+      }
+    }
+  }
+
+  // 2. Fallback sur ligne d'en-tête groupé non fusionnée (ex. "1er Trimestre" en C1 suivi de cellules vides)
+  const groupPeriodByCol: Array<string | null> = new Array(colCount).fill(null);
+  for (let r = headerRowIdx - 1; r >= 0; r--) {
+    const rowCells = groupBand[r];
+    const rowHasPeriod = rowCells.some((cell) => Boolean(extraireCodePeriodeDepuisLibelleGroupe(cell)));
+    if (!rowHasPeriod) continue;
+
+    let currentPeriod: string | null = null;
+    for (let c = 0; c < colCount; c++) {
+      const cell = rowCells[c];
+      if (cell) {
+        currentPeriod = extraireCodePeriodeDepuisLibelleGroupe(cell);
+      }
+      if (!groupPeriodByCol[c] && currentPeriod) {
+        groupPeriodByCol[c] = currentPeriod;
+      }
+    }
+  }
+
+  // 3. Enrichir uniquement les sous-en-têtes de matières ou de moyennes qui n'ont pas déjà de période explicite
+  return baseHeaderRow.map((subHeader, colIdx) => {
+    const cleanSub = String(subHeader || '').trim();
+    if (!cleanSub) return cleanSub;
+    const periodCtx = groupPeriodByCol[colIdx];
+    if (!periodCtx) return cleanSub;
+
+    const normSub = normaliserEntete(cleanSub);
+    if (
+      ALIAS_MATRICULE.has(normSub) ||
+      ALIAS_NOM_PRENOMS.has(normSub) ||
+      ALIAS_NOM.has(normSub) ||
+      ALIAS_PRENOMS.has(normSub) ||
+      ALIAS_STATUT.has(normSub) ||
+      ALIAS_PHOTO.has(normSub) ||
+      COLONNES_ADMIN_NON_MATIERES.has(normSub)
+    ) {
+      return cleanSub;
+    }
+
+    // Ne rien ajouter si le sous-en-tête porte déjà une période ou une moyenne annuelle
+    const avgInfo = analyserEnteteMoyennePeriodique(cleanSub);
+    if (avgInfo.isAnnualAvg || avgInfo.isPeriodicAvg) return cleanSub;
+    if (extraireRacineMatiereEtPeriode(cleanSub).periodCode) return cleanSub;
+
+    if (periodCtx === 'ANNUEL') {
+      return ALIAS_MOYENNE.has(normSub) ? `${cleanSub} Annuelle` : cleanSub;
+    }
+    return `${cleanSub} ${periodCtx}`;
+  });
+}
+
 function scoreNomFeuillePrincipale(name: string): number {
   const norm = normaliserEntete(name);
   if (/(resultat|candidat|etudiant|eleve|deliberation|admis)/.test(norm)) return 10;
@@ -527,23 +630,27 @@ function detecterFeuillePrincipale(XLSX: any, workbook: any): FeuilleDetectee | 
   (workbook.SheetNames || []).forEach((sheetName: string, sheetOrder: number) => {
     const sheet = workbook.Sheets[sheetName];
     if (!sheet) return;
-    const matrix: any[][] = XLSX.utils.sheet_to_json(sheet, {
+    // Lire avec blankrows: true pour que les indices de `!merges` correspondent exactement aux lignes
+    const rawMatrix: any[][] = XLSX.utils.sheet_to_json(sheet, {
       header: 1,
       defval: '',
-      blankrows: false,
+      blankrows: true,
     });
-    if (!matrix || matrix.length < 2) return;
+    if (!rawMatrix || rawMatrix.length < 2) return;
 
-    const maxScan = Math.min(5, matrix.length - 1);
+    const maxScan = Math.min(8, rawMatrix.length - 1);
     for (let hIdx = 0; hIdx < maxScan; hIdx++) {
-      const info = analyserEntetesLigne(matrix[hIdx]);
-      if (info.idxMatricule !== -1 && info.hasNomPrenoms) {
+      const baseRow = (rawMatrix[hIdx] || []).map((c: any) => String(c ?? '').trim());
+      const baseInfo = analyserEntetesLigne(baseRow);
+      if (baseInfo.idxMatricule !== -1 && baseInfo.hasNomPrenoms) {
+        const enrichedHeaders = propagerEntetesGroupesPourLigne(sheet, rawMatrix, hIdx, baseRow);
+        const info = analyserEntetesLigne(enrichedHeaders);
         candidates.push({
           score: scoreNomFeuillePrincipale(sheetName),
           order: sheetOrder,
           feuille: {
             sheetName,
-            matrix,
+            matrix: rawMatrix,
             headerRowIdx: hIdx,
             headerRow: info.headerRow,
             normalizedHeaders: info.normalizedHeaders,
@@ -1414,6 +1521,16 @@ export async function analyserFichierResultats(params: {
           statutLabels: statutsColonneComplet,
         })
       : null;
+
+    // Vérifier aussi les doublons / conflits sur les en-têtes même en mode simple
+    const conflitsModeComplet = detecterConflitsColonnesNormalisees(matieresDetecteesNoms);
+    if (conflitsModeComplet.length > 0 && detectionComplet) {
+      for (const w of conflitsModeComplet) {
+        if (!detectionComplet.warnings.includes(w)) {
+          detectionComplet.warnings.push(w);
+        }
+      }
+    }
 
     return {
       ok: lignesValides.length > 0 && erreurs.length === 0,
