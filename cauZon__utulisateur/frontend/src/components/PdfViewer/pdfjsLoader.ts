@@ -1,7 +1,25 @@
+import {
+  classifierErreurPwa,
+  journaliserDiagnosticPwa,
+  type CodeDiagnosticPwa,
+} from '../../utils/diagnosticPwa';
+
 // Moteur PDF.js auto-hébergé en local sur app.cauzon.ci (0 dépendance réseau tiers en production)
 export const PDFJS_SCRIPT_SRC = '/pdf.min.js';
 export const PDFJS_WORKER_SRC = '/pdf.worker.min.js';
 export const PDFJS_CMAP_URL = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/cmaps/';
+
+export class PdfChargementErreur extends Error {
+  diagnosticCode: CodeDiagnosticPwa;
+  httpStatus?: number;
+
+  constructor(message: string, diagnosticCode: CodeDiagnosticPwa, httpStatus?: number) {
+    super(message);
+    this.name = 'PdfChargementErreur';
+    this.diagnosticCode = diagnosticCode;
+    this.httpStatus = httpStatus;
+  }
+}
 
 const PDFJS_FALLBACK_SCRIPT_SRC = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js';
 const PDFJS_FALLBACK_WORKER_SRC = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.worker.min.js';
@@ -122,25 +140,37 @@ export function chargerPdfJs(): Promise<any> {
   })().catch((err) => {
     // Toujours libérer le cache promesse en cas d'erreur pour permettre un vrai nouvel essai
     pdfjsPromise = null;
-    throw err;
+    journaliserDiagnosticPwa('pdfjs-engine', 'ENGINE_LOAD', err?.message || 'Echec chargement PDF.js');
+    throw new PdfChargementErreur(
+      err?.message || 'Impossible de charger le moteur de lecture PDF.',
+      'ENGINE_LOAD'
+    );
   });
 
   return pdfjsPromise;
 }
 
+export interface OptionsOuverturePdfJs {
+  timeoutMs?: number;
+  modeCompatibilite?: boolean;
+}
+
 /**
- * Ouvre un document PDF via PDF.js avec timeout strict.
- * Lorsque le worker PDF.js est hébergé sur un CDN cross-origin (ou sur iOS/WebKit),
- * les navigateurs bloquent `new Worker(crossOriginUrl)` (SecurityError) ou figent
- * jusqu'à 8 s en attente du fake-worker : on utilise donc directement `disableWorker: true`
- * pour une ouverture quasi instantanée (< 200 ms) sur PC, Android PWA et iOS Safari/PWA,
- * sans dupliquer le buffer mémoire sur iPhone.
+ * Ouvre un document PDF via PDF.js en chaîne à étages :
+ * 1. Ouverture standard (sans worker sur iOS WebKit ou worker cross-origin, avec worker sur même origine).
+ * 2. Repli automatique en mode compatibilité (`disableWorker: true`, `stopAtErrors: false`,
+ *    `disableFontFace: true`, `isEvalSupported: false`) si le parsing échoue sur un PDF exotique.
  */
 export async function ouvrirDocumentPdfJs(
   pdfjsLib: any,
   pdfBytes: Uint8Array,
-  timeoutMs = 14000
+  timeoutOrOptions: number | OptionsOuverturePdfJs = 14000
 ): Promise<any> {
+  const timeoutMs =
+    typeof timeoutOrOptions === 'number' ? timeoutOrOptions : timeoutOrOptions.timeoutMs ?? 14000;
+  const modeCompatForce =
+    typeof timeoutOrOptions === 'object' ? Boolean(timeoutOrOptions.modeCompatibilite) : false;
+
   const isCrossOriginWorker = (() => {
     try {
       if (typeof window === 'undefined' || !activeWorkerSrc) return true;
@@ -155,7 +185,12 @@ export async function ouvrirDocumentPdfJs(
     (/iPhone|iPad|iPod/i.test(navigator.userAgent || '') ||
       (/Macintosh/i.test(navigator.userAgent || '') && (navigator.maxTouchPoints || 0) > 1));
 
-  const executerOuverture = (disableWorker: boolean, limiteMs: number, cloneBytes: boolean): Promise<any> => {
+  const executerOuverture = (
+    disableWorker: boolean,
+    limiteMs: number,
+    cloneBytes: boolean,
+    compatibilite: boolean
+  ): Promise<any> => {
     return new Promise((resolve, reject) => {
       let settled = false;
       const dataPayload = cloneBytes ? new Uint8Array(pdfBytes) : pdfBytes;
@@ -164,6 +199,16 @@ export async function ouvrirDocumentPdfJs(
         cMapUrl: PDFJS_CMAP_URL,
         cMapPacked: true,
         disableWorker,
+        isEvalSupported: false,
+        ...(compatibilite
+          ? {
+              stopAtErrors: false,
+              disableFontFace: true,
+              disableRange: true,
+              disableStream: true,
+              disableAutoFetch: true,
+            }
+          : {}),
       });
 
       const timer = setTimeout(() => {
@@ -172,7 +217,7 @@ export async function ouvrirDocumentPdfJs(
         try {
           loadingTask.destroy?.();
         } catch (_) {}
-        reject(new Error('TIMEOUT_PDFJS_OPEN'));
+        reject(new PdfChargementErreur('TIMEOUT_PDFJS_OPEN', 'TIMEOUT'));
       }, limiteMs);
 
       loadingTask.promise
@@ -191,33 +236,59 @@ export async function ouvrirDocumentPdfJs(
     });
   };
 
-  if (isCrossOriginWorker || isIosWebKit) {
+  if (modeCompatForce) {
     try {
-      return await executerOuverture(true, timeoutMs, false);
+      return await executerOuverture(true, timeoutMs, true, true);
     } catch (err: any) {
-      if (err?.message === 'TIMEOUT_PDFJS_OPEN') {
-        throw new Error("L'analyse du PDF a pris trop de temps. Appuyez sur Réessayer.");
+      const code = classifierErreurPwa(err);
+      journaliserDiagnosticPwa('pdfjs-parse', code, err?.message || 'Echec mode compatibilite', {
+        bytes: pdfBytes.byteLength,
+        mode: 'compat',
+      });
+      if (code === 'TIMEOUT') {
+        throw new PdfChargementErreur("L'analyse du PDF a pris trop de temps. Appuyez sur Réessayer.", 'TIMEOUT');
       }
-      throw new Error(
-        err?.message || "Impossible d'ouvrir ce fichier PDF (format endommagé ou incompatible)."
+      throw new PdfChargementErreur(
+        "Impossible d'analyser ce fichier PDF (format endommagé ou incompatible).",
+        code === 'FORMAT_PDF' ? 'FORMAT_PDF' : 'PARSE_PDF'
       );
     }
   }
 
+  // Étape 1 : tentative nominale (worker same-origin hors iOS, sinon main-thread direct)
   try {
-    return await executerOuverture(false, Math.min(4500, timeoutMs), true);
-  } catch (err: any) {
-    console.warn('[PDF Loader] Worker PDF.js lent ou bloqué, bascule immédiate sans worker :', err?.message || err);
-    try {
-      return await executerOuverture(true, timeoutMs, false);
-    } catch (fallbackErr: any) {
-      if (fallbackErr?.message === 'TIMEOUT_PDFJS_OPEN') {
-        throw new Error("L'analyse du PDF a pris trop de temps. Appuyez sur Réessayer.");
-      }
-      throw new Error(
-        fallbackErr?.message || "Impossible d'ouvrir ce fichier PDF (format endommagé ou incompatible)."
-      );
+    if (isCrossOriginWorker || isIosWebKit) {
+      return await executerOuverture(true, timeoutMs, true, false);
     }
+    return await executerOuverture(false, Math.min(5000, timeoutMs), true, false);
+  } catch (err: any) {
+    const codeEtape1 = classifierErreurPwa(err);
+    journaliserDiagnosticPwa(
+      'pdfjs-parse',
+      codeEtape1,
+      `Passe 1 echouee (${err?.message || 'erreur'}), bascule mode compatibilite`,
+      { bytes: pdfBytes.byteLength, isIosWebKit }
+    );
+  }
+
+  // Étape 2 : repli sécurisé en mode compatibilité (polices tolérantes, sans worker, stopAtErrors: false)
+  try {
+    return await executerOuverture(true, timeoutMs, false, true);
+  } catch (fallbackErr: any) {
+    const codeFinal = classifierErreurPwa(fallbackErr);
+    journaliserDiagnosticPwa(
+      'pdfjs-parse',
+      codeFinal,
+      fallbackErr?.message || 'Echec parsing PDF apres repli compatibilite',
+      { bytes: pdfBytes.byteLength }
+    );
+    if (codeFinal === 'TIMEOUT') {
+      throw new PdfChargementErreur("L'analyse du PDF a pris trop de temps. Appuyez sur Réessayer.", 'TIMEOUT');
+    }
+    throw new PdfChargementErreur(
+      "Impossible d'ouvrir ce fichier PDF (format endommagé ou incompatible).",
+      codeFinal === 'FORMAT_PDF' ? 'FORMAT_PDF' : 'PARSE_PDF'
+    );
   }
 }
 
@@ -298,38 +369,86 @@ export async function extrairePdfBytes(
   try {
     const res = await fetch(source, {
       ...(controller ? { signal: controller.signal } : {}),
-      ...(source.startsWith('http') ? { mode: 'cors' as RequestMode, credentials: 'omit' as RequestCredentials } : {}),
+      ...(source.startsWith('http')
+        ? {
+            mode: 'cors' as RequestMode,
+            credentials: 'omit' as RequestCredentials,
+            cache: 'no-store' as RequestCache,
+          }
+        : {}),
     });
 
     if (!res.ok) {
+      const code = classifierErreurPwa(null, res.status);
+      journaliserDiagnosticPwa('pdf-fetch', code, `Reponse HTTP ${res.status}`, {
+        status: res.status,
+        url: source,
+      });
       if (res.status === 403 || res.status === 401) {
-        throw new Error(`Lien de lecture expiré ou accès refusé (HTTP ${res.status}). Appuyez sur Réessayer.`);
+        throw new PdfChargementErreur(
+          `Lien de lecture expiré ou accès refusé (HTTP ${res.status}). Appuyez sur Réessayer.`,
+          code,
+          res.status
+        );
       }
       if (res.status === 404) {
-        throw new Error('Document introuvable sur le stockage sécurisé (HTTP 404).');
+        throw new PdfChargementErreur(
+          'Document introuvable sur le stockage sécurisé (HTTP 404).',
+          'HTTP_404',
+          404
+        );
       }
-      throw new Error(`Erreur de téléchargement du PDF (HTTP ${res.status}).`);
+      throw new PdfChargementErreur(`Erreur de téléchargement du PDF (HTTP ${res.status}).`, code, res.status);
     }
 
     const buf = await res.arrayBuffer();
     const bytes = new Uint8Array(buf);
     if (!contientSignaturePdf(bytes)) {
-      throw new Error('Le fichier reçu n’est pas un document PDF valide. Appuyez sur Réessayer.');
+      journaliserDiagnosticPwa('pdf-fetch', 'FORMAT_PDF', 'Signature %PDF- absente du flux recu', {
+        bytes: bytes.byteLength,
+        contentType: res.headers.get('content-type') || '',
+        url: source,
+      });
+      throw new PdfChargementErreur(
+        'Le fichier reçu n’est pas un document PDF valide. Appuyez sur Réessayer.',
+        'FORMAT_PDF'
+      );
     }
     return bytes;
   } catch (err: any) {
-    if (err?.name === 'AbortError') {
-      throw new Error('Le téléchargement du PDF a dépassé le délai (connexion trop lente). Appuyez sur Réessayer.');
+    if (err instanceof PdfChargementErreur) {
+      throw err;
     }
-
-    if (err instanceof TypeError) {
-      throw new Error(
-        'Téléchargement impossible (blocage CORS du stockage R2 ou coupure réseau). Vérifiez votre connexion et appuyez sur Réessayer.'
+    if (err?.name === 'AbortError') {
+      journaliserDiagnosticPwa('pdf-fetch', 'TIMEOUT', 'Delai 35s depasse sur fetch PDF', { url: source });
+      throw new PdfChargementErreur(
+        'Le téléchargement du PDF a dépassé le délai (connexion trop lente). Appuyez sur Réessayer.',
+        'TIMEOUT'
       );
     }
 
-    throw new Error(
-      err?.message || 'Le document PDF n’a pas pu être chargé (connexion instable ou fichier inaccessible).'
+    if (err instanceof TypeError) {
+      const estBlob = source.startsWith('blob:');
+      const code = estBlob ? 'FORMAT_PDF' : 'CORS';
+      journaliserDiagnosticPwa(
+        'pdf-fetch',
+        code,
+        estBlob ? 'Blob local revoque ou inaccessible' : 'Blocage CORS R2 ou coupure reseau sur fetch()',
+        { url: source }
+      );
+      throw new PdfChargementErreur(
+        estBlob
+          ? 'La copie hors-ligne locale est expirée. Rechargement depuis le serveur...'
+          : 'Téléchargement impossible (blocage CORS du stockage R2 ou coupure réseau). Vérifiez votre connexion et appuyez sur Réessayer.',
+        code
+      );
+    }
+
+    const code = classifierErreurPwa(err);
+    journaliserDiagnosticPwa('pdf-fetch', code, err?.message || 'Erreur inattendue fetch PDF', { url: source });
+    throw new PdfChargementErreur(
+      err?.message || 'Le document PDF n’a pas pu être chargé (connexion instable ou fichier inaccessible).',
+      code
     );
   } finally {
     if (timeoutId) clearTimeout(timeoutId);

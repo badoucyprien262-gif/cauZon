@@ -1,6 +1,9 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import type { LecteurPdfProps } from '../../components/PdfViewer/types';
 import { chargerPdfJs, extrairePdfBytes, ouvrirDocumentPdfJs } from '../../components/PdfViewer/pdfjsLoader';
+import { classifierErreurPwa, journaliserDiagnosticPwa } from '../../utils/diagnosticPwa';
+
+const FENETRE_GLISSANTE_RAYON = 1; // Rendu strict page courante +- 1 avec libération mémoire immédiate hors fenêtre
 
 interface ErrorBoundaryProps {
   estSombre?: boolean;
@@ -124,6 +127,7 @@ const LecteurPdfDesktopInternal: React.FC<LecteurPdfProps> = ({
   const [chargement, setChargement] = useState<boolean>(true);
   const [erreur, setErreur] = useState<string | null>(null);
   const [tentativeKey, setTentativeKey] = useState<number>(0);
+  const [modeCompatibilite, setModeCompatibilite] = useState<boolean>(false);
   const [nombrePagesTotal, setNombrePagesTotal] = useState<number>(totalMeta > 1 ? totalMeta : 1);
   const [pagesApercuAutorisees, setPagesApercuAutorisees] = useState<number>(1);
   const [pageCourante, setPageCourante] = useState<number>(1);
@@ -138,12 +142,14 @@ const LecteurPdfDesktopInternal: React.FC<LecteurPdfProps> = ({
   const rootRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const pdfDocRef = useRef<any>(null);
+  const pageInstancesRef = useRef<{ [pageNumber: number]: any }>({});
   const pageContainerRefs = useRef<{ [pageNumber: number]: HTMLDivElement | null }>({});
   const canvasRefs = useRef<{ [pageNumber: number]: HTMLCanvasElement | null }>({});
   const pagesRenduesRef = useRef<Map<number, number>>(new Map()); // pageNum -> scale rendu
   const tachesRenduRef = useRef<{ [pageNumber: number]: any }>({});
   const timerNotificationRef = useRef<any>(null);
   const isProgrammaticScrollRef = useRef<boolean>(false);
+  const pageCouranteRef = useRef<number>(1);
 
   // Références techniques pour le zoom tactile & trackpad fluide
   const zoomScaleRef = useRef<number>(zoomScale);
@@ -155,6 +161,10 @@ const LecteurPdfDesktopInternal: React.FC<LecteurPdfProps> = ({
   useEffect(() => {
     zoomScaleRef.current = zoomScale;
   }, [zoomScale]);
+
+  useEffect(() => {
+    pageCouranteRef.current = pageCourante;
+  }, [pageCourante]);
 
   const sourceBrute = pdfUrl || (typeof urlFichier === 'string' ? urlFichier : null);
 
@@ -189,10 +199,62 @@ const LecteurPdfDesktopInternal: React.FC<LecteurPdfProps> = ({
   // Total effectif de pages accessibles (feuilletage complet garanti pour l'abonné actif)
   const totalEffectifPages = (estVerrouille && !estAbonneVIP) ? pagesApercuAutorisees : (nombrePagesTotal || 1);
 
-  // 2. RASTÉRISATION HAUTE DÉFINITION VECTORIELLE AU NIVEAU DE ZOOM EXACT
+  // 2. LIBÉRATION MÉMOIRE DES PAGES HORS FENÊTRE GLISSANTE (page courante +- 1)
+  const libererPagesHorsFenetre = useCallback((centrePage: number) => {
+    const pagesConnues = new Set<number>([
+      ...Array.from(pagesRenduesRef.current.keys()),
+      ...Object.keys(tachesRenduRef.current).map(Number),
+      ...Object.keys(pageInstancesRef.current).map(Number),
+    ]);
+
+    pagesConnues.forEach((pNum) => {
+      if (!Number.isFinite(pNum)) return;
+      if (Math.abs(pNum - centrePage) <= FENETRE_GLISSANTE_RAYON) return;
+
+      if (tachesRenduRef.current[pNum]) {
+        try {
+          tachesRenduRef.current[pNum].cancel();
+        } catch (_) {}
+        delete tachesRenduRef.current[pNum];
+      }
+
+      const canvas = canvasRefs.current[pNum];
+      if (canvas) {
+        try {
+          canvas.width = 0;
+          canvas.height = 0;
+          canvas.style.display = 'none';
+        } catch (_) {}
+      }
+
+      const wrapper = pageContainerRefs.current[pNum];
+      if (wrapper) {
+        const placeholder = wrapper.querySelector('.cauzon-page-placeholder') as HTMLElement | null;
+        if (placeholder) {
+          placeholder.style.display = 'flex';
+        }
+      }
+
+      if (pageInstancesRef.current[pNum]) {
+        try {
+          pageInstancesRef.current[pNum].cleanup?.();
+        } catch (_) {}
+        delete pageInstancesRef.current[pNum];
+      }
+
+      pagesRenduesRef.current.delete(pNum);
+    });
+  }, []);
+
+  // 2b. RASTÉRISATION HAUTE DÉFINITION VECTORIELLE AU NIVEAU DE ZOOM EXACT
   const rasteriserPage = useCallback(async (pageNum: number, currentScale: number) => {
     const pdfDoc = pdfDocRef.current;
     if (!pdfDoc) return;
+
+    // Garde fenêtre glissante stricte : ignorer toute page sortie de [pageCourante +- 1]
+    if (Math.abs(pageNum - pageCouranteRef.current) > FENETRE_GLISSANTE_RAYON) {
+      return;
+    }
 
     // Si déjà rendu exactement à cette échelle de zoom, ignorer
     const scaleRendu = pagesRenduesRef.current.get(pageNum);
@@ -213,7 +275,8 @@ const LecteurPdfDesktopInternal: React.FC<LecteurPdfProps> = ({
     if (!canvas || !wrapper) return;
 
     try {
-      const page = await pdfDoc.getPage(pageNum);
+      const page = pageInstancesRef.current[pageNum] || (await pdfDoc.getPage(pageNum));
+      pageInstancesRef.current[pageNum] = page;
 
       // 🎯 Formule vectorielle Retina HD exacte :
       const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
@@ -251,15 +314,36 @@ const LecteurPdfDesktopInternal: React.FC<LecteurPdfProps> = ({
       tachesRenduRef.current[pageNum] = renderTask;
       await renderTask.promise;
 
+      // Vérifier si la page est encore dans la fenêtre active après le rendu asynchrone
+      if (Math.abs(pageNum - pageCouranteRef.current) > FENETRE_GLISSANTE_RAYON) {
+        libererPagesHorsFenetre(pageCouranteRef.current);
+        return;
+      }
+
       pagesRenduesRef.current.set(pageNum, currentScale);
     } catch (err: any) {
       if (err?.name !== 'RenderingCancelledException') {
-        console.warn(`[LecteurPdfDesktop] Note rendu page ${pageNum} :`, err);
+        journaliserDiagnosticPwa('pdf-desktop-render', classifierErreurPwa(err), err?.message || `Erreur rendu page ${pageNum}`, {
+          pageNum,
+        });
       }
     } finally {
       delete tachesRenduRef.current[pageNum];
     }
-  }, []);
+  }, [libererPagesHorsFenetre]);
+
+  const maintenirFenetreGlissante = useCallback(
+    (centrePage: number, currentScale: number) => {
+      libererPagesHorsFenetre(centrePage);
+      const ordrePrioritaire = [centrePage, centrePage + 1, centrePage - 1].filter(
+        (p) => p >= 1 && p <= totalEffectifPages
+      );
+      ordrePrioritaire.forEach((p) => {
+        void rasteriserPage(p, currentScale);
+      });
+    },
+    [libererPagesHorsFenetre, rasteriserPage, totalEffectifPages]
+  );
 
   // 3. Initialisation du document PDF via PDF.js
   useEffect(() => {
@@ -289,8 +373,14 @@ const LecteurPdfDesktopInternal: React.FC<LecteurPdfProps> = ({
         ]);
         if (!estActif) return;
 
-        const pdfDoc = await ouvrirDocumentPdfJs(pdfjsLib, bytes, 14000);
-        if (!estActif) return;
+        const pdfDoc = await ouvrirDocumentPdfJs(pdfjsLib, bytes, {
+          timeoutMs: 14000,
+          modeCompatibilite,
+        });
+        if (!estActif) {
+          try { pdfDoc.destroy?.(); } catch (_) {}
+          return;
+        }
 
         pdfDocRef.current = pdfDoc;
         const total = pdfDoc.numPages;
@@ -325,7 +415,10 @@ const LecteurPdfDesktopInternal: React.FC<LecteurPdfProps> = ({
           setChargement(false);
         }
       } catch (err: any) {
-        console.error('[LecteurPdfDesktop] Erreur initialisation PDF.js :', err);
+        journaliserDiagnosticPwa('pdf-desktop-init', classifierErreurPwa(err), err?.message || 'Erreur init PDF.js', {
+          source: sourceBrute || '',
+          modeCompatibilite,
+        });
         if (estActif) {
           setErreur(err?.message || 'Impossible d\'afficher le document.');
           setChargement(false);
@@ -342,22 +435,32 @@ const LecteurPdfDesktopInternal: React.FC<LecteurPdfProps> = ({
         try { tachesRenduRef.current[Number(k)]?.cancel(); } catch (_) {}
       });
       tachesRenduRef.current = {};
+      Object.keys(pageInstancesRef.current).forEach(k => {
+        try { pageInstancesRef.current[Number(k)]?.cleanup?.(); } catch (_) {}
+      });
+      pageInstancesRef.current = {};
+      Object.values(canvasRefs.current).forEach((canvas) => {
+        if (!canvas) return;
+        try {
+          canvas.width = 0;
+          canvas.height = 0;
+        } catch (_) {}
+      });
       pagesRenduesRef.current.clear();
+      if (pdfDocRef.current) {
+        try { pdfDocRef.current.destroy?.(); } catch (_) {}
+        pdfDocRef.current = null;
+      }
       if (zoomDebounceTimerRef.current) clearTimeout(zoomDebounceTimerRef.current);
+      if (timerNotificationRef.current) clearTimeout(timerNotificationRef.current);
     };
-  }, [sourceBrute, urlFichier, estVerrouille, limiteApercuPages, limiteApercuType, limiteApercuValeur, tentativeKey]);
+  }, [sourceBrute, urlFichier, estVerrouille, limiteApercuPages, limiteApercuType, limiteApercuValeur, tentativeKey, modeCompatibilite]);
 
-  // 4. Re-rastérisation vectorielle HD des pages visibles à chaque changement de zoom stabilisé
+  // 4. Re-rastérisation vectorielle HD + maintien strict de la fenêtre glissante [pageCourante +- 1]
   useEffect(() => {
     if (chargement || erreur || !pdfDocRef.current) return;
 
-    // Vider le cache de rendu pour forcer la regénération HD au nouveau zoom
-    pagesRenduesRef.current.clear();
-
-    // Rendre immédiatement la page courante en cours de lecture
-    rasteriserPage(pageCourante, zoomScale);
-
-    // Mettre à jour immédiatement la géométrie réservée de toutes les pages pour un scroll impeccable
+    // Mettre à jour la géométrie réservée de toutes les pages pour un scroll sans saut
     for (let p = 1; p <= totalEffectifPages; p++) {
       const wrapper = pageContainerRefs.current[p];
       if (wrapper) {
@@ -367,7 +470,9 @@ const LecteurPdfDesktopInternal: React.FC<LecteurPdfProps> = ({
         wrapper.style.height = `${approxH}px`;
       }
     }
-  }, [zoomScale, chargement, erreur, pageCourante, totalEffectifPages, baseWidthPage1, aspectRatioPage1, rasteriserPage]);
+
+    maintenirFenetreGlissante(pageCourante, zoomScale);
+  }, [zoomScale, chargement, erreur, pageCourante, totalEffectifPages, baseWidthPage1, aspectRatioPage1, maintenirFenetreGlissante]);
 
   // 5. Moteur de zoom interactif fluide (Touchscreen & Trackpad) avec debounce vectoriel HD
   const appliquerZoomInteractif = useCallback((targetZoom: number) => {
@@ -474,7 +579,7 @@ const LecteurPdfDesktopInternal: React.FC<LecteurPdfProps> = ({
         entries.forEach((entry) => {
           if (entry.isIntersecting) {
             const pageNum = Number(entry.target.getAttribute('data-page'));
-            if (pageNum) {
+            if (pageNum && Math.abs(pageNum - pageCouranteRef.current) <= FENETRE_GLISSANTE_RAYON) {
               rasteriserPage(pageNum, zoomScale);
             }
           }
@@ -1156,26 +1261,48 @@ const LecteurPdfDesktopInternal: React.FC<LecteurPdfProps> = ({
             <p style={{ margin: '0 0 16px 0', fontSize: '13px', color: '#64748B', textAlign: 'center', maxWidth: '420px' }}>
               {erreur}
             </p>
-            <button
-              onClick={() => {
-                setErreur(null);
-                setChargement(true);
-                setTentativeKey((k) => k + 1);
-                onReessayer?.();
-              }}
-              style={{
-                padding: '10px 20px',
-                backgroundColor: '#7F011F',
-                color: '#FFFFFF',
-                border: 'none',
-                borderRadius: '8px',
-                fontWeight: 700,
-                cursor: 'pointer',
-                fontSize: '13px',
-              }}
-            >
-              🔄 Réessayer
-            </button>
+            <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', justifyContent: 'center' }}>
+              <button
+                onClick={() => {
+                  setErreur(null);
+                  setChargement(true);
+                  setTentativeKey((k) => k + 1);
+                  onReessayer?.();
+                }}
+                style={{
+                  padding: '10px 20px',
+                  backgroundColor: '#7F011F',
+                  color: '#FFFFFF',
+                  border: 'none',
+                  borderRadius: '8px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  fontSize: '13px',
+                }}
+              >
+                🔄 Réessayer (flux frais)
+              </button>
+              <button
+                onClick={() => {
+                  setModeCompatibilite(true);
+                  setErreur(null);
+                  setChargement(true);
+                  setTentativeKey((k) => k + 1);
+                }}
+                style={{
+                  padding: '10px 18px',
+                  backgroundColor: estSombre ? '#1E293B' : '#E2E8F0',
+                  color: estSombre ? '#F1F5F9' : '#1E293B',
+                  border: 'none',
+                  borderRadius: '8px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  fontSize: '13px',
+                }}
+              >
+                🛡️ Mode compatibilité
+              </button>
+            </div>
           </div>
         )}
 

@@ -15,7 +15,9 @@ import { structurerMatieresEnMatricePeriodique } from './detecteurFormatResultat
 import {
   estUrlPhotoCandidatValide,
   recupererPhotoCandidatDataUrl,
+  signerPhotoCandidat,
 } from './serviceResultatsExamens';
+import { classifierErreurPwa, journaliserDiagnosticPwa } from '../utils/diagnosticPwa';
 import type { ResultatExamenDebloque } from '../types/resultatsExamens';
 
 async function chargerPdfLib(): Promise<{ PDFDocument: any; StandardFonts: any; rgb: any }> {
@@ -93,33 +95,82 @@ function decoderDataUrlImage(dataUrl: string): { bytes: Uint8Array; isPng: boole
   }
 }
 
+async function fetchImageBytesAvecTimeout(
+  targetUrl: string,
+  timeoutMs = 7000
+): Promise<{ bytes: Uint8Array; isPng: boolean } | null> {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timerId = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const res = await fetch(targetUrl, {
+      ...(controller ? { signal: controller.signal } : {}),
+      ...(Platform.OS === 'web'
+        ? { mode: 'cors' as RequestMode, credentials: 'omit' as RequestCredentials, cache: 'no-store' as RequestCache }
+        : {}),
+    });
+    if (!res.ok) {
+      journaliserDiagnosticPwa(
+        'pdf-resultat-photo',
+        classifierErreurPwa(null, res.status),
+        `Fetch photo PDF HTTP ${res.status}`,
+        { status: res.status, url: targetUrl }
+      );
+      return null;
+    }
+    const buf = await res.arrayBuffer();
+    const extracted = extraireImagePdfDepuisBytes(new Uint8Array(buf));
+    if (!extracted) {
+      journaliserDiagnosticPwa(
+        'pdf-resultat-photo',
+        'IMAGE_LOAD',
+        'Format binaire photo non JPEG/PNG pour pdf-lib',
+        { bytes: buf.byteLength, url: targetUrl }
+      );
+    }
+    return extracted;
+  } catch (err: any) {
+    journaliserDiagnosticPwa(
+      'pdf-resultat-photo',
+      classifierErreurPwa(err),
+      err?.message || 'Echec fetch photo pour PDF (CORS/reseau/timeout)',
+      { url: targetUrl }
+    );
+    return null;
+  } finally {
+    if (timerId) clearTimeout(timerId);
+  }
+}
+
 async function chargerBytesPhoto(
   url?: string | null,
   entryId?: string | null
 ): Promise<{ bytes: Uint8Array; isPng: boolean } | null> {
+  const urlsEssayees = new Set<string>();
+
+  // 1. Data URL déjà prête
   if (url && /^data:image\//i.test(url.trim())) {
     const decoded = decoderDataUrlImage(url.trim());
     if (decoded) return decoded;
   }
 
+  // 2. URL signée initiale
   if (estUrlPhotoCandidatValide(url) && !/^data:/i.test(String(url).trim())) {
-    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timerId = controller ? setTimeout(() => controller.abort(), 7000) : null;
-    try {
-      const res = await fetch(String(url).trim(), controller ? { signal: controller.signal } : undefined);
-      if (res.ok) {
-        const buf = await res.arrayBuffer();
-        const extracted = extraireImagePdfDepuisBytes(new Uint8Array(buf));
-        if (extracted) return extracted;
-      }
-    } catch (_) {
-      // Sur PWA, un blocage CORS R2 sur `fetch()` bascule proprement sur le repli serveur-à-serveur
-    } finally {
-      if (timerId) clearTimeout(timerId);
-    }
+    const cleanUrl = String(url).trim();
+    urlsEssayees.add(cleanUrl);
+    const direct = await fetchImageBytesAvecTimeout(cleanUrl, 7000);
+    if (direct) return direct;
   }
 
+  // 3. Re-signature fraîche (si URL signée expirée 403)
   if (entryId) {
+    const resigned = await signerPhotoCandidat(entryId);
+    if (resigned && estUrlPhotoCandidatValide(resigned) && !urlsEssayees.has(resigned)) {
+      urlsEssayees.add(resigned);
+      const retried = await fetchImageBytesAvecTimeout(resigned, 7000);
+      if (retried) return retried;
+    }
+
+    // 4. Repli serveur-à-serveur `as_data_url` (contourne tout blocage CORS R2 sur PWA)
     const dataUrl = await recupererPhotoCandidatDataUrl(entryId);
     if (dataUrl) {
       return decoderDataUrlImage(dataUrl);

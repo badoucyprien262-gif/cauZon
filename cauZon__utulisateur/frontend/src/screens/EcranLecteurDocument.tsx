@@ -21,7 +21,8 @@ import { useProtectionCaptureEcranFocus } from '../hooks/useProtectionCaptureEcr
 
 import { RootStackParamList } from '../navigation/NavigateurApp';
 import { getDocumentPdfUrl, verifierFichierLocalExiste, telechargerFichierVersDossierPersistant, restaurerDansVaultEnArrierePlan, DOSSIER_DOCS_PERSISTANTS, normaliserCheminFichier, retrouverFichierDansSandbox, resoudreSourcePdf, sourceCacheMemoire, getCleCacheDocument, supprimerCopieLocaleDocument } from '../services/serviceDocument';
-import { recupererUrlBlobPdf, telechargerEtMettreEnCachePdf } from '../services/gestionnaireCachePdf';
+import { libererUrlBlobSession, recupererUrlBlobPdf, telechargerEtMettreEnCachePdf } from '../services/gestionnaireCachePdf';
+import { classifierErreurPwa, journaliserDiagnosticPwa } from '../utils/diagnosticPwa';
 
 import ModaleAchat from '../components/ModaleAchat';
 import ModaleVip from '../components/ModaleVip';
@@ -321,6 +322,10 @@ export default function EcranLecteurDocument() {
   const cleResolutionSource = `${idDocumentCourant || cheminBrut}|${utilisateur?.id || 'anon'}|${niveauAccesVoulu}|${estDocumentImporte ? 'imp' : 'cat'}|${cleRechargement}`;
   const derniereCleResolueRef = useRef<string>('');
   const fallbackSupabaseTenteRef = useRef<boolean>(false);
+  const repliBlobFraisTenteRef = useRef<boolean>(false);
+  const repliResignatureTenteRef = useRef<boolean>(false);
+  const forcerFluxFraisRef = useRef<boolean>(false);
+  const blobUrlsCreesRef = useRef<Set<string>>(new Set());
   const sourcePdfDataRef = useRef<string | null>(sourcePdfData);
   sourcePdfDataRef.current = sourcePdfData;
 
@@ -382,7 +387,10 @@ export default function EcranLecteurDocument() {
         const idDoc = idDocumentCourant;
 
         // 1. Espace privé Web (IndexedDB cloisonnée par userId) : lecture instantanée UNIQUEMENT si le compte courant détient réellement ce document
-        if (Platform.OS === 'web' && idDoc && estDejaAcquis && utilisateur?.id) {
+        //    (court-circuité si un rechargement en flux frais a été demandé après un échec Blob)
+        const sauterCacheBlobLocal = forcerFluxFraisRef.current;
+        forcerFluxFraisRef.current = false;
+        if (Platform.OS === 'web' && idDoc && estDejaAcquis && utilisateur?.id && !sauterCacheBlobLocal) {
           const blobUrlLocal = await recupererUrlBlobPdf(idDoc, utilisateur.id);
           if (blobUrlLocal) {
             if (estMonte) {
@@ -545,14 +553,26 @@ export default function EcranLecteurDocument() {
   // 🛡️ Bouclier Anti-Capture ciblé uniquement tant que ce lecteur PDF est affiché (focus/blur + démontage)
   useProtectionCaptureEcranFocus(`document-viewer-${document?.id || 'pdf'}`, true);
 
-  // Réinitialisation au démontage de l'écran
+  // Réinitialisation & libération propre des Blob URLs au démontage de l'écran
   useEffect(() => {
+    const docIdNettoyage = idDocumentCourant;
+    const uidNettoyage = utilisateur?.id;
     return () => {
       if (Platform.OS !== 'web') {
         ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
+      } else {
+        if (docIdNettoyage && uidNettoyage) {
+          libererUrlBlobSession(docIdNettoyage, uidNettoyage);
+        }
+        blobUrlsCreesRef.current.forEach((u) => {
+          try {
+            if (u.startsWith('blob:')) URL.revokeObjectURL(u);
+          } catch (_) {}
+        });
+        blobUrlsCreesRef.current.clear();
       }
     };
-  }, []);
+  }, [idDocumentCourant, utilisateur?.id]);
 
   const handleBack = () => {
     if (navigation.canGoBack()) {
@@ -716,6 +736,9 @@ export default function EcranLecteurDocument() {
                   onPress={() => {
                     derniereCleResolueRef.current = '';
                     fallbackSupabaseTenteRef.current = false;
+                    repliBlobFraisTenteRef.current = false;
+                    repliResignatureTenteRef.current = false;
+                    forcerFluxFraisRef.current = true;
                     if (cleCacheScope) sourceCacheMemoire.delete(cleCacheScope);
                     import('../services/serviceR2').then((m) => m.viderCacheR2()).catch(() => {});
                     setFichierIntrouvable(false);
@@ -807,20 +830,71 @@ export default function EcranLecteurDocument() {
               }}
               onError={(err: any) => {
                 const errMsg = typeof err === 'string' ? err : (err?.message || '');
+                const diagCode = classifierErreurPwa(err);
+                journaliserDiagnosticPwa('lecteur-pdf', diagCode, errMsg || 'Erreur lecteur PDF', {
+                  docId: idDocumentCourant || document?.id || '',
+                  source: sourcePdfData,
+                  plateforme: Platform.OS,
+                });
+
+                // Étape 1 (PWA) : si la source en échec était un Blob IndexedDB corrompu/révoqué,
+                // purger la copie locale et basculer automatiquement 1 fois sur un flux réseau frais.
+                if (
+                  Platform.OS === 'web' &&
+                  sourcePdfData.startsWith('blob:') &&
+                  !repliBlobFraisTenteRef.current &&
+                  !estHorsLigne
+                ) {
+                  repliBlobFraisTenteRef.current = true;
+                  forcerFluxFraisRef.current = true;
+                  if (idDocumentCourant) {
+                    libererUrlBlobSession(idDocumentCourant, utilisateur?.id);
+                    supprimerCopieLocaleDocument(idDocumentCourant, utilisateur?.id).catch(() => {});
+                  }
+                  if (cleCacheScope) sourceCacheMemoire.delete(cleCacheScope);
+                  derniereCleResolueRef.current = '';
+                  setHasError(false);
+                  setFichierIntrouvable(false);
+                  setMessageErreurPersonnalise('');
+                  setCleRechargement((prev) => prev + 1);
+                  return;
+                }
+
+                // Étape 2 (PWA) : si l'URL signée R2 a expiré (401/403) ou a subi un timeout transitoire,
+                // purger le cache R2 et re-signer automatiquement 1 fois un flux frais.
+                if (
+                  Platform.OS === 'web' &&
+                  sourcePdfData.includes('.r2.cloudflarestorage.com') &&
+                  !repliResignatureTenteRef.current &&
+                  !estHorsLigne &&
+                  (diagCode === 'HTTP_401' || diagCode === 'HTTP_403' || diagCode === 'TIMEOUT')
+                ) {
+                  repliResignatureTenteRef.current = true;
+                  forcerFluxFraisRef.current = true;
+                  if (cleCacheScope) sourceCacheMemoire.delete(cleCacheScope);
+                  import('../services/serviceR2').then((m) => m.viderCacheR2()).catch(() => {});
+                  derniereCleResolueRef.current = '';
+                  setHasError(false);
+                  setFichierIntrouvable(false);
+                  setMessageErreurPersonnalise('');
+                  setCleRechargement((prev) => prev + 1);
+                  return;
+                }
+
                 // Nettoyer toute copie partielle cloisonnée userId en cas d'échec
                 if (idDocumentCourant && !sourcePdfData.startsWith('blob:') && !sourcePdfData.startsWith('file://')) {
                   supprimerCopieLocaleDocument(idDocumentCourant, utilisateur?.id).catch(() => {});
                 }
 
-                // Repli automatique 1 fois vers Supabase Storage (`cours-documents`) pour les anciens
+                // Étape 3 : Repli automatique 1 fois vers Supabase Storage (`cours-documents`) pour les anciens
                 // documents dont la ligne DB porte `storage_provider = 'r2'` par défaut mais le PDF
                 // n'est présent que sur l'ancien bucket Supabase.
-                // Sur Android natif (`react-native-pdf`), une réponse 404 XML de R2 remonte souvent
-                // "File not in PDF format or corrupted" ou "Download failed" sans mention explicite "404".
                 const estR2Signed = sourcePdfData.includes('.r2.cloudflarestorage.com');
                 const cheminLegacy = (document as any).file_path || docParams.file_path || (document as any).file_key || '';
                 const erreurEligibleRepliLegacy =
                   Platform.OS !== 'web' ||
+                  diagCode === 'HTTP_404' ||
+                  diagCode === 'FORMAT_PDF' ||
                   /404|introuvable|pas un document pdf valide|corrupted|not in pdf format/i.test(errMsg);
                 if (
                   estR2Signed &&
@@ -856,6 +930,9 @@ export default function EcranLecteurDocument() {
               onReessayer={() => {
                 derniereCleResolueRef.current = '';
                 fallbackSupabaseTenteRef.current = false;
+                repliBlobFraisTenteRef.current = false;
+                repliResignatureTenteRef.current = false;
+                forcerFluxFraisRef.current = true;
                 if (cleCacheScope) sourceCacheMemoire.delete(cleCacheScope);
                 import('../services/serviceR2').then((m) => m.viderCacheR2()).catch(() => {});
                 setHasError(false);

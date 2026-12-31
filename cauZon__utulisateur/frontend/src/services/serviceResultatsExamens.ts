@@ -10,6 +10,7 @@
 
 import { Platform } from 'react-native';
 import { supabase, SUPABASE_ANON_KEY, SUPABASE_URL } from '../lib/supabase';
+import { classifierErreurPwa, journaliserDiagnosticPwa } from '../utils/diagnosticPwa';
 import type { NaturePublication } from '../types';
 import type {
   EntreeResultatRectifiable,
@@ -93,21 +94,41 @@ async function appelerExamManager(
     });
     const parsed = await res.json().catch(() => ({}));
     if (!res.ok) {
+      const codeHttp = parsed?.code || `HTTP_${res.status}`;
+      journaliserDiagnosticPwa(
+        'exam-manager',
+        classifierErreurPwa(null, res.status),
+        `Action "${String(payload?.action || '')}" HTTP ${res.status}`,
+        { action: String(payload?.action || ''), status: res.status, code: codeHttp }
+      );
       return {
         success: false,
-        code: parsed?.code || `HTTP_${res.status}`,
+        code: codeHttp,
+        status: res.status,
         message: parsed?.message || 'Erreur serveur lors de l’opération.',
       };
     }
     return parsed;
   } catch (err: any) {
     if (err?.name === 'AbortError') {
+      journaliserDiagnosticPwa(
+        'exam-manager',
+        'TIMEOUT',
+        `Timeout (${timeoutMs}ms) sur action "${String(payload?.action || '')}"`,
+        { action: String(payload?.action || ''), timeoutMs }
+      );
       return {
         success: false,
         code: 'TIMEOUT',
         message: 'Le serveur met trop de temps à répondre. Vérifiez votre connexion et réessayez.',
       };
     }
+    journaliserDiagnosticPwa(
+      'exam-manager',
+      classifierErreurPwa(err),
+      err?.message || `Erreur reseau/CORS sur action "${String(payload?.action || '')}"`,
+      { action: String(payload?.action || '') }
+    );
     return {
       success: false,
       code: 'NETWORK_ERROR',
@@ -188,6 +209,12 @@ export async function signerPhotoCandidat(entryId: string): Promise<string | nul
     }
     const isTransient = res?.code === 'TIMEOUT' || res?.code === 'NETWORK_ERROR';
     if (!isTransient || attempt === 1) {
+      journaliserDiagnosticPwa(
+        'exam-photo-sign',
+        classifierErreurPwa(res?.message || res?.code, res?.status),
+        `Echec sign_photo apres tentative ${attempt + 1}`,
+        { entryId, code: res?.code || 'EMPTY_URL' }
+      );
       return null;
     }
     await new Promise((r) => setTimeout(r, 350));
@@ -211,7 +238,17 @@ export async function recupererPhotoCandidatDataUrl(entryId: string): Promise<st
     if (res?.success && typeof res.dataUrl === 'string' && estUrlPhotoCandidatValide(res.dataUrl)) {
       return res.dataUrl.trim();
     }
-  } catch (_) {}
+    journaliserDiagnosticPwa(
+      'exam-photo-dataurl',
+      classifierErreurPwa(res?.message || res?.code, res?.status),
+      'Repli as_data_url indisponible ou vide',
+      { entryId, code: res?.code || 'NO_DATA_URL' }
+    );
+  } catch (err) {
+    journaliserDiagnosticPwa('exam-photo-dataurl', classifierErreurPwa(err), 'Exception repli as_data_url', {
+      entryId,
+    });
+  }
   return null;
 }
 

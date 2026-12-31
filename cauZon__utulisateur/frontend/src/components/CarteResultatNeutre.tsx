@@ -14,6 +14,7 @@ import {
   recupererPhotoCandidatDataUrl,
   resoudreUrlPhotoCandidat,
 } from '../services/serviceResultatsExamens';
+import { journaliserDiagnosticPwa } from '../utils/diagnosticPwa';
 import type { ResultatExamenNeutre } from '../types/resultatsExamens';
 
 interface CarteResultatNeutreProps {
@@ -35,8 +36,12 @@ export default function CarteResultatNeutre({ resultat, onPress }: CarteResultat
       ? String(resultat.photoSignedUrl).trim()
       : null
   );
+  const [photoPrete, setPhotoPrete] = useState(false);
   const [photoErreur, setPhotoErreur] = useState(false);
-  const tentativeRepliRef = useRef(0);
+  // Cascade bornée anti-boucle : 0 = URL signée initiale, 1 = re-signature, 2 = as_data_url, 3 = silhouette
+  const etapeCascadeRef = useRef<0 | 1 | 2 | 3>(0);
+  const urlsEchoueesRef = useRef<Set<string>>(new Set());
+  const recuperationEnCoursRef = useRef(false);
   const estMonteRef = useRef(true);
 
   useEffect(() => {
@@ -48,7 +53,10 @@ export default function CarteResultatNeutre({ resultat, onPress }: CarteResultat
 
   useEffect(() => {
     let cancelled = false;
-    tentativeRepliRef.current = 0;
+    etapeCascadeRef.current = 0;
+    urlsEchoueesRef.current = new Set();
+    recuperationEnCoursRef.current = false;
+    setPhotoPrete(false);
     setPhotoErreur(false);
 
     if (estUrlPhotoCandidatValide(resultat.photoSignedUrl)) {
@@ -75,38 +83,83 @@ export default function CarteResultatNeutre({ resultat, onPress }: CarteResultat
   }, [resultat.entryId, resultat.photoSignedUrl, resultat.photoR2Key, resultat.hasPhoto]);
 
   const handlePhotoError = () => {
+    if (recuperationEnCoursRef.current) return;
+
+    const failingUrl = photoUrl || '';
+    if (failingUrl) {
+      urlsEchoueesRef.current.add(failingUrl);
+    }
+    setPhotoPrete(false);
+
     if (
-      tentativeRepliRef.current >= 1 ||
+      etapeCascadeRef.current >= 2 ||
       !resultat.entryId ||
       (!resultat.hasPhoto && !resultat.photoR2Key)
     ) {
+      etapeCascadeRef.current = 3;
+      journaliserDiagnosticPwa(
+        'carte-resultat-photo',
+        'IMAGE_LOAD',
+        'Repli final sur silhouette apres echec cascade photo',
+        { entryId: resultat.entryId, etape: etapeCascadeRef.current, url: failingUrl }
+      );
       setPhotoErreur(true);
       return;
     }
-    tentativeRepliRef.current = 1;
-    const failingUrl = photoUrl;
 
-    const recuperer = async () => {
-      let nextUrl: string | null = null;
-      if (Platform.OS === 'web') {
-        nextUrl = await recupererPhotoCandidatDataUrl(resultat.entryId);
-      }
-      if (!nextUrl) {
-        nextUrl = await resoudreUrlPhotoCandidat({
-          entryId: resultat.entryId,
-          photoR2Key: resultat.photoR2Key,
-          forcerResignature: true,
-        });
-      }
-      if (!estMonteRef.current) return;
-      if (nextUrl && estUrlPhotoCandidatValide(nextUrl) && nextUrl !== failingUrl) {
-        setPhotoUrl(nextUrl);
-      } else {
-        setPhotoErreur(true);
+    recuperationEnCoursRef.current = true;
+
+    const executerCascade = async () => {
+      try {
+        // Étape 1 : re-signature fraîche d'URL signée
+        if (etapeCascadeRef.current === 0) {
+          etapeCascadeRef.current = 1;
+          journaliserDiagnosticPwa(
+            'carte-resultat-photo',
+            'IMAGE_LOAD',
+            'Echec chargement URL signee initiale, tentative re-signature',
+            { entryId: resultat.entryId, url: failingUrl }
+          );
+          const resigned = await resoudreUrlPhotoCandidat({
+            entryId: resultat.entryId,
+            photoR2Key: resultat.photoR2Key,
+            forcerResignature: true,
+          });
+          if (!estMonteRef.current) return;
+          if (resigned && estUrlPhotoCandidatValide(resigned) && !urlsEchoueesRef.current.has(resigned)) {
+            setPhotoUrl(resigned);
+            return;
+          }
+        }
+
+        // Étape 2 : repli serveur-à-serveur `as_data_url` (contourne CORS/pare-feu R2 sur PWA)
+        if (etapeCascadeRef.current <= 1) {
+          etapeCascadeRef.current = 2;
+          journaliserDiagnosticPwa(
+            'carte-resultat-photo',
+            'IMAGE_LOAD',
+            'Echec re-signature, tentative repli as_data_url',
+            { entryId: resultat.entryId }
+          );
+          const dataUrl = await recupererPhotoCandidatDataUrl(resultat.entryId);
+          if (!estMonteRef.current) return;
+          if (dataUrl && estUrlPhotoCandidatValide(dataUrl) && !urlsEchoueesRef.current.has(dataUrl)) {
+            setPhotoUrl(dataUrl);
+            return;
+          }
+        }
+
+        // Étape 3 : silhouette par défaut (arrêt définitif anti-boucle)
+        etapeCascadeRef.current = 3;
+        if (estMonteRef.current) {
+          setPhotoErreur(true);
+        }
+      } finally {
+        recuperationEnCoursRef.current = false;
       }
     };
 
-    void recuperer();
+    void executerCascade();
   };
 
   const photoAffichable = !photoErreur && estUrlPhotoCandidatValide(photoUrl) ? photoUrl : null;
@@ -157,35 +210,48 @@ export default function CarteResultatNeutre({ resultat, onPress }: CarteResultat
     >
       {/* Zone photo neutre ou silhouette/tête grisée */}
       <View style={styles.photoBox}>
-        {photoAffichable ? (
-          Platform.OS === 'web' ? (
-            React.createElement('img', {
-              src: photoAffichable,
-              alt: 'Photo candidat',
-              referrerPolicy: 'no-referrer',
-              draggable: false,
-              onError: handlePhotoError,
-              style: {
-                width: '100%',
-                height: '100%',
-                objectFit: 'cover',
-                display: 'block',
-              },
-            })
-          ) : (
-            <Image
-              source={{ uri: photoAffichable }}
-              style={styles.photoImg}
-              resizeMode="cover"
-              onError={handlePhotoError}
-            />
-          )
-        ) : (
+        {/* Silhouette de fond propre affichée pendant le chargement et en cas d'erreur */}
+        {(!photoAffichable || !photoPrete) && (
           <View style={styles.silhouetteWrap}>
             <View style={styles.silhouetteHead} />
             <View style={styles.silhouetteShoulders} />
           </View>
         )}
+
+        {photoAffichable &&
+          (Platform.OS === 'web' ? (
+            React.createElement('img', {
+              src: photoAffichable,
+              alt: 'Photo candidat',
+              decoding: 'async',
+              loading: 'eager',
+              referrerPolicy: 'no-referrer',
+              draggable: false,
+              onLoad: () => setPhotoPrete(true),
+              onError: handlePhotoError,
+              style: {
+                position: 'absolute',
+                inset: 0,
+                width: '100%',
+                height: '100%',
+                objectFit: 'cover',
+                display: 'block',
+                opacity: photoPrete ? 1 : 0,
+                transition: 'opacity 160ms ease',
+              },
+            })
+          ) : (
+            <Image
+              source={{ uri: photoAffichable }}
+              style={[
+                styles.photoImg,
+                { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, opacity: photoPrete ? 1 : 0 },
+              ]}
+              resizeMode="cover"
+              onLoad={() => setPhotoPrete(true)}
+              onError={handlePhotoError}
+            />
+          ))}
 
         <View style={[styles.badgeEtat, { backgroundColor: badgeInfo.bg }]}>
           <Ionicons name={badgeInfo.icon} size={11} color="#FFFFFF" />

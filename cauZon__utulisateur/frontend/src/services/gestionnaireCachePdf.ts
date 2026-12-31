@@ -297,13 +297,29 @@ export async function recupererUrlBlobPdf(docId: string, userId?: string | null)
   if (urlMemoire) return urlMemoire;
 
   const blob = await recupererPdfLocal(docId, userId);
-  if (blob && blob.size > 0) {
+  if (blob && blob.size >= 64) {
     const urlLocale = URL.createObjectURL(blob);
     objectUrlsMemoire.set(cle, urlLocale);
     return urlLocale;
   }
 
   return null;
+}
+
+/**
+ * Révoque proprement l'ObjectURL en mémoire au démontage du lecteur PDF
+ * sans effacer le binaire stocké dans IndexedDB (libère la RAM du navigateur).
+ */
+export function libererUrlBlobSession(docId: string, userId?: string | null): void {
+  if (Platform.OS !== 'web' || !docId || !userId) return;
+  try {
+    const cle = normaliserClePdf(docId, userId);
+    const urlMemoire = objectUrlsMemoire.get(cle);
+    if (urlMemoire && urlMemoire.startsWith('blob:')) {
+      URL.revokeObjectURL(urlMemoire);
+      objectUrlsMemoire.delete(cle);
+    }
+  } catch (_) {}
 }
 
 /**

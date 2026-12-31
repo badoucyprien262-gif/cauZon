@@ -25,6 +25,7 @@ import {
 } from '../services/serviceResultatsExamens';
 import { telechargerPdfResultatDansAppareil } from '../services/generateurPdfResultat';
 import { structurerMatieresEnMatricePeriodique } from '../services/detecteurFormatResultats';
+import { journaliserDiagnosticPwa } from '../utils/diagnosticPwa';
 import type {
   ResultatExamenDebloque,
   ResultatExamenNeutre,
@@ -73,11 +74,18 @@ export default function ModaleConsultationResultat({
   const [modaleConnexionVisible, setModaleConnexionVisible] = useState(false);
   const [erreurTexte, setErreurTexte] = useState<string | null>(null);
   const [photoDebloqueeUrl, setPhotoDebloqueeUrl] = useState<string | null>(null);
+  const [photoDebloqueePrete, setPhotoDebloqueePrete] = useState(false);
   const [photoDebloqueeErreur, setPhotoDebloqueeErreur] = useState(false);
-  const repliPhotoDebloqueeRef = useRef(0);
+  const etapeDebloqueeRef = useRef<0 | 1 | 2 | 3>(0);
+  const urlsEchoueesDebloqueeRef = useRef<Set<string>>(new Set());
+  const recupDebloqueeEnCoursRef = useRef(false);
+
   const [photoNeutreUrl, setPhotoNeutreUrl] = useState<string | null>(null);
+  const [photoNeutrePrete, setPhotoNeutrePrete] = useState(false);
   const [photoNeutreErreur, setPhotoNeutreErreur] = useState(false);
-  const repliPhotoNeutreRef = useRef(0);
+  const etapeNeutreRef = useRef<0 | 1 | 2 | 3>(0);
+  const urlsEchoueesNeutreRef = useRef<Set<string>>(new Set());
+  const recupNeutreEnCoursRef = useRef(false);
   const estMonteRef = useRef(true);
 
   useEffect(() => {
@@ -90,7 +98,10 @@ export default function ModaleConsultationResultat({
   // Synchronisation & résolution résiliente de la photo (vue débloquée)
   useEffect(() => {
     let cancelled = false;
-    repliPhotoDebloqueeRef.current = 0;
+    etapeDebloqueeRef.current = 0;
+    urlsEchoueesDebloqueeRef.current = new Set();
+    recupDebloqueeEnCoursRef.current = false;
+    setPhotoDebloqueePrete(false);
     setPhotoDebloqueeErreur(false);
 
     if (!resultatDebloque) {
@@ -124,7 +135,10 @@ export default function ModaleConsultationResultat({
   // Synchronisation & résolution résiliente de la photo (vue verrouillée)
   useEffect(() => {
     let cancelled = false;
-    repliPhotoNeutreRef.current = 0;
+    etapeNeutreRef.current = 0;
+    urlsEchoueesNeutreRef.current = new Set();
+    recupNeutreEnCoursRef.current = false;
+    setPhotoNeutrePrete(false);
     setPhotoNeutreErreur(false);
 
     if (!visible || !resultatNeutre) {
@@ -162,73 +176,161 @@ export default function ModaleConsultationResultat({
   ]);
 
   const handleErreurPhotoDebloquee = () => {
+    if (recupDebloqueeEnCoursRef.current) return;
+    const failingUrl = photoDebloqueeUrl || '';
+    if (failingUrl) urlsEchoueesDebloqueeRef.current.add(failingUrl);
+    setPhotoDebloqueePrete(false);
+
     if (
-      repliPhotoDebloqueeRef.current >= 1 ||
+      etapeDebloqueeRef.current >= 2 ||
       !resultatDebloque?.entryId ||
       !resultatDebloque?.photoR2Key
     ) {
+      etapeDebloqueeRef.current = 3;
+      journaliserDiagnosticPwa(
+        'modale-resultat-photo',
+        'IMAGE_LOAD',
+        'Vue debloquee: repli silhouette apres cascade complete',
+        { entryId: resultatDebloque?.entryId, url: failingUrl }
+      );
       setPhotoDebloqueeErreur(true);
       return;
     }
-    repliPhotoDebloqueeRef.current = 1;
-    const failingUrl = photoDebloqueeUrl;
 
-    const recuperer = async () => {
-      let nextUrl: string | null = null;
-      if (Platform.OS === 'web') {
-        nextUrl = await recupererPhotoCandidatDataUrl(resultatDebloque.entryId);
-      }
-      if (!nextUrl) {
-        nextUrl = await resoudreUrlPhotoCandidat({
-          entryId: resultatDebloque.entryId,
-          photoR2Key: resultatDebloque.photoR2Key,
-          forcerResignature: true,
-        });
-      }
-      if (!estMonteRef.current) return;
-      if (nextUrl && estUrlPhotoCandidatValide(nextUrl) && nextUrl !== failingUrl) {
-        setPhotoDebloqueeUrl(nextUrl);
-      } else {
-        setPhotoDebloqueeErreur(true);
+    recupDebloqueeEnCoursRef.current = true;
+    const executerCascade = async () => {
+      try {
+        if (etapeDebloqueeRef.current === 0) {
+          etapeDebloqueeRef.current = 1;
+          journaliserDiagnosticPwa(
+            'modale-resultat-photo',
+            'IMAGE_LOAD',
+            'Vue debloquee: echec URL signee, tentative re-signature',
+            { entryId: resultatDebloque.entryId, url: failingUrl }
+          );
+          const resigned = await resoudreUrlPhotoCandidat({
+            entryId: resultatDebloque.entryId,
+            photoR2Key: resultatDebloque.photoR2Key,
+            forcerResignature: true,
+          });
+          if (!estMonteRef.current) return;
+          if (
+            resigned &&
+            estUrlPhotoCandidatValide(resigned) &&
+            !urlsEchoueesDebloqueeRef.current.has(resigned)
+          ) {
+            setPhotoDebloqueeUrl(resigned);
+            return;
+          }
+        }
+
+        if (etapeDebloqueeRef.current <= 1) {
+          etapeDebloqueeRef.current = 2;
+          journaliserDiagnosticPwa(
+            'modale-resultat-photo',
+            'IMAGE_LOAD',
+            'Vue debloquee: echec re-signature, tentative as_data_url',
+            { entryId: resultatDebloque.entryId }
+          );
+          const dataUrl = await recupererPhotoCandidatDataUrl(resultatDebloque.entryId);
+          if (!estMonteRef.current) return;
+          if (
+            dataUrl &&
+            estUrlPhotoCandidatValide(dataUrl) &&
+            !urlsEchoueesDebloqueeRef.current.has(dataUrl)
+          ) {
+            setPhotoDebloqueeUrl(dataUrl);
+            return;
+          }
+        }
+
+        etapeDebloqueeRef.current = 3;
+        if (estMonteRef.current) setPhotoDebloqueeErreur(true);
+      } finally {
+        recupDebloqueeEnCoursRef.current = false;
       }
     };
 
-    void recuperer();
+    void executerCascade();
   };
 
   const handleErreurPhotoNeutre = () => {
+    if (recupNeutreEnCoursRef.current) return;
+    const failingUrl = photoNeutreUrl || '';
+    if (failingUrl) urlsEchoueesNeutreRef.current.add(failingUrl);
+    setPhotoNeutrePrete(false);
+
     if (
-      repliPhotoNeutreRef.current >= 1 ||
+      etapeNeutreRef.current >= 2 ||
       !resultatNeutre?.entryId ||
       (!resultatNeutre?.hasPhoto && !resultatNeutre?.photoR2Key)
     ) {
+      etapeNeutreRef.current = 3;
+      journaliserDiagnosticPwa(
+        'modale-resultat-photo',
+        'IMAGE_LOAD',
+        'Vue verrouillee: repli silhouette apres cascade complete',
+        { entryId: resultatNeutre?.entryId, url: failingUrl }
+      );
       setPhotoNeutreErreur(true);
       return;
     }
-    repliPhotoNeutreRef.current = 1;
-    const failingUrl = photoNeutreUrl;
 
-    const recuperer = async () => {
-      let nextUrl: string | null = null;
-      if (Platform.OS === 'web') {
-        nextUrl = await recupererPhotoCandidatDataUrl(resultatNeutre.entryId);
-      }
-      if (!nextUrl) {
-        nextUrl = await resoudreUrlPhotoCandidat({
-          entryId: resultatNeutre.entryId,
-          photoR2Key: resultatNeutre.photoR2Key,
-          forcerResignature: true,
-        });
-      }
-      if (!estMonteRef.current) return;
-      if (nextUrl && estUrlPhotoCandidatValide(nextUrl) && nextUrl !== failingUrl) {
-        setPhotoNeutreUrl(nextUrl);
-      } else {
-        setPhotoNeutreErreur(true);
+    recupNeutreEnCoursRef.current = true;
+    const executerCascade = async () => {
+      try {
+        if (etapeNeutreRef.current === 0) {
+          etapeNeutreRef.current = 1;
+          journaliserDiagnosticPwa(
+            'modale-resultat-photo',
+            'IMAGE_LOAD',
+            'Vue verrouillee: echec URL signee, tentative re-signature',
+            { entryId: resultatNeutre.entryId, url: failingUrl }
+          );
+          const resigned = await resoudreUrlPhotoCandidat({
+            entryId: resultatNeutre.entryId,
+            photoR2Key: resultatNeutre.photoR2Key,
+            forcerResignature: true,
+          });
+          if (!estMonteRef.current) return;
+          if (
+            resigned &&
+            estUrlPhotoCandidatValide(resigned) &&
+            !urlsEchoueesNeutreRef.current.has(resigned)
+          ) {
+            setPhotoNeutreUrl(resigned);
+            return;
+          }
+        }
+
+        if (etapeNeutreRef.current <= 1) {
+          etapeNeutreRef.current = 2;
+          journaliserDiagnosticPwa(
+            'modale-resultat-photo',
+            'IMAGE_LOAD',
+            'Vue verrouillee: echec re-signature, tentative as_data_url',
+            { entryId: resultatNeutre.entryId }
+          );
+          const dataUrl = await recupererPhotoCandidatDataUrl(resultatNeutre.entryId);
+          if (!estMonteRef.current) return;
+          if (
+            dataUrl &&
+            estUrlPhotoCandidatValide(dataUrl) &&
+            !urlsEchoueesNeutreRef.current.has(dataUrl)
+          ) {
+            setPhotoNeutreUrl(dataUrl);
+            return;
+          }
+        }
+
+        etapeNeutreRef.current = 3;
+        if (estMonteRef.current) setPhotoNeutreErreur(true);
+      } finally {
+        recupNeutreEnCoursRef.current = false;
       }
     };
 
-    void recuperer();
+    void executerCascade();
   };
 
   const photoDebloqueeAffichable =
@@ -425,35 +527,46 @@ export default function ModaleConsultationResultat({
                 <View style={styles.previewPaper}>
                   <View style={styles.paperTopRow}>
                     <View style={styles.paperPhotoBox}>
-                      {photoDebloqueeAffichable ? (
-                        Platform.OS === 'web' ? (
-                          React.createElement('img', {
-                            src: photoDebloqueeAffichable,
-                            alt: 'Photo candidat',
-                            referrerPolicy: 'no-referrer',
-                            draggable: false,
-                            onError: handleErreurPhotoDebloquee,
-                            style: {
-                              width: '100%',
-                              height: '100%',
-                              objectFit: 'cover',
-                              display: 'block',
-                            },
-                          })
-                        ) : (
-                          <Image
-                            source={{ uri: photoDebloqueeAffichable }}
-                            style={styles.paperPhoto}
-                            resizeMode="cover"
-                            onError={handleErreurPhotoDebloquee}
-                          />
-                        )
-                      ) : (
+                      {(!photoDebloqueeAffichable || !photoDebloqueePrete) && (
                         <View style={styles.miniSilhouette}>
                           <View style={styles.miniHead} />
                           <View style={styles.miniBody} />
                         </View>
                       )}
+                      {photoDebloqueeAffichable &&
+                        (Platform.OS === 'web' ? (
+                          React.createElement('img', {
+                            src: photoDebloqueeAffichable,
+                            alt: 'Photo candidat',
+                            decoding: 'async',
+                            loading: 'eager',
+                            referrerPolicy: 'no-referrer',
+                            draggable: false,
+                            onLoad: () => setPhotoDebloqueePrete(true),
+                            onError: handleErreurPhotoDebloquee,
+                            style: {
+                              position: 'absolute',
+                              inset: 0,
+                              width: '100%',
+                              height: '100%',
+                              objectFit: 'cover',
+                              display: 'block',
+                              opacity: photoDebloqueePrete ? 1 : 0,
+                              transition: 'opacity 160ms ease',
+                            },
+                          })
+                        ) : (
+                          <Image
+                            source={{ uri: photoDebloqueeAffichable }}
+                            style={[
+                              styles.paperPhoto,
+                              { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, opacity: photoDebloqueePrete ? 1 : 0 },
+                            ]}
+                            resizeMode="cover"
+                            onLoad={() => setPhotoDebloqueePrete(true)}
+                            onError={handleErreurPhotoDebloquee}
+                          />
+                        ))}
                     </View>
                     <View style={{ flex: 1, gap: 4 }}>
                       <Text style={styles.paperLabel}>CANDIDAT(E)</Text>
@@ -483,8 +596,16 @@ export default function ModaleConsultationResultat({
                     </View>
                   )}
 
-                  {resultatDebloque.hasMatieresNotes && resultatDebloque.matieresNotes.length > 0 && (() => {
-                    const matrice = structurerMatieresEnMatricePeriodique(resultatDebloque.matieresNotes);
+                  {resultatDebloque.hasMatieresNotes && Array.isArray(resultatDebloque.matieresNotes) && (() => {
+                    // Mode miroir strict : ne conserver que les matières/notes réellement présentes
+                    const lignesValides = resultatDebloque.matieresNotes.filter(
+                      (item) =>
+                        String(item?.matiere || '').trim().length > 0 &&
+                        String(item?.note || '').trim().length > 0
+                    );
+                    if (lignesValides.length === 0) return null;
+
+                    const matrice = structurerMatieresEnMatricePeriodique(lignesValides);
                     if (matrice) {
                       const hasPeriodicAvgs = Object.keys(matrice.moyennesParPeriode).length > 0;
                       return (
@@ -574,7 +695,7 @@ export default function ModaleConsultationResultat({
                           <Text style={styles.tableHeaderTxt}>Matière</Text>
                           <Text style={styles.tableHeaderTxt}>Note</Text>
                         </View>
-                        {resultatDebloque.matieresNotes.map((mn, i) => (
+                        {lignesValides.map((mn, i) => (
                           <View
                             key={`${mn.matiere}-${i}`}
                             style={[styles.tableRow, i % 2 === 1 && styles.tableRowAlt]}
@@ -609,36 +730,47 @@ export default function ModaleConsultationResultat({
               /* ── DOCUMENT FERMÉ (PAYANT) ───────────────────────────────────── */
               <View style={styles.lockedWrap}>
                 <View style={styles.lockedPhotoCircle}>
-                  {photoNeutreAffichable ? (
-                    Platform.OS === 'web' ? (
-                      React.createElement('img', {
-                        src: photoNeutreAffichable,
-                        alt: 'Photo candidat',
-                        referrerPolicy: 'no-referrer',
-                        draggable: false,
-                        onError: handleErreurPhotoNeutre,
-                        style: {
-                          width: '100%',
-                          height: '100%',
-                          objectFit: 'cover',
-                          borderRadius: '50%',
-                          display: 'block',
-                        },
-                      })
-                    ) : (
-                      <Image
-                        source={{ uri: photoNeutreAffichable }}
-                        style={styles.lockedPhoto}
-                        resizeMode="cover"
-                        onError={handleErreurPhotoNeutre}
-                      />
-                    )
-                  ) : (
+                  {(!photoNeutreAffichable || !photoNeutrePrete) && (
                     <View style={styles.miniSilhouette}>
                       <View style={styles.miniHead} />
                       <View style={styles.miniBody} />
                     </View>
                   )}
+                  {photoNeutreAffichable &&
+                    (Platform.OS === 'web' ? (
+                      React.createElement('img', {
+                        src: photoNeutreAffichable,
+                        alt: 'Photo candidat',
+                        decoding: 'async',
+                        loading: 'eager',
+                        referrerPolicy: 'no-referrer',
+                        draggable: false,
+                        onLoad: () => setPhotoNeutrePrete(true),
+                        onError: handleErreurPhotoNeutre,
+                        style: {
+                          position: 'absolute',
+                          inset: 0,
+                          width: '100%',
+                          height: '100%',
+                          objectFit: 'cover',
+                          borderRadius: '50%',
+                          display: 'block',
+                          opacity: photoNeutrePrete ? 1 : 0,
+                          transition: 'opacity 160ms ease',
+                        },
+                      })
+                    ) : (
+                      <Image
+                        source={{ uri: photoNeutreAffichable }}
+                        style={[
+                          styles.lockedPhoto,
+                          { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, opacity: photoNeutrePrete ? 1 : 0 },
+                        ]}
+                        resizeMode="cover"
+                        onLoad={() => setPhotoNeutrePrete(true)}
+                        onError={handleErreurPhotoNeutre}
+                      />
+                    ))}
                   <View style={styles.lockOverlayPill}>
                     <Ionicons name="lock-closed" size={13} color="#FFFFFF" />
                   </View>
@@ -884,6 +1016,7 @@ const getStyles = (c: any) =>
       height: 82,
       borderRadius: 12,
       backgroundColor: c.estSombre ? '#27272A' : '#ECEAE6',
+      position: 'relative',
       overflow: 'hidden',
       alignItems: 'center',
       justifyContent: 'center',

@@ -1,6 +1,9 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react';
 import type { LecteurPdfProps } from '../../components/PdfViewer/types';
 import { chargerPdfJs, extrairePdfBytes, ouvrirDocumentPdfJs } from '../../components/PdfViewer/pdfjsLoader';
+import { classifierErreurPwa, journaliserDiagnosticPwa } from '../../utils/diagnosticPwa';
+
+const FENETRE_GLISSANTE_MOBILE_RAYON = 1; // Rendu strict page courante +- 1 (anti-crash RAM Safari iOS / Android PWA)
 
 /**
  * LecteurPwaMobile (Bloc 3 - PWA Mobile / iOS Safari & Android Chrome)
@@ -62,15 +65,18 @@ export const LecteurPwaMobile: React.FC<LecteurPdfProps> = ({
   const [pageCourante, setPageCourante] = useState<number>(1);
   const [nombrePagesTotal, setNombrePagesTotal] = useState<number>(0);
   const [tentativeKey, setTentativeKey] = useState<number>(0);
+  const [modeCompatibilite, setModeCompatibilite] = useState<boolean>(false);
   const [visualZoomPercent, setVisualZoomPercent] = useState<number>(Math.round((scale || 1.0) * 100));
 
   // Références techniques PDF & Rendu
   const pdfDocRef = useRef<any>(null);
+  const pageInstancesRef = useRef<{ [pageNumber: number]: any }>({});
   const pageRenderTasks = useRef<{ [pageNumber: number]: any }>({});
   const canvasRefs = useRef<{ [pageNumber: number]: HTMLCanvasElement }>({});
   const wrapperRefs = useRef<{ [pageNumber: number]: HTMLElement }>({});
   const renderedScalesMap = useRef<Map<number, number>>(new Map());
   const pagesVisiblesRef = useRef<Set<number>>(new Set([1]));
+  const maxPagesAutoriseesRef = useRef<number>(1);
   const targetWidthRef = useRef<number>(360);
   const baseWidthRef = useRef<number>(360);
   const baseHeightRef = useRef<number>(508);
@@ -97,6 +103,73 @@ export const LecteurPwaMobile: React.FC<LecteurPdfProps> = ({
     onReessayer?.();
   }, [onReessayer]);
 
+  // 🧹 Libération stricte de la mémoire GPU/Canvas hors fenêtre glissante [pageCourante +- 1]
+  const libererPagesHorsFenetreMobile = useCallback((centrePage: number) => {
+    const pagesConnues = new Set<number>([
+      ...Array.from(renderedScalesMap.current.keys()),
+      ...Object.keys(canvasRefs.current).map(Number),
+      ...Object.keys(pageRenderTasks.current).map(Number),
+      ...Object.keys(pageInstancesRef.current).map(Number),
+    ]);
+
+    pagesConnues.forEach((pNum) => {
+      if (!Number.isFinite(pNum)) return;
+      if (Math.abs(pNum - centrePage) <= FENETRE_GLISSANTE_MOBILE_RAYON) return;
+
+      if (pageRenderTasks.current[pNum]) {
+        try {
+          pageRenderTasks.current[pNum].cancel();
+        } catch (_) {}
+        delete pageRenderTasks.current[pNum];
+      }
+
+      const canvas = canvasRefs.current[pNum];
+      if (canvas) {
+        try {
+          canvas.width = 0;
+          canvas.height = 0;
+          canvas.remove();
+        } catch (_) {}
+        delete canvasRefs.current[pNum];
+      }
+
+      const wrapper = wrapperRefs.current[pNum];
+      if (wrapper) {
+        wrapper.querySelectorAll('.cauzon-crossfade-canvas').forEach((el) => {
+          try {
+            (el as HTMLCanvasElement).width = 0;
+            (el as HTMLCanvasElement).height = 0;
+            el.remove();
+          } catch (_) {}
+        });
+        if (!wrapper.querySelector('.cauzon-page-placeholder')) {
+          const placeholder = document.createElement('div');
+          placeholder.className = 'cauzon-page-placeholder';
+          placeholder.style.display = 'flex';
+          placeholder.style.alignItems = 'center';
+          placeholder.style.justifyContent = 'center';
+          placeholder.style.width = '100%';
+          placeholder.style.height = '100%';
+          placeholder.style.color = '#94A3B8';
+          placeholder.style.fontSize = '13px';
+          placeholder.style.fontWeight = '600';
+          placeholder.style.backgroundColor = '#FAFAFA';
+          placeholder.innerHTML = `<span>Page ${pNum}...</span>`;
+          wrapper.appendChild(placeholder);
+        }
+      }
+
+      if (pageInstancesRef.current[pNum]) {
+        try {
+          pageInstancesRef.current[pNum].cleanup?.();
+        } catch (_) {}
+        delete pageInstancesRef.current[pNum];
+      }
+
+      renderedScalesMap.current.delete(pNum);
+    });
+  }, []);
+
   // 🎯 Rendu vectoriel haute netteté Canvas via Double-Buffering et Cross-Fade 100ms
   const rasteriserPageMobile = useCallback(async (
     pageNumber: number,
@@ -105,6 +178,11 @@ export const LecteurPwaMobile: React.FC<LecteurPdfProps> = ({
   ) => {
     const pdfDoc = pdfDocRef.current;
     if (!pdfDoc) return;
+
+    // Respect strict de la fenêtre glissante [pageCourante +- 1]
+    if (Math.abs(pageNumber - pageCouranteRef.current) > FENETRE_GLISSANTE_MOBILE_RAYON) {
+      return;
+    }
 
     // 1. Annulation impérative de la tâche précédente si active
     if (pageRenderTasks.current[pageNumber]) {
@@ -123,7 +201,8 @@ export const LecteurPwaMobile: React.FC<LecteurPdfProps> = ({
     if (!wrapper) return;
 
     try {
-      const page = pageInstance || (await pdfDoc.getPage(pageNumber));
+      const page = pageInstance || pageInstancesRef.current[pageNumber] || (await pdfDoc.getPage(pageNumber));
+      pageInstancesRef.current[pageNumber] = page;
       const unscaledViewport = page.getViewport({ scale: 1.0 });
 
       // Plafond DPR adapté : 1.75 max sur iOS Safari (limite mémoire canvas WebKit), 2.0 sur Android Web
@@ -225,7 +304,9 @@ export const LecteurPwaMobile: React.FC<LecteurPdfProps> = ({
       }, 100);
     } catch (err: any) {
       if (err?.name !== 'RenderingCancelledException') {
-        console.warn(`[LecteurPwaMobile] Erreur rendu page ${pageNumber} :`, err);
+        journaliserDiagnosticPwa('pdf-mobile-render', classifierErreurPwa(err), err?.message || `Erreur rendu page ${pageNumber}`, {
+          pageNumber,
+        });
       }
     } finally {
       if (pageRenderTasks.current[pageNumber]) {
@@ -233,6 +314,23 @@ export const LecteurPwaMobile: React.FC<LecteurPdfProps> = ({
       }
     }
   }, []);
+
+  const maintenirFenetreGlissanteMobile = useCallback(
+    (centrePage: number, zoomCible: number) => {
+      libererPagesHorsFenetreMobile(centrePage);
+      const maxP = maxPagesAutoriseesRef.current || 1;
+      const ordre = [centrePage, centrePage + 1, centrePage - 1].filter(
+        (p) => p >= 1 && p <= maxP
+      );
+      ordre.forEach((pNum) => {
+        const rendu = renderedScalesMap.current.get(pNum);
+        if (rendu === undefined || Math.abs(rendu - zoomCible) >= 0.01) {
+          void rasteriserPageMobile(pNum, zoomCible);
+        }
+      });
+    },
+    [libererPagesHorsFenetreMobile, rasteriserPageMobile]
+  );
 
   // 🎯 Handoff synchrone atomique à zéro layout shift (Continuité spatiale absolue du point focal)
   const commettreZoomStabilisation = useCallback((targetZoom: number) => {
@@ -320,15 +418,9 @@ export const LecteurPwaMobile: React.FC<LecteurPdfProps> = ({
     focalPointRef.current = null;
     isGestureActiveRef.current = false;
 
-    // 4. Re-rastérisation vectorielle HD des pages visibles
-    const pages = pagesVisiblesRef.current.size > 0
-      ? Array.from(pagesVisiblesRef.current)
-      : [pageCouranteRef.current || 1];
-
-    pages.forEach(pNum => {
-      rasteriserPageMobile(pNum, newZoom);
-    });
-  }, [rasteriserPageMobile]);
+    // 4. Re-rastérisation vectorielle HD de la fenêtre glissante [pageCourante +- 1] + purge hors-fenêtre
+    maintenirFenetreGlissanteMobile(pageCouranteRef.current || 1, newZoom);
+  }, [maintenirFenetreGlissanteMobile]);
 
   // 🚀 Animation fluide du double-tap ou des boutons via transition CSS 150ms
   const animerZoomMobile = useCallback((targetZoomCalcul: (prev: number) => number, focalCoords?: { clientX: number; clientY: number }) => {
@@ -420,8 +512,14 @@ export const LecteurPwaMobile: React.FC<LecteurPdfProps> = ({
         ]);
         if (!actif) return;
 
-        const pdf = await ouvrirDocumentPdfJs(pdfjsLib, pdfData, 14000);
-        if (!actif) return;
+        const pdf = await ouvrirDocumentPdfJs(pdfjsLib, pdfData, {
+          timeoutMs: 14000,
+          modeCompatibilite,
+        });
+        if (!actif) {
+          try { pdf.destroy?.(); } catch (_) {}
+          return;
+        }
 
         pdfDocRef.current = pdf;
         const totalPages = pdf.numPages;
@@ -468,6 +566,7 @@ export const LecteurPwaMobile: React.FC<LecteurPdfProps> = ({
             (limiteApercuType === 'pourcentage' ? Math.max(1, Math.round(totalPages * ((Number(limiteApercuValeur) || 30) / 100))) : 2);
           maxPages = Math.min(Math.max(1, limitePagesEffectives), totalPages);
         }
+        maxPagesAutoriseesRef.current = maxPages;
 
         const wrappersElements: HTMLElement[] = [];
 
@@ -593,13 +692,17 @@ export const LecteurPwaMobile: React.FC<LecteurPdfProps> = ({
           if (bVip) bVip.onclick = () => onVipRef.current?.();
         }
 
-        // 🚀 Rendu prioritaire Page 1 (< 800 ms)
+        // 🚀 Rendu prioritaire Page 1 (< 800 ms) + préchauffage Page 2 (fenêtre glissante +- 1)
+        pageCouranteRef.current = 1;
         await rasteriserPageMobile(1, committedZoomRef.current, page1);
         if (!actif) return;
 
         setChargement(false);
+        if (maxPages >= 2) {
+          void rasteriserPageMobile(2, committedZoomRef.current);
+        }
 
-        // Lazy-rendering des pages 2 à N via IntersectionObserver (rootMargin: '300px')
+        // Lazy-rendering borné à la fenêtre glissante [pageCourante +- 1]
         lazyObserver = new IntersectionObserver(
           (entries) => {
             for (const entry of entries) {
@@ -607,6 +710,9 @@ export const LecteurPwaMobile: React.FC<LecteurPdfProps> = ({
                 const pageAttr = entry.target.getAttribute('data-page');
                 if (pageAttr) {
                   const pNum = parseInt(pageAttr, 10);
+                  if (Math.abs(pNum - pageCouranteRef.current) > FENETRE_GLISSANTE_MOBILE_RAYON) {
+                    continue;
+                  }
                   const rendu = renderedScalesMap.current.get(pNum);
                   if (rendu === undefined || rendu !== committedZoomRef.current) {
                     rasteriserPageMobile(pNum, committedZoomRef.current);
@@ -622,19 +728,24 @@ export const LecteurPwaMobile: React.FC<LecteurPdfProps> = ({
 
         pageObserver = new IntersectionObserver(
           (entries) => {
+            let nouvellePageActive: number | null = null;
             for (const entry of entries) {
               const pageAttr = entry.target.getAttribute('data-page');
               if (pageAttr) {
                 const pNum = parseInt(pageAttr, 10);
                 if (entry.isIntersecting) {
                   pagesVisiblesRef.current.add(pNum);
-                  setPageCourante(pNum);
-                  pageCouranteRef.current = pNum;
-                  onPageChangeRef.current?.(pNum, totalPages);
+                  nouvellePageActive = pNum;
                 } else {
                   pagesVisiblesRef.current.delete(pNum);
                 }
               }
+            }
+            if (nouvellePageActive !== null && nouvellePageActive !== pageCouranteRef.current) {
+              pageCouranteRef.current = nouvellePageActive;
+              setPageCourante(nouvellePageActive);
+              onPageChangeRef.current?.(nouvellePageActive, totalPages);
+              maintenirFenetreGlissanteMobile(nouvellePageActive, committedZoomRef.current);
             }
           },
           { root: container, threshold: 0.1 }
@@ -642,7 +753,10 @@ export const LecteurPwaMobile: React.FC<LecteurPdfProps> = ({
 
         wrappersElements.forEach(w => pageObserver?.observe(w));
       } catch (err: any) {
-        console.error('[LecteurPwaMobile] Erreur chargement :', err);
+        journaliserDiagnosticPwa('pdf-mobile-init', classifierErreurPwa(err), err?.message || 'Erreur chargement PDF mobile', {
+          source: sourceCible || '',
+          modeCompatibilite,
+        });
         if (actif) {
           setErreur(err?.message || 'Impossible d\'afficher le document.');
           setChargement(false);
@@ -657,22 +771,38 @@ export const LecteurPwaMobile: React.FC<LecteurPdfProps> = ({
       actif = false;
       if (lazyObserver) lazyObserver.disconnect();
       if (pageObserver) pageObserver.disconnect();
+      if (zoomDebounceTimerRef.current) clearTimeout(zoomDebounceTimerRef.current);
 
       Object.keys(pageRenderTasks.current).forEach(key => {
         try { pageRenderTasks.current[Number(key)]?.cancel(); } catch (_) {}
       });
       pageRenderTasks.current = {};
+      Object.values(canvasRefs.current).forEach((canvas) => {
+        try {
+          canvas.width = 0;
+          canvas.height = 0;
+        } catch (_) {}
+      });
       canvasRefs.current = {};
+      Object.keys(pageInstancesRef.current).forEach((key) => {
+        try { pageInstancesRef.current[Number(key)]?.cleanup?.(); } catch (_) {}
+      });
+      pageInstancesRef.current = {};
       wrapperRefs.current = {};
       pagesVisiblesRef.current.clear();
       renderedScalesMap.current.clear();
+
+      if (pdfDocRef.current) {
+        try { pdfDocRef.current.destroy?.(); } catch (_) {}
+        pdfDocRef.current = null;
+      }
 
       if (containerRef.current) {
         containerRef.current.innerHTML = '';
       }
       pagesLayerRef.current = null;
     };
-  }, [sourceCible, urlFichier, estVerrouille, limiteApercuPages, limiteApercuType, limiteApercuValeur, prix, estAbonneVIP, creditsAbonnementRestants, tentativeKey, rasteriserPageMobile]);
+  }, [sourceCible, urlFichier, estVerrouille, limiteApercuPages, limiteApercuType, limiteApercuValeur, prix, estAbonneVIP, creditsAbonnementRestants, tentativeKey, modeCompatibilite, rasteriserPageMobile, maintenirFenetreGlissanteMobile]);
 
   // Écouteur tactile natif haute précision pour Pinch-to-zoom (2 doigts) & Double-tap
   useEffect(() => {
@@ -984,22 +1114,43 @@ export const LecteurPwaMobile: React.FC<LecteurPdfProps> = ({
           <div style={{ color: '#64748B', fontSize: '12px', maxWidth: '280px' }}>
             {erreur}
           </div>
-          <button
-            onClick={reessayerChargement}
-            style={{
-              marginTop: '6px',
-              padding: '9px 18px',
-              borderRadius: '10px',
-              backgroundColor: '#6B1124',
-              color: '#FFFFFF',
-              border: 'none',
-              fontWeight: 700,
-              fontSize: '12px',
-              cursor: 'pointer',
-            }}
-          >
-            🔄 Réessayer
-          </button>
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', justifyContent: 'center', marginTop: '6px' }}>
+            <button
+              onClick={reessayerChargement}
+              style={{
+                padding: '9px 18px',
+                borderRadius: '10px',
+                backgroundColor: '#6B1124',
+                color: '#FFFFFF',
+                border: 'none',
+                fontWeight: 700,
+                fontSize: '12px',
+                cursor: 'pointer',
+              }}
+            >
+              🔄 Réessayer (flux frais)
+            </button>
+            <button
+              onClick={() => {
+                setModeCompatibilite(true);
+                setErreur(null);
+                setChargement(true);
+                setTentativeKey((k) => k + 1);
+              }}
+              style={{
+                padding: '9px 14px',
+                borderRadius: '10px',
+                backgroundColor: estSombre ? '#1E293B' : '#E2E8F0',
+                color: estSombre ? '#F1F5F9' : '#1E293B',
+                border: 'none',
+                fontWeight: 700,
+                fontSize: '12px',
+                cursor: 'pointer',
+              }}
+            >
+              🛡️ Mode compatibilité
+            </button>
+          </div>
         </div>
       )}
 
