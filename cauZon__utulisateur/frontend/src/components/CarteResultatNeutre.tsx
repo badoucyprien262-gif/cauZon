@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   StyleSheet,
   Text,
@@ -9,6 +9,11 @@ import {
 } from 'react-native';
 import { Ionicons } from './AppIcon';
 import { useApp } from '../store/ContexteApp';
+import {
+  estUrlPhotoCandidatValide,
+  recupererPhotoCandidatDataUrl,
+  resoudreUrlPhotoCandidat,
+} from '../services/serviceResultatsExamens';
 import type { ResultatExamenNeutre } from '../types/resultatsExamens';
 
 interface CarteResultatNeutreProps {
@@ -24,6 +29,87 @@ interface CarteResultatNeutreProps {
 export default function CarteResultatNeutre({ resultat, onPress }: CarteResultatNeutreProps) {
   const { couleurs } = useApp();
   const styles = getStyles(couleurs);
+
+  const [photoUrl, setPhotoUrl] = useState<string | null>(() =>
+    estUrlPhotoCandidatValide(resultat.photoSignedUrl)
+      ? String(resultat.photoSignedUrl).trim()
+      : null
+  );
+  const [photoErreur, setPhotoErreur] = useState(false);
+  const tentativeRepliRef = useRef(0);
+  const estMonteRef = useRef(true);
+
+  useEffect(() => {
+    estMonteRef.current = true;
+    return () => {
+      estMonteRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    tentativeRepliRef.current = 0;
+    setPhotoErreur(false);
+
+    if (estUrlPhotoCandidatValide(resultat.photoSignedUrl)) {
+      setPhotoUrl(String(resultat.photoSignedUrl).trim());
+      return;
+    }
+
+    setPhotoUrl(null);
+    if ((resultat.hasPhoto || resultat.photoR2Key) && resultat.entryId) {
+      resoudreUrlPhotoCandidat({
+        entryId: resultat.entryId,
+        photoR2Key: resultat.photoR2Key,
+      }).then((resolved) => {
+        if (cancelled || !estMonteRef.current) return;
+        if (resolved && estUrlPhotoCandidatValide(resolved)) {
+          setPhotoUrl(resolved);
+        }
+      });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [resultat.entryId, resultat.photoSignedUrl, resultat.photoR2Key, resultat.hasPhoto]);
+
+  const handlePhotoError = () => {
+    if (
+      tentativeRepliRef.current >= 1 ||
+      !resultat.entryId ||
+      (!resultat.hasPhoto && !resultat.photoR2Key)
+    ) {
+      setPhotoErreur(true);
+      return;
+    }
+    tentativeRepliRef.current = 1;
+    const failingUrl = photoUrl;
+
+    const recuperer = async () => {
+      let nextUrl: string | null = null;
+      if (Platform.OS === 'web') {
+        nextUrl = await recupererPhotoCandidatDataUrl(resultat.entryId);
+      }
+      if (!nextUrl) {
+        nextUrl = await resoudreUrlPhotoCandidat({
+          entryId: resultat.entryId,
+          photoR2Key: resultat.photoR2Key,
+          forcerResignature: true,
+        });
+      }
+      if (!estMonteRef.current) return;
+      if (nextUrl && estUrlPhotoCandidatValide(nextUrl) && nextUrl !== failingUrl) {
+        setPhotoUrl(nextUrl);
+      } else {
+        setPhotoErreur(true);
+      }
+    };
+
+    void recuperer();
+  };
+
+  const photoAffichable = !photoErreur && estUrlPhotoCandidatValide(photoUrl) ? photoUrl : null;
 
   const badgeInfo = (() => {
     switch (resultat.accessState) {
@@ -71,13 +157,14 @@ export default function CarteResultatNeutre({ resultat, onPress }: CarteResultat
     >
       {/* Zone photo neutre ou silhouette/tête grisée */}
       <View style={styles.photoBox}>
-        {resultat.photoSignedUrl ? (
+        {photoAffichable ? (
           Platform.OS === 'web' ? (
             React.createElement('img', {
-              src: resultat.photoSignedUrl,
+              src: photoAffichable,
               alt: 'Photo candidat',
               referrerPolicy: 'no-referrer',
               draggable: false,
+              onError: handlePhotoError,
               style: {
                 width: '100%',
                 height: '100%',
@@ -87,9 +174,10 @@ export default function CarteResultatNeutre({ resultat, onPress }: CarteResultat
             })
           ) : (
             <Image
-              source={{ uri: resultat.photoSignedUrl }}
+              source={{ uri: photoAffichable }}
               style={styles.photoImg}
               resizeMode="cover"
+              onError={handlePhotoError}
             />
           )
         ) : (

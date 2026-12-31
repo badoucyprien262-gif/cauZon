@@ -16,14 +16,29 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.0";
 
+function cleanEnvSecret(val: string | undefined): string {
+  const trimmed = (val || "").trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
-const R2_ACCOUNT_ID = (Deno.env.get("R2_ACCOUNT_ID") || "").trim();
-const R2_ENDPOINT_RAW = (Deno.env.get("R2_ENDPOINT") || (R2_ACCOUNT_ID ? `https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com` : "")).trim();
-const R2_ACCESS_KEY_ID = (Deno.env.get("R2_ACCESS_KEY_ID") || "").trim();
-const R2_SECRET_ACCESS_KEY = (Deno.env.get("R2_SECRET_ACCESS_KEY") || "").trim();
-const R2_BUCKET_NAME = (Deno.env.get("R2_BUCKET_NAME") || "cauzon-docs").trim();
-const CRON_PURGE_SECRET = (Deno.env.get("CRON_PURGE_SECRET") || "").trim();
+const R2_ACCOUNT_ID = cleanEnvSecret(Deno.env.get("R2_ACCOUNT_ID"));
+const R2_ENDPOINT_RAW = (
+  cleanEnvSecret(Deno.env.get("R2_ENDPOINT")) ||
+  (R2_ACCOUNT_ID ? `https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com` : "")
+).replace(/\/+$/, "");
+const R2_ACCESS_KEY_ID = cleanEnvSecret(Deno.env.get("R2_ACCESS_KEY_ID"));
+const R2_SECRET_ACCESS_KEY = cleanEnvSecret(Deno.env.get("R2_SECRET_ACCESS_KEY"));
+const R2_BUCKET_NAME = (cleanEnvSecret(Deno.env.get("R2_BUCKET_NAME")) || "cauzon-docs").replace(/^\/+|\/+$/g, "");
+const CRON_PURGE_SECRET = cleanEnvSecret(Deno.env.get("CRON_PURGE_SECRET"));
 
 function normalizeOrigin(raw: string): string {
   if (!raw) return "";
@@ -61,9 +76,30 @@ function normaliserSegment(val: string): string {
     .replace(/[^A-Z0-9._/-]+/g, "");
 }
 
-function encodeR2Path(bucket: string, key: string): string {
-  const segments = key.split("/").filter(Boolean).map((s) => encodeURIComponent(s));
-  return `/${encodeURIComponent(bucket)}/${segments.join("/")}`;
+function encodeRfc3986(str: string): string {
+  return encodeURIComponent(str).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+
+function encodeR2Path(host: string, bucket: string, key: string): string {
+  const segments = key
+    .replace(/^\/+/, "")
+    .replace(/\/+/g, "/")
+    .split("/")
+    .filter(Boolean)
+    .map(encodeRfc3986);
+  if (bucket && host.toLowerCase().startsWith(`${bucket.toLowerCase()}.`)) {
+    return `/${segments.join("/")}`;
+  }
+  return `/${encodeRfc3986(bucket)}/${segments.join("/")}`;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
 }
 
 function toHex(buf: ArrayBuffer | Uint8Array): string {
@@ -107,19 +143,21 @@ async function createPresignedR2Url(
   }
   const urlObj = new URL(R2_ENDPOINT);
   const host = urlObj.host;
-  const canonicalUri = encodeR2Path(R2_BUCKET_NAME, key);
+  const canonicalUri = encodeR2Path(host, R2_BUCKET_NAME, key);
   const { amzDate, dateStamp } = amzDates();
   const credentialScope = `${dateStamp}/auto/s3/aws4_request`;
 
-  const queryParams = new URLSearchParams({
-    "X-Amz-Algorithm": "AWS4-HMAC-SHA256",
-    "X-Amz-Credential": `${R2_ACCESS_KEY_ID}/${credentialScope}`,
-    "X-Amz-Date": amzDate,
-    "X-Amz-Expires": String(expiresSeconds),
-    "X-Amz-SignedHeaders": "host",
-  });
-  queryParams.sort();
-  const canonicalQuery = queryParams.toString();
+  const queryEntries: [string, string][] = [
+    ["X-Amz-Algorithm", "AWS4-HMAC-SHA256"],
+    ["X-Amz-Credential", `${R2_ACCESS_KEY_ID}/${credentialScope}`],
+    ["X-Amz-Date", amzDate],
+    ["X-Amz-Expires", String(expiresSeconds)],
+    ["X-Amz-SignedHeaders", "host"],
+  ];
+  queryEntries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const canonicalQuery = queryEntries
+    .map(([k, v]) => `${encodeRfc3986(k)}=${encodeRfc3986(v)}`)
+    .join("&");
 
   const canonicalRequest = [
     method,
@@ -295,7 +333,30 @@ serve(async (req: Request) => {
         return json({ success: false, signedUrl: null }, 200);
       }
 
-      const signedUrl = await createPresignedR2Url("GET", entry.photo_r2_key, 300);
+      const signedUrl = await createPresignedR2Url("GET", entry.photo_r2_key, 900);
+
+      // Repli facultatif pour la PWA (ex. intégration PDF ou chargement bloqué par CORS/réseau)
+      if (body.as_data_url === true) {
+        try {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 8000);
+          try {
+            const imgRes = await fetch(signedUrl, { signal: controller.signal });
+            if (imgRes.ok) {
+              const bytes = new Uint8Array(await imgRes.arrayBuffer());
+              const detected = detectImageTypeByMagicBytes(bytes);
+              if (detected) {
+                const dataUrl = `data:${detected.mime};base64,${bytesToBase64(bytes)}`;
+                return json({ success: true, signedUrl, dataUrl });
+              }
+            }
+          } finally {
+            clearTimeout(timer);
+          }
+        } catch (_) {}
+        return json({ success: true, signedUrl, dataUrl: null });
+      }
+
       return json({ success: true, signedUrl });
     }
 

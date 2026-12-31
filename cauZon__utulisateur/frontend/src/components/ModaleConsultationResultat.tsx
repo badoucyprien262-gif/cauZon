@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   StyleSheet,
   Text,
@@ -18,7 +18,10 @@ import ModaleConnexionRequise from './ModaleConnexionRequise';
 import {
   acquerirResultatExamenVip,
   confirmerTelechargementResultat,
+  estUrlPhotoCandidatValide,
   obtenirResultatExamenDebloque,
+  recupererPhotoCandidatDataUrl,
+  resoudreUrlPhotoCandidat,
 } from '../services/serviceResultatsExamens';
 import { telechargerPdfResultatDansAppareil } from '../services/generateurPdfResultat';
 import { structurerMatieresEnMatricePeriodique } from '../services/detecteurFormatResultats';
@@ -69,6 +72,173 @@ export default function ModaleConsultationResultat({
   const [modaleAchatVisible, setModaleAchatVisible] = useState(false);
   const [modaleConnexionVisible, setModaleConnexionVisible] = useState(false);
   const [erreurTexte, setErreurTexte] = useState<string | null>(null);
+  const [photoDebloqueeUrl, setPhotoDebloqueeUrl] = useState<string | null>(null);
+  const [photoDebloqueeErreur, setPhotoDebloqueeErreur] = useState(false);
+  const repliPhotoDebloqueeRef = useRef(0);
+  const [photoNeutreUrl, setPhotoNeutreUrl] = useState<string | null>(null);
+  const [photoNeutreErreur, setPhotoNeutreErreur] = useState(false);
+  const repliPhotoNeutreRef = useRef(0);
+  const estMonteRef = useRef(true);
+
+  useEffect(() => {
+    estMonteRef.current = true;
+    return () => {
+      estMonteRef.current = false;
+    };
+  }, []);
+
+  // Synchronisation & résolution résiliente de la photo (vue débloquée)
+  useEffect(() => {
+    let cancelled = false;
+    repliPhotoDebloqueeRef.current = 0;
+    setPhotoDebloqueeErreur(false);
+
+    if (!resultatDebloque) {
+      setPhotoDebloqueeUrl(null);
+      return;
+    }
+
+    if (estUrlPhotoCandidatValide(resultatDebloque.photoSignedUrl)) {
+      setPhotoDebloqueeUrl(String(resultatDebloque.photoSignedUrl).trim());
+      return;
+    }
+
+    setPhotoDebloqueeUrl(null);
+    if (resultatDebloque.photoR2Key && resultatDebloque.entryId) {
+      resoudreUrlPhotoCandidat({
+        entryId: resultatDebloque.entryId,
+        photoR2Key: resultatDebloque.photoR2Key,
+      }).then((resolved) => {
+        if (cancelled || !estMonteRef.current) return;
+        if (resolved && estUrlPhotoCandidatValide(resolved)) {
+          setPhotoDebloqueeUrl(resolved);
+        }
+      });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [resultatDebloque?.entryId, resultatDebloque?.photoSignedUrl, resultatDebloque?.photoR2Key]);
+
+  // Synchronisation & résolution résiliente de la photo (vue verrouillée)
+  useEffect(() => {
+    let cancelled = false;
+    repliPhotoNeutreRef.current = 0;
+    setPhotoNeutreErreur(false);
+
+    if (!visible || !resultatNeutre) {
+      setPhotoNeutreUrl(null);
+      return;
+    }
+
+    if (estUrlPhotoCandidatValide(resultatNeutre.photoSignedUrl)) {
+      setPhotoNeutreUrl(String(resultatNeutre.photoSignedUrl).trim());
+      return;
+    }
+
+    setPhotoNeutreUrl(null);
+    if ((resultatNeutre.hasPhoto || resultatNeutre.photoR2Key) && resultatNeutre.entryId) {
+      resoudreUrlPhotoCandidat({
+        entryId: resultatNeutre.entryId,
+        photoR2Key: resultatNeutre.photoR2Key,
+      }).then((resolved) => {
+        if (cancelled || !estMonteRef.current) return;
+        if (resolved && estUrlPhotoCandidatValide(resolved)) {
+          setPhotoNeutreUrl(resolved);
+        }
+      });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    visible,
+    resultatNeutre?.entryId,
+    resultatNeutre?.photoSignedUrl,
+    resultatNeutre?.photoR2Key,
+    resultatNeutre?.hasPhoto,
+  ]);
+
+  const handleErreurPhotoDebloquee = () => {
+    if (
+      repliPhotoDebloqueeRef.current >= 1 ||
+      !resultatDebloque?.entryId ||
+      !resultatDebloque?.photoR2Key
+    ) {
+      setPhotoDebloqueeErreur(true);
+      return;
+    }
+    repliPhotoDebloqueeRef.current = 1;
+    const failingUrl = photoDebloqueeUrl;
+
+    const recuperer = async () => {
+      let nextUrl: string | null = null;
+      if (Platform.OS === 'web') {
+        nextUrl = await recupererPhotoCandidatDataUrl(resultatDebloque.entryId);
+      }
+      if (!nextUrl) {
+        nextUrl = await resoudreUrlPhotoCandidat({
+          entryId: resultatDebloque.entryId,
+          photoR2Key: resultatDebloque.photoR2Key,
+          forcerResignature: true,
+        });
+      }
+      if (!estMonteRef.current) return;
+      if (nextUrl && estUrlPhotoCandidatValide(nextUrl) && nextUrl !== failingUrl) {
+        setPhotoDebloqueeUrl(nextUrl);
+      } else {
+        setPhotoDebloqueeErreur(true);
+      }
+    };
+
+    void recuperer();
+  };
+
+  const handleErreurPhotoNeutre = () => {
+    if (
+      repliPhotoNeutreRef.current >= 1 ||
+      !resultatNeutre?.entryId ||
+      (!resultatNeutre?.hasPhoto && !resultatNeutre?.photoR2Key)
+    ) {
+      setPhotoNeutreErreur(true);
+      return;
+    }
+    repliPhotoNeutreRef.current = 1;
+    const failingUrl = photoNeutreUrl;
+
+    const recuperer = async () => {
+      let nextUrl: string | null = null;
+      if (Platform.OS === 'web') {
+        nextUrl = await recupererPhotoCandidatDataUrl(resultatNeutre.entryId);
+      }
+      if (!nextUrl) {
+        nextUrl = await resoudreUrlPhotoCandidat({
+          entryId: resultatNeutre.entryId,
+          photoR2Key: resultatNeutre.photoR2Key,
+          forcerResignature: true,
+        });
+      }
+      if (!estMonteRef.current) return;
+      if (nextUrl && estUrlPhotoCandidatValide(nextUrl) && nextUrl !== failingUrl) {
+        setPhotoNeutreUrl(nextUrl);
+      } else {
+        setPhotoNeutreErreur(true);
+      }
+    };
+
+    void recuperer();
+  };
+
+  const photoDebloqueeAffichable =
+    !photoDebloqueeErreur && estUrlPhotoCandidatValide(photoDebloqueeUrl)
+      ? photoDebloqueeUrl
+      : null;
+  const photoNeutreAffichable =
+    !photoNeutreErreur && estUrlPhotoCandidatValide(photoNeutreUrl)
+      ? photoNeutreUrl
+      : null;
 
   // 🛡️ Protection Anti-Capture ciblée uniquement pendant la consultation du résultat / PDF
   useProtectionCaptureEcran(
@@ -255,12 +425,29 @@ export default function ModaleConsultationResultat({
                 <View style={styles.previewPaper}>
                   <View style={styles.paperTopRow}>
                     <View style={styles.paperPhotoBox}>
-                      {resultatDebloque.photoSignedUrl ? (
-                        <Image
-                          source={{ uri: resultatDebloque.photoSignedUrl }}
-                          style={styles.paperPhoto}
-                          resizeMode="cover"
-                        />
+                      {photoDebloqueeAffichable ? (
+                        Platform.OS === 'web' ? (
+                          React.createElement('img', {
+                            src: photoDebloqueeAffichable,
+                            alt: 'Photo candidat',
+                            referrerPolicy: 'no-referrer',
+                            draggable: false,
+                            onError: handleErreurPhotoDebloquee,
+                            style: {
+                              width: '100%',
+                              height: '100%',
+                              objectFit: 'cover',
+                              display: 'block',
+                            },
+                          })
+                        ) : (
+                          <Image
+                            source={{ uri: photoDebloqueeAffichable }}
+                            style={styles.paperPhoto}
+                            resizeMode="cover"
+                            onError={handleErreurPhotoDebloquee}
+                          />
+                        )
                       ) : (
                         <View style={styles.miniSilhouette}>
                           <View style={styles.miniHead} />
@@ -422,12 +609,30 @@ export default function ModaleConsultationResultat({
               /* ── DOCUMENT FERMÉ (PAYANT) ───────────────────────────────────── */
               <View style={styles.lockedWrap}>
                 <View style={styles.lockedPhotoCircle}>
-                  {resultatNeutre.photoSignedUrl ? (
-                    <Image
-                      source={{ uri: resultatNeutre.photoSignedUrl }}
-                      style={styles.lockedPhoto}
-                      resizeMode="cover"
-                    />
+                  {photoNeutreAffichable ? (
+                    Platform.OS === 'web' ? (
+                      React.createElement('img', {
+                        src: photoNeutreAffichable,
+                        alt: 'Photo candidat',
+                        referrerPolicy: 'no-referrer',
+                        draggable: false,
+                        onError: handleErreurPhotoNeutre,
+                        style: {
+                          width: '100%',
+                          height: '100%',
+                          objectFit: 'cover',
+                          borderRadius: '50%',
+                          display: 'block',
+                        },
+                      })
+                    ) : (
+                      <Image
+                        source={{ uri: photoNeutreAffichable }}
+                        style={styles.lockedPhoto}
+                        resizeMode="cover"
+                        onError={handleErreurPhotoNeutre}
+                      />
+                    )
                   ) : (
                     <View style={styles.miniSilhouette}>
                       <View style={styles.miniHead} />

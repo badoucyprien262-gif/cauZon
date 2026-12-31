@@ -12,6 +12,10 @@
 import { Platform } from 'react-native';
 import { enregistrerPdfDansAppareilPlateforme } from '../platform/fileTransfer';
 import { structurerMatieresEnMatricePeriodique } from './detecteurFormatResultats';
+import {
+  estUrlPhotoCandidatValide,
+  recupererPhotoCandidatDataUrl,
+} from './serviceResultatsExamens';
 import type { ResultatExamenDebloque } from '../types/resultatsExamens';
 
 async function chargerPdfLib(): Promise<{ PDFDocument: any; StandardFonts: any; rgb: any }> {
@@ -61,29 +65,68 @@ function tronquerTexteLargeur(text: string, font: any, fontSize: number, maxWidt
   return `${cut}...`;
 }
 
-async function chargerBytesPhoto(url?: string | null): Promise<{ bytes: Uint8Array; isPng: boolean } | null> {
-  if (!url) return null;
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timerId = controller ? setTimeout(() => controller.abort(), 5000) : null;
+function extraireImagePdfDepuisBytes(bytes: Uint8Array): { bytes: Uint8Array; isPng: boolean } | null {
+  if (bytes.byteLength < 12) return null;
+  const isJpeg = bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  const isPng =
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47;
+  if (!isJpeg && !isPng) return null;
+  return { bytes, isPng };
+}
+
+function decoderDataUrlImage(dataUrl: string): { bytes: Uint8Array; isPng: boolean } | null {
   try {
-    const res = await fetch(url, controller ? { signal: controller.signal } : undefined);
-    if (!res.ok) return null;
-    const buf = await res.arrayBuffer();
-    const bytes = new Uint8Array(buf);
-    if (bytes.byteLength < 12) return null;
-    const isJpeg = bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
-    const isPng =
-      bytes[0] === 0x89 &&
-      bytes[1] === 0x50 &&
-      bytes[2] === 0x4e &&
-      bytes[3] === 0x47;
-    if (!isJpeg && !isPng) return null;
-    return { bytes, isPng };
+    const commaIdx = dataUrl.indexOf(',');
+    if (commaIdx < 0) return null;
+    const b64 = dataUrl.slice(commaIdx + 1).replace(/\s+/g, '');
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return extraireImagePdfDepuisBytes(bytes);
   } catch (_) {
     return null;
-  } finally {
-    if (timerId) clearTimeout(timerId);
   }
+}
+
+async function chargerBytesPhoto(
+  url?: string | null,
+  entryId?: string | null
+): Promise<{ bytes: Uint8Array; isPng: boolean } | null> {
+  if (url && /^data:image\//i.test(url.trim())) {
+    const decoded = decoderDataUrlImage(url.trim());
+    if (decoded) return decoded;
+  }
+
+  if (estUrlPhotoCandidatValide(url) && !/^data:/i.test(String(url).trim())) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timerId = controller ? setTimeout(() => controller.abort(), 7000) : null;
+    try {
+      const res = await fetch(String(url).trim(), controller ? { signal: controller.signal } : undefined);
+      if (res.ok) {
+        const buf = await res.arrayBuffer();
+        const extracted = extraireImagePdfDepuisBytes(new Uint8Array(buf));
+        if (extracted) return extracted;
+      }
+    } catch (_) {
+      // Sur PWA, un blocage CORS R2 sur `fetch()` bascule proprement sur le repli serveur-à-serveur
+    } finally {
+      if (timerId) clearTimeout(timerId);
+    }
+  }
+
+  if (entryId) {
+    const dataUrl = await recupererPhotoCandidatDataUrl(entryId);
+    if (dataUrl) {
+      return decoderDataUrlImage(dataUrl);
+    }
+  }
+
+  return null;
 }
 
 /**
@@ -200,7 +243,7 @@ export async function genererPdfResultatUnePage(
   });
 
   let photoEmbedded = false;
-  const photoData = await chargerBytesPhoto(resultat.photoSignedUrl);
+  const photoData = await chargerBytesPhoto(resultat.photoSignedUrl, resultat.entryId);
   if (photoData) {
     try {
       const embedded = photoData.isPng

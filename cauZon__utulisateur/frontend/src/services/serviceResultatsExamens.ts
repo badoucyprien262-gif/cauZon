@@ -8,7 +8,8 @@
 // - Création de lot posteur + upload photos par paquets + suivi & suppression
 // ==============================================================================
 
-import { supabase } from '../lib/supabase';
+import { Platform } from 'react-native';
+import { supabase, SUPABASE_ANON_KEY, SUPABASE_URL } from '../lib/supabase';
 import type { NaturePublication } from '../types';
 import type {
   EntreeResultatRectifiable,
@@ -20,8 +21,7 @@ import type {
   TypeFormatResultat,
 } from '../types/resultatsExamens';
 
-const EXAM_MANAGER_URL = `${process.env.EXPO_PUBLIC_SUPABASE_URL}/functions/v1/exam-results-manager`;
-const SUPABASE_ANON_KEY = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '';
+const EXAM_MANAGER_URL = `${SUPABASE_URL.replace(/\/+$/, '')}/functions/v1/exam-results-manager`;
 
 /**
  * Normalise un segment de clé (préfixe ou matricule) identiquement à la fonction SQL.
@@ -118,10 +118,144 @@ async function appelerExamManager(
   }
 }
 
+/**
+ * Vérifie qu'une source photo est directement affichable de manière sûre sur Web/PWA et mobile
+ * (URL HTTPS absolue, Data URL image, ou Blob URL locale de session).
+ * Rejette explicitement les chemins locaux (`file://`, `content://`, `/data/`, clés R2 brutes...).
+ */
+export function estUrlPhotoCandidatValide(url?: string | null): boolean {
+  if (typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (/^https:\/\/[^\s]+$/i.test(trimmed)) return true;
+  if (/^data:image\/(jpeg|jpg|png|webp);base64,[a-z0-9+/=\s]+$/i.test(trimmed)) return true;
+  if (Platform.OS === 'web' && /^blob:https?:\/\/[^\s]+$/i.test(trimmed)) return true;
+  return false;
+}
+
+function estCheminLocalInexploitable(raw: string): boolean {
+  return /^(file:|content:|ph:|assets-library:|\/data\/|\/storage\/emulated\/|[a-z]:\\)/i.test(raw);
+}
+
+/**
+ * Tente de convertir un chemin Supabase Storage éventuel en URL HTTPS signée (ou publique).
+ * Retourne `null` si le chemin ne correspond pas à Supabase Storage.
+ */
+async function resoudreCheminSupabaseStorage(rawPath: string): Promise<string | null> {
+  const cleaned = rawPath.trim();
+  if (!cleaned) return null;
+
+  // Format `/storage/v1/object/public/<bucket>/<path>` ou `/storage/v1/object/sign/...`
+  if (cleaned.startsWith('/storage/v1/object/')) {
+    const full = `${SUPABASE_URL.replace(/\/+$/, '')}${cleaned}`;
+    return estUrlPhotoCandidatValide(full) ? full : null;
+  }
+
+  // Format explicite `storage:<bucket>/<path>` ou `supabase://<bucket>/<path>`
+  const matchPrefix = cleaned.match(/^(?:storage:|supabase:\/\/)([^/\s]+)\/(.+)$/i);
+  if (!matchPrefix) return null;
+
+  const bucket = matchPrefix[1].trim();
+  const objectPath = matchPrefix[2].replace(/^\/+/, '').trim();
+  if (!bucket || !objectPath) return null;
+
+  try {
+    const { data: signedData } = await supabase.storage
+      .from(bucket)
+      .createSignedUrl(objectPath, 900);
+    if (signedData?.signedUrl && estUrlPhotoCandidatValide(signedData.signedUrl)) {
+      return signedData.signedUrl;
+    }
+  } catch (_) {}
+
+  try {
+    const { data: pubData } = supabase.storage.from(bucket).getPublicUrl(objectPath);
+    if (pubData?.publicUrl && estUrlPhotoCandidatValide(pubData.publicUrl)) {
+      return pubData.publicUrl;
+    }
+  } catch (_) {}
+
+  return null;
+}
+
 export async function signerPhotoCandidat(entryId: string): Promise<string | null> {
   if (!entryId) return null;
-  const res = await appelerExamManager({ action: 'sign_photo', entry_id: entryId }, true, 3500);
-  return res?.success && typeof res.signedUrl === 'string' ? res.signedUrl : null;
+  // Sur PWA, inclut le pré-vol CORS (OPTIONS) + cold-start Edge Function : timeout 9 s + 1 retry transitoire
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const res = await appelerExamManager({ action: 'sign_photo', entry_id: entryId }, true, 9000);
+    if (res?.success && typeof res.signedUrl === 'string' && estUrlPhotoCandidatValide(res.signedUrl)) {
+      return res.signedUrl.trim();
+    }
+    const isTransient = res?.code === 'TIMEOUT' || res?.code === 'NETWORK_ERROR';
+    if (!isTransient || attempt === 1) {
+      return null;
+    }
+    await new Promise((r) => setTimeout(r, 350));
+  }
+  return null;
+}
+
+/**
+ * Repli serveur-à-serveur (data URL base64 via `exam-results-manager`) utile sur PWA
+ * si le chargement direct R2 (`<img>` ou `fetch()` pour le PDF) est bloqué par CORS,
+ * un pare-feu réseau ou une expiration transitoire. Ne lève jamais d'exception.
+ */
+export async function recupererPhotoCandidatDataUrl(entryId: string): Promise<string | null> {
+  if (!entryId) return null;
+  try {
+    const res = await appelerExamManager(
+      { action: 'sign_photo', entry_id: entryId, as_data_url: true },
+      true,
+      10000
+    );
+    if (res?.success && typeof res.dataUrl === 'string' && estUrlPhotoCandidatValide(res.dataUrl)) {
+      return res.dataUrl.trim();
+    }
+  } catch (_) {}
+  return null;
+}
+
+/**
+ * Résout tout identifiant / chemin photo candidat (clé privée R2 `exam-results/...`,
+ * chemin Supabase Storage, ou URL HTTPS déjà valide) vers une URL HTTPS affichable.
+ * Ne bloque jamais l'affichage des notes/moyennes : retourne `null` en cas d'échec
+ * afin de basculer proprement sur la silhouette par défaut.
+ */
+export async function resoudreUrlPhotoCandidat(params: {
+  entryId?: string | null;
+  photoR2Key?: string | null;
+  photoSignedUrl?: string | null;
+  forcerResignature?: boolean;
+}): Promise<string | null> {
+  try {
+    const { entryId, photoR2Key, photoSignedUrl, forcerResignature = false } = params;
+
+    if (!forcerResignature && estUrlPhotoCandidatValide(photoSignedUrl)) {
+      return String(photoSignedUrl).trim();
+    }
+
+    const rawKey = typeof photoR2Key === 'string' ? photoR2Key.trim() : '';
+    if (rawKey) {
+      if (estUrlPhotoCandidatValide(rawKey)) {
+        return rawKey;
+      }
+      if (estCheminLocalInexploitable(rawKey)) {
+        return null;
+      }
+      const storageUrl = await resoudreCheminSupabaseStorage(rawKey);
+      if (storageUrl) {
+        return storageUrl;
+      }
+    }
+
+    if (entryId) {
+      return await signerPhotoCandidat(entryId);
+    }
+
+    return null;
+  } catch (_) {
+    return null;
+  }
 }
 
 /**
@@ -205,8 +339,11 @@ export async function rechercherResultatExamenExact(
     }
 
     let photoSignedUrl: string | null = null;
-    if (data.has_photo && data.entry_id) {
-      photoSignedUrl = await signerPhotoCandidat(data.entry_id);
+    if ((data.has_photo || data.photo_r2_key) && data.entry_id) {
+      photoSignedUrl = await resoudreUrlPhotoCandidat({
+        entryId: data.entry_id,
+        photoR2Key: data.photo_r2_key || null,
+      });
     }
 
     const resultat: ResultatExamenNeutre = {
@@ -295,7 +432,10 @@ export async function obtenirResultatExamenDebloque(entryId: string): Promise<{
 
   let photoSignedUrl: string | null = null;
   if (data.photo_r2_key && data.entry_id) {
-    photoSignedUrl = await signerPhotoCandidat(data.entry_id);
+    photoSignedUrl = await resoudreUrlPhotoCandidat({
+      entryId: data.entry_id,
+      photoR2Key: data.photo_r2_key,
+    });
   }
 
   return {

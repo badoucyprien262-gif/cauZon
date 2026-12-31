@@ -98,7 +98,9 @@ self.addEventListener('fetch', (event) => {
   // Jamais de PDF, jamais de R2 privé (`r2.cloudflarestorage.com`), jamais d'API Supabase.
   const isPublicCoverImage =
     !url.pathname.endsWith('.pdf') &&
+    !url.pathname.includes('/exam-results/') &&
     !url.searchParams.has('response-content-type') &&
+    !url.searchParams.has('X-Amz-Signature') &&
     !(request.headers.get('accept') || '').includes('application/pdf') &&
     ((url.hostname.endsWith('.r2.dev') && url.pathname.startsWith('/covers/')) ||
       (url.hostname.endsWith('.supabase.co') &&
@@ -137,18 +139,20 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 🚫 B. INTERDICTION ABSOLUE de cacher Supabase, R2 privé, API serverless ou PDFs
+  // 🚫 B. INTERDICTION ABSOLUE de cacher Supabase, R2 privé, photos de résultats, API serverless ou PDFs
   const isForbiddenForSwCache =
     url.hostname.endsWith('.supabase.co') ||
     url.hostname.includes('r2.cloudflarestorage.com') ||
     url.hostname.endsWith('.r2.dev') ||
     url.pathname.startsWith('/api/') ||
+    url.pathname.includes('/exam-results/') ||
     url.pathname.includes('/storage/v1/object/') ||
     url.pathname.includes('/functions/v1/') ||
     url.pathname.includes('/rest/v1/') ||
     url.pathname.includes('/auth/v1/') ||
     url.pathname.endsWith('.pdf') ||
     url.searchParams.has('response-content-type') ||
+    url.searchParams.has('X-Amz-Signature') ||
     (request.headers.get('accept') || '').includes('application/pdf');
 
   if (isForbiddenForSwCache || url.origin !== self.location.origin) {
