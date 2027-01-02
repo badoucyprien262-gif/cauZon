@@ -3,26 +3,30 @@ import { View, Text, StyleSheet, Animated, Platform, Easing } from 'react-native
 import * as ExpoSplashScreen from 'expo-splash-screen';
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Séquence d'ouverture strictement déterministe (zéro timer concurrent) :
-//   1. Premier rendu peint (onLayout + rAF) -> masquage sans flash du splash natif
-//   2. Écriture progressive des 6 lettres `c a u Z o n` (stagger 95 ms, 460 ms/lettre)
-//      + révélation douce du sous-titre `EXCELLENCE ACADÉMIQUE`
-//   3. Court palier de lecture (120 ms)
-//   4. Agrandissement final lisible GPU centré (scale 1 -> 1.12 sur 360 ms,
-//      zéro changement de dimensions de conteneur)
-//   5. Dès que (agrandissement terminé ET appReady === true) :
-//      fondu fluide de l'overlay (opacity 1 -> 0 sur 280 ms) -> callback `onAnimationFinish`
-//      uniquement lorsque l'opacité atteint 0 (démontage sans aucun micro-saut).
+// Cahier des charges ouverture cauZon (Expo / RN Animated / PWA — zéro Reanimated) :
+//   - Fond officiel `#7E001F`, texte blanc `#FFFFFF`
+//   - Accueil déjà monté derrière dès le départ (`App.tsx`)
+//   - Police du logo prête avant affichage (`document.fonts.ready` borné 250 ms sur Web)
+//   - Synchronisation `preventAutoHideAsync` / `hideAsync` sur le 1er frame peint (onLayout + rAF)
+//   - Séparation stricte des nœuds animés (ZÉRO double pilotage sur un même nœud) :
+//       * `overlayContainer` -> opacity uniquement (fondu final 1 -> 0)
+//       * `wordZoomWrapper`  -> transform.scale uniquement (zoom d'ouverture centré GPU 1 -> 1.14)
+//       * `letterWrapper[i]` -> entrée individuelle de chaque lettre (opacity + translateY + scale)
+//       * `subtitleWrapper`  -> opacity uniquement
+//   - Enchaînement strict : écriture complète -> zoom d'ouverture lisible -> fondu -> démontage
+//   - Secours absolu max 6 s (6 000 ms) si l'accueil tarde ou si l'onglet/OS suspend l'animation
 // ─────────────────────────────────────────────────────────────────────────────
 
 interface Props {
-  /** Appelé uniquement après fin complète du fondu (opacity === 0) pour démonter le splash. */
+  /** Appelé uniquement à la fin réelle du fondu (opacity === 0) pour démonter l'overlay. */
   onAnimationFinish: () => void;
-  /** Données/auth prêtes — déclenche le fondu dès que l'agrandissement final est achevé. */
+  /** Signal prêt de l'accueil — autorise la séquence d'ouverture (zoom + fondu) dès la fin d'écriture. */
   appReady?: boolean;
 }
 
 const LETTERS = ['c', 'a', 'u', 'Z', 'o', 'n'] as const;
+const COULEUR_FOND_SPLASH = '#7E001F';
+const SECOURS_MAX_MS = 6000;
 
 let _nativeHideCalled = false;
 function masquerSplashNatif(): void {
@@ -46,10 +50,12 @@ export default function SplashScreenCauzon({ onAnimationFinish, appReady = false
   const useNative = Platform.OS !== 'web';
   const reducedMotion = useRef(prefereMouvementReduitWeb()).current;
 
-  const [scaleFinished, setScaleFinished] = useState(false);
-  const [isFadingOut, setIsFadingOut] = useState(false);
+  const [fontsReady, setFontsReady] = useState<boolean>(Platform.OS !== 'web');
+  const [writingFinished, setWritingFinished] = useState<boolean>(false);
+  const [forceExitByTimeout, setForceExitByTimeout] = useState<boolean>(false);
+  const [isFadingOut, setIsFadingOut] = useState<boolean>(false);
 
-  // Valeurs animées GPU-only (opacity + transform uniquement, zéro layout shift)
+  // Nœud 3 : entrées individuelles des lettres (terminées avant le zoom global)
   const letterAnims = useRef(
     LETTERS.map(() => ({
       opacity: new Animated.Value(reducedMotion ? 1 : 0),
@@ -58,19 +64,75 @@ export default function SplashScreenCauzon({ onAnimationFinish, appReady = false
     }))
   ).current;
 
+  // Nœud 4 : opacité seule du sous-titre
   const subtitleOpacity = useRef(new Animated.Value(reducedMotion ? 1 : 0)).current;
+  // Nœud 2 : zoom centré GPU seul du mot "cauZon"
   const logoZoomScale = useRef(new Animated.Value(1)).current;
+  // Nœud 1 : opacité seule de l'overlay complet
   const overlayOpacity = useRef(new Animated.Value(1)).current;
 
   const unmountedRef = useRef(false);
-  const fadeStartedRef = useRef(false);
+  const openingStartedRef = useRef(false);
   const finishCalledRef = useRef(false);
+  const firstFramePaintedRef = useRef(false);
   const onFinishRef = useRef(onAnimationFinish);
   onFinishRef.current = onAnimationFinish;
 
-  // ─── Masquage du splash natif après peinture du premier frame React ──────
-  const handleRootLayout = useCallback(() => {
-    if (Platform.OS === 'web' || _nativeHideCalled) return;
+  const terminerProprement = useCallback(() => {
+    if (unmountedRef.current || finishCalledRef.current) return;
+    finishCalledRef.current = true;
+    masquerSplashNatif();
+    onFinishRef.current();
+  }, []);
+
+  // ─── 1. Attente police prête avant affichage sur Web (max 250 ms) ────────
+  useEffect(() => {
+    unmountedRef.current = false;
+
+    if (Platform.OS !== 'web') {
+      setFontsReady(true);
+      return () => {
+        unmountedRef.current = true;
+      };
+    }
+
+    let cancelled = false;
+    const docFonts = typeof document !== 'undefined' ? (document as any).fonts : null;
+
+    if (!docFonts || !docFonts.ready) {
+      setFontsReady(true);
+      return () => {
+        cancelled = true;
+        unmountedRef.current = true;
+      };
+    }
+
+    const timerPolice = setTimeout(() => {
+      if (!cancelled && !unmountedRef.current) {
+        setFontsReady(true);
+      }
+    }, 250);
+
+    Promise.resolve(docFonts.ready)
+      .catch(() => {})
+      .finally(() => {
+        clearTimeout(timerPolice);
+        if (!cancelled && !unmountedRef.current) {
+          setFontsReady(true);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      unmountedRef.current = true;
+      clearTimeout(timerPolice);
+    };
+  }, []);
+
+  // ─── 2. Synchronisation `hideAsync` sur le premier frame réellement peint ─
+  const declencherMasquageSplashNatif = useCallback(() => {
+    if (Platform.OS === 'web' || firstFramePaintedRef.current) return;
+    firstFramePaintedRef.current = true;
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
         masquerSplashNatif();
@@ -78,36 +140,53 @@ export default function SplashScreenCauzon({ onAnimationFinish, appReady = false
     });
   }, []);
 
-  // Repli si onLayout ne s'est pas déclenché immédiatement
-  useEffect(() => {
-    let raf1 = 0;
-    let raf2 = 0;
-    if (Platform.OS !== 'web') {
-      raf1 = requestAnimationFrame(() => {
-        raf2 = requestAnimationFrame(() => {
-          masquerSplashNatif();
-        });
-      });
+  const handleRootLayout = useCallback(() => {
+    if (fontsReady) {
+      declencherMasquageSplashNatif();
     }
-    return () => {
-      unmountedRef.current = true;
-      if (raf1) cancelAnimationFrame(raf1);
-      if (raf2) cancelAnimationFrame(raf2);
-    };
-  }, []);
+  }, [declencherMasquageSplashNatif, fontsReady]);
 
-  // ─── Phases 1 & 2 : Écriture progressive -> palier -> agrandissement GPU ──
   useEffect(() => {
-    let cancelled = false;
+    if (!fontsReady || Platform.OS === 'web') return;
+    declencherMasquageSplashNatif();
+  }, [declencherMasquageSplashNatif, fontsReady]);
+
+  // ─── 3. Secours absolu max 6 s (ne coupe jamais l'animation nominale ~1,9 s) ─
+  useEffect(() => {
+    let timerForceDirect: ReturnType<typeof setTimeout> | null = null;
+    const timerSecours = setTimeout(() => {
+      if (unmountedRef.current || finishCalledRef.current) return;
+      if (openingStartedRef.current) {
+        // Une animation d'ouverture déjà lancée a été suspendue par l'OS/onglet -> sortie directe
+        terminerProprement();
+        return;
+      }
+      setWritingFinished(true);
+      setForceExitByTimeout(true);
+      timerForceDirect = setTimeout(() => {
+        terminerProprement();
+      }, 900);
+    }, SECOURS_MAX_MS);
+
+    return () => {
+      clearTimeout(timerSecours);
+      if (timerForceDirect) clearTimeout(timerForceDirect);
+    };
+  }, [terminerProprement]);
+
+  // ─── 4. Phase A : Écriture progressive des 6 lettres + sous-titre ────────
+  useEffect(() => {
+    if (!fontsReady) return;
 
     if (reducedMotion) {
-      setScaleFinished(true);
+      setWritingFinished(true);
       return;
     }
 
+    let cancelled = false;
     const EASING_PREMIUM = Easing.bezier(0.22, 1, 0.36, 1);
-    const DUREE_LETTRE_MS = 460;
-    const STAGGER_MS = 95;
+    const DUREE_LETTRE_MS = 440;
+    const STAGGER_MS = 90;
 
     const ecritureLettres = Animated.stagger(
       STAGGER_MS,
@@ -135,7 +214,6 @@ export default function SplashScreenCauzon({ onAnimationFinish, appReady = false
       )
     );
 
-    // Sous-titre révélé proprement dès que le mot complet finit de s'écrire
     const apparitionSousTitre = Animated.timing(subtitleOpacity, {
       toValue: 1,
       duration: 240,
@@ -143,28 +221,19 @@ export default function SplashScreenCauzon({ onAnimationFinish, appReady = false
       useNativeDriver: useNative,
     });
 
-    // Agrandissement final lisible sur transformation GPU centrée (1 -> 1.12)
-    const agrandissementFinal = Animated.timing(logoZoomScale, {
-      toValue: 1.12,
-      duration: 360,
-      easing: EASING_PREMIUM,
-      useNativeDriver: useNative,
-    });
-
-    const sequencePrincipale = Animated.sequence([
-      Animated.delay(80),
+    const sequenceEcriture = Animated.sequence([
+      Animated.delay(70),
       ecritureLettres,
       apparitionSousTitre,
-      Animated.delay(120),
-      agrandissementFinal,
+      Animated.delay(110),
     ]);
 
     let rafStart = 0;
     rafStart = requestAnimationFrame(() => {
       if (cancelled || unmountedRef.current) return;
-      sequencePrincipale.start(({ finished }) => {
+      sequenceEcriture.start(({ finished }) => {
         if (finished && !cancelled && !unmountedRef.current) {
-          setScaleFinished(true);
+          setWritingFinished(true);
         }
       });
     });
@@ -172,54 +241,80 @@ export default function SplashScreenCauzon({ onAnimationFinish, appReady = false
     return () => {
       cancelled = true;
       if (rafStart) cancelAnimationFrame(rafStart);
-      sequencePrincipale.stop();
+      sequenceEcriture.stop();
     };
-  }, [letterAnims, logoZoomScale, reducedMotion, subtitleOpacity, useNative]);
+  }, [fontsReady, letterAnims, reducedMotion, subtitleOpacity, useNative]);
 
-  // ─── Phase 3 : Fondu & révélation de l'accueil sur callback de fin ───────
-  // Ne démarre JAMAIS avant la fin réelle de l'agrandissement final ET appReady.
+  // ─── 5. Phase B -> C : Zoom d'ouverture centré GPU puis fondu de l'overlay ─
+  // Démarre UNIQUEMENT après la fin réelle de l'écriture ET (appReady || secours 6 s).
   useEffect(() => {
-    if (!appReady || !scaleFinished || fadeStartedRef.current) return;
-    let cancelled = false;
-    fadeStartedRef.current = true;
-    setIsFadingOut(true);
+    const pretPourOuverture = writingFinished && (appReady || forceExitByTimeout);
+    if (!pretPourOuverture || openingStartedRef.current) return;
 
-    const terminerProprement = () => {
-      if (cancelled || unmountedRef.current || finishCalledRef.current) return;
-      finishCalledRef.current = true;
-      onFinishRef.current();
-    };
+    let cancelled = false;
+    openingStartedRef.current = true;
 
     if (reducedMotion) {
+      setIsFadingOut(true);
       overlayOpacity.setValue(0);
       terminerProprement();
       return;
     }
 
-    const fadeOut = Animated.timing(overlayOpacity, {
+    const EASING_ZOOM = Easing.bezier(0.22, 1, 0.36, 1);
+    const zoomOuverture = Animated.timing(logoZoomScale, {
+      toValue: 1.14,
+      duration: 340,
+      easing: EASING_ZOOM,
+      useNativeDriver: useNative,
+    });
+
+    const fonduSortie = Animated.timing(overlayOpacity, {
       toValue: 0,
       duration: 280,
       easing: Easing.out(Easing.cubic),
       useNativeDriver: useNative,
     });
 
-    fadeOut.start(({ finished }) => {
-      if (finished) {
+    zoomOuverture.start(({ finished }) => {
+      if (cancelled || unmountedRef.current) return;
+      if (!finished) {
         terminerProprement();
+        return;
       }
+
+      // Libérer les interactions sur l'accueil dès le début du fondu tout en gardant l'overlay au-dessus de la nav PWA
+      setIsFadingOut(true);
+
+      fonduSortie.start(() => {
+        if (!cancelled) {
+          terminerProprement();
+        }
+      });
     });
 
     return () => {
       cancelled = true;
-      fadeOut.stop();
+      zoomOuverture.stop();
+      fonduSortie.stop();
       if (!finishCalledRef.current) {
-        fadeStartedRef.current = false;
+        openingStartedRef.current = false;
       }
     };
-  }, [appReady, overlayOpacity, reducedMotion, scaleFinished, useNative]);
+  }, [
+    appReady,
+    forceExitByTimeout,
+    logoZoomScale,
+    overlayOpacity,
+    reducedMotion,
+    terminerProprement,
+    useNative,
+    writingFinished,
+  ]);
 
   return (
     <Animated.View
+      nativeID="cauzon-splash-overlay"
       onLayout={handleRootLayout}
       pointerEvents={isFadingOut ? 'none' : 'auto'}
       style={[
@@ -236,10 +331,10 @@ export default function SplashScreenCauzon({ onAnimationFinish, appReady = false
           } as any),
       ]}
     >
-      {/* Halo d'ambiance blanc subtil */}
+      {/* Halo d'ambiance subtil */}
       <View style={styles.ambientHalo} pointerEvents="none" />
 
-      {/* Conteneur animé du Logo cauZon : transformation GPU centrée pure */}
+      {/* Nœud 2 : Zoom centré GPU exclusif (aucun pilotage d'opacité ni de dimensions) */}
       <Animated.View
         style={[
           styles.logoContainer,
@@ -259,11 +354,10 @@ export default function SplashScreenCauzon({ onAnimationFinish, appReady = false
             const isSpecialZ = letter === 'Z';
 
             return (
-              <Animated.Text
+              /* Nœud 3 : Entrée individuelle lettre isolée sur wrapper dédié */
+              <Animated.View
                 key={letter + index}
                 style={[
-                  styles.letter,
-                  isSpecialZ && styles.letterZ,
                   {
                     opacity: anim.opacity,
                     transform: [
@@ -278,13 +372,15 @@ export default function SplashScreenCauzon({ onAnimationFinish, appReady = false
                     } as any),
                 ]}
               >
-                {letter}
-              </Animated.Text>
+                <Text style={[styles.letter, isSpecialZ && styles.letterZ]}>
+                  {letter}
+                </Text>
+              </Animated.View>
             );
           })}
         </View>
 
-        {/* Sous-titre institutionnel cauZon révélé en fin d'écriture */}
+        {/* Nœud 4 : Sous-titre institutionnel révélé en fin d'écriture */}
         <Animated.View style={[styles.subtitleContainer, { opacity: subtitleOpacity }]}>
           <Text style={styles.subtitleText}>EXCELLENCE ACADÉMIQUE</Text>
         </Animated.View>
@@ -303,7 +399,7 @@ const styles = StyleSheet.create({
     width: '100%',
     height: '100%',
     overflow: 'hidden',
-    backgroundColor: '#7F011F', // Bordeaux officiel cauZon
+    backgroundColor: COULEUR_FOND_SPLASH, // #7E001F
     justifyContent: 'center',
     alignItems: 'center',
     zIndex: 100000,
@@ -314,7 +410,7 @@ const styles = StyleSheet.create({
     width: 320,
     height: 320,
     borderRadius: 160,
-    backgroundColor: 'rgba(255, 255, 255, 0.12)',
+    backgroundColor: 'rgba(255, 255, 255, 0.11)',
   },
   logoContainer: {
     alignItems: 'center',
@@ -343,14 +439,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 4,
     borderRadius: 12,
-    backgroundColor: 'rgba(0, 0, 0, 0.15)',
+    backgroundColor: 'rgba(0, 0, 0, 0.16)',
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.12)',
+    borderColor: 'rgba(255, 255, 255, 0.14)',
   },
   subtitleText: {
     fontSize: 11,
     fontWeight: '700',
-    color: 'rgba(255, 255, 255, 0.9)',
+    color: 'rgba(255, 255, 255, 0.92)',
     letterSpacing: 2.2,
   },
 });
