@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { StatusBar } from 'expo-status-bar';
-import { Platform, BackHandler, ToastAndroid, Animated, Easing, View, Text, TouchableOpacity, AppState } from 'react-native';
+import { Platform, BackHandler, ToastAndroid, View, Text, TouchableOpacity, AppState } from 'react-native';
 import * as ExpoSplashScreen from 'expo-splash-screen';
 
 // Empêche Expo de cacher automatiquement le splash natif avant que
@@ -164,11 +164,8 @@ export default function App() {
   const [otaPrete, setOtaPrete] = useState(false);
   const [apkUpdateInfo, setApkUpdateInfo] = useState<InfoMiseAJourApk | null>(null);
 
-  // Opacité de l'overlay Splash géré par App.tsx (fade-out 250 ms)
-  const splashOverlayOpacity = useRef(new Animated.Value(1)).current;
-
   // 🔄 Vérification silencieuse OTA (EAS Update) + version APK (cauzon.ci/version.json) sur mobile natif
-  // Exécutée au démarrage puis au retour en premier plan (throttlée toutes les 5 min)
+  // Exécutée après la révélation de l'accueil puis au retour en premier plan (throttlée toutes les 5 min)
   const derniereVerifMajRef = useRef<number>(0);
 
   useEffect(() => {
@@ -195,7 +192,7 @@ export default function App() {
 
     const timer = setTimeout(() => {
       void verifierMisesAJour(true);
-    }, 2500);
+    }, 3500);
 
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
@@ -287,18 +284,11 @@ export default function App() {
     synchroniserDemarrage();
   }, []);
 
-  // 🎬 Callback appelé par SplashScreenCauzon quand animation + hold sont terminés
-  // ET que appReady est vrai. Déclenche le fade-out 250ms, puis démonte le Splash.
-  const handleAnimationFinish = () => {
-    Animated.timing(splashOverlayOpacity, {
-      toValue: 0,
-      duration: 250,
-      easing: Easing.out(Easing.cubic),
-      useNativeDriver: true,
-    }).start(() => {
-      setSplashMounted(false);
-    });
-  };
+  // 🎬 Callback appelé par SplashScreenCauzon UNIQUEMENT après fin complète
+  // de l'écriture, de l'agrandissement final GPU et du fondu (opacity === 0).
+  const handleAnimationFinish = useCallback(() => {
+    setSplashMounted(false);
+  }, []);
 
   // 🌐 Préchargement du SDK Google Identity Services sur Web
   useEffect(() => {
@@ -474,20 +464,12 @@ export default function App() {
             <NavigateurApp />
             <BarreDeStatutDynamique splashMounted={splashMounted} />
           </NavigationContainer>
-          {/* Fade-out overlay géré par App.tsx (250 ms) — démonté après la fin du fondu */}
+          {/* Overlay d'ouverture : séquence unifiée (écriture -> agrandissement -> fondu) au-dessus de toute la PWA */}
           {splashMounted && (
-            <Animated.View
-              style={[
-                { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 9998 },
-                { opacity: splashOverlayOpacity },
-              ]}
-              pointerEvents="none"
-            >
-              <SplashScreenCauzon
-                onAnimationFinish={handleAnimationFinish}
-                appReady={appReady}
-              />
-            </Animated.View>
+            <SplashScreenCauzon
+              onAnimationFinish={handleAnimationFinish}
+              appReady={appReady}
+            />
           )}
           <SasDesktopGatekeeper />
           <EcranLimiteAppareils />
